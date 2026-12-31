@@ -281,9 +281,12 @@ test('usage matches exact node and Pi run receipts, withholds inaccessible work 
     await tx.insert('worker-node-event', 'usage:four', { ...recorded, requestId: 'four', runId: 'missing', usage: measured })
     await tx.insert('worker-node-event', 'usage:five', { ...recorded, requestId: 'five', sessionId: 'other', usage: measured })
     await tx.insert('worker-node-event', 'usage:six', { ...recorded, requestId: 'six', nodeId: 'other', usage: measured })
+    await tx.insert('worker-node-event', 'usage:wrong-key', { ...recorded, requestId: 'seven', usage: measured })
+    await tx.insert('worker-node-run', 'wrong-run-key', { ...run, runId: 'mismatched', nodeId })
+    await tx.insert('worker-node-event', 'usage:eight', { ...recorded, requestId: 'eight', runId: 'mismatched', usage: measured })
     await tx.insert('worker-node-event', 'tool:other', { ...recorded, requestId: 'discard', usage: measured })
     await tx.insert('subagent', 'child', { ...model, engine: 'pi', engineVersion: '0.73.1', ticketId,
-      assignmentId, generation, sessionId: 'pi-leaf', startedAt: 600, usageCalls: [
+      assignmentId, generation, parentSessionId: sessionId, sessionId: 'pi-leaf', startedAt: 600, usageCalls: [
         { ...model, seq: 1, callId: 'child-1', at: 700, usage: measured },
         { ...model, seq: 2, callId: 'child-1', at: 700, usage: measured },
       ] })

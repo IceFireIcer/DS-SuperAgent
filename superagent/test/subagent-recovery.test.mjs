@@ -335,6 +335,84 @@ test('a failed native turn and a legacy child recover only from matching input a
   assert.deepEqual(relays, ['failure', 'legacy'])
 })
 
+test('native failed attempts retain reported usage without publishing their partial text as a completed answer', async t => {
+  const { owner, worker, native } = await fixture(t, {
+    respond: function* () {
+      for (const chunk of textResponse('Incomplete response', { inputTokens: 6, outputTokens: 2 })) {
+        if (chunk.type === 'finish') throw new Error('The controlled provider stream stopped.')
+        yield chunk
+      }
+    },
+  })
+  const sessions = new NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  t.after(() => sessions.close())
+  const { start, scope } = await worker()
+  const charges = []
+  owner.configureBudgets({ async reserve(request) { return request.requestId }, async settle(id, usage) { charges.push({ id, usage }) } })
+  const record = await start('failed-stream')
+  owner.attach(record, scope)
+  await until(async () => (await owner.view('room', record.id)).settled)
+  const failed = await owner.view('room', record.id)
+  assert.equal(failed.state, 'failed')
+  assert.equal(failed.result.text, '')
+  assert.equal(failed.usage.totalTokens, 8)
+  assert.equal(failed.usage.calls, 1)
+  assert.equal(charges.length, 1)
+  assert.deepEqual(charges[0].usage, failed.usage)
+  const snapshot = await sessions.readUsageSnapshot(failed.sessionId, { calls: true, hourly: true })
+  assert.equal(snapshot.calls.length, 1)
+  assert.equal(snapshot.calls[0].messageId, record.messageId)
+  assert.deepEqual(snapshot.calls[0].usage, failed.usage)
+  assert.deepEqual(snapshot.buckets[0].usage, failed.usage)
+  assert.deepEqual(snapshot.usage, failed.usage)
+})
+
+test('a native output limit keeps bounded partial evidence and a refused budget sends no additional request', async t => {
+  let calls = 0
+  const { owner, worker, relays, runtime } = await fixture(t, {
+    limits: { maxResultBytes: 256 },
+    respond: function* () {
+      calls++
+      for (const event of textResponse('证'.repeat(100), { inputTokens: 5, outputTokens: 100 })) {
+        yield event.type === 'finish' ? { type: 'finish', reason: { kind: 'max-tokens' } } : event
+      }
+    },
+  })
+  const { start, scope } = await worker()
+  const charges = []
+  owner.configureBudgets({
+    async reserve(request) {
+      if (charges.length) throw new Error('No model calls remain in this Ticket.')
+      return request.requestId
+    },
+    async settle(id, usage) { charges.push({ id, usage }) },
+  })
+  const partial = await start('partial')
+  owner.attach(partial, scope)
+  await until(async () => (await owner.view('room', partial.id)).settled)
+  const result = await owner.view('room', partial.id)
+  assert.equal(result.state, 'failed')
+  assert.match(result.reason, /output-token limit/u)
+  assert.deepEqual(result.result, { text: '证'.repeat(85), truncated: true })
+  assert.equal(result.usage.totalTokens, 105)
+  assert.equal(result.succeeded, false)
+  const refused = await start('refused')
+  owner.attach(refused, scope)
+  await until(async () => (await owner.view('room', refused.id)).settled)
+  const blocked = await owner.view('room', refused.id)
+  assert.equal(blocked.state, 'failed')
+  assert.equal(blocked.usage.calls, 0)
+  assert.ok(result.cleanupConfirmedAt && blocked.cleanupConfirmedAt)
+  const restarted = runtime('new-host')
+  await restarted.recover()
+  assert.deepEqual(await restarted.view('room', result.id), result)
+  assert.deepEqual(await restarted.view('room', blocked.id), blocked)
+  assert.deepEqual(relays, ['partial', 'refused'])
+  assert.equal(calls, 1)
+  assert.equal(charges.length, 1)
+  assert.equal(charges[0].usage.totalTokens, 105)
+})
+
 test('a lost legacy cancellation stays reserved outside the 100-row display window and across an index rebuild', async t => {
   const { store, worker, runtime } = await fixture(t, { limits: { maxPerTicket: 1 } })
   const { start } = await worker()

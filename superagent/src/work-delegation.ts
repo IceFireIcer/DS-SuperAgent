@@ -1018,7 +1018,7 @@ export class WorkDelegation {
   async create(request: MainWorkRequest) {
     if (!request || Object.keys(request).some(key => !['commandId', 'mainId', 'mainSessionId', 'routerSessionId', 'mainMessageId', 'originalUserText',
       'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'workspace', 'environmentId', 'expectedPairedAt', 'pathGrants', 'target', 'capabilities',
-      'resources', 'images', 'attachments', 'attachmentClientId', 'workerProfiles', 'template', 'delivery', 'isolation'].includes(key))) {
+      'resources', 'images', 'attachments', 'attachmentClientId', 'workerProfiles', 'template', 'delivery', 'isolation', 'workerNode'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'A Main delegation accepts only its source and independent work items.')
     }
     if (request.items !== undefined && (request.goal !== undefined || request.constraints !== undefined || request.acceptanceCriteria !== undefined)) {
@@ -1146,6 +1146,10 @@ export class WorkDelegation {
       if (mismatchedTarget) {
         throw new CoreError('ENVIRONMENT_DENIED', 'The selected Environment does not match the work target.')
       }
+      if (planOptions.workerNode && (target !== 'remote-only' || request.capabilities?.length || request.pathGrants?.length
+        || attachments?.length || resources?.length || request.images?.length || request.template || planOptions.isolation)) {
+        throw new CoreError('ENVIRONMENT_DENIED', 'Choose a registered remote Worker for a text task with its own device permissions.')
+      }
       if (planOptions.isolation && (target !== 'local-only' || environmentKind !== 'local' || !environmentId
         || attachments?.length || resources?.length || pathGrants?.length)) {
         throw new CoreError('ENVIRONMENT_DENIED', 'Use a local repository baseline and select the files to include in the isolated checkout.')
@@ -1191,7 +1195,7 @@ export class WorkDelegation {
             originalUserText.trim(), formerItems, environmentId ?? null, request.configurationRevision,
             request.sourceHandoffId ?? null, formerResources, formerImages])).digest('hex')
           if (expectedPairedAt !== undefined || oldBrief?.expectedPairedAt !== undefined
-            || request.delivery || oldBrief?.delivery || request.isolation || oldBrief?.isolation
+            || request.workerNode || oldBrief?.workerNode || request.delivery || oldBrief?.delivery || request.isolation || oldBrief?.isolation
             || request.workerProfiles || oldBrief?.workerProfiles || request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
             || pathGrants?.length && !oldBrief?.pathGrants
             || existing.fingerprint !== formerFingerprint && existing.fingerprint !== legacyFingerprint) {
@@ -1603,7 +1607,7 @@ export class WorkDelegation {
   private async persistSplit(brief: MainWorkBrief, suggestions: MainWorkIntent[], binding: WorkRouterBinding,
     revalidateIn?: (tx: AsyncTx) => Promise<void>) {
     validateWorkPlanOptions(brief, suggestions)
-    if ((brief.template || brief.delivery || brief.isolation || brief.requestedItems?.some(item => item.dependsOn))
+    if ((brief.template || brief.delivery || brief.isolation || brief.workerNode || brief.requestedItems?.some(item => item.dependsOn))
       && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
       throw new CoreError('INVALID_INPUT', 'Preserve the explicit prerequisites and work items agreed with Main.')
     }

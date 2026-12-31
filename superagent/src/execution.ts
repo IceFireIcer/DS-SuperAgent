@@ -23,7 +23,10 @@ import { isDeepStrictEqual } from 'node:util'
 import { CoreError, identifier, triggerDeliveryTarget, type PathGrant, type PathGrantOperation, type Work } from './model.js'
 import type { Storage, AsyncTx } from './storage.js'
 import type { Effects, Effect, EffectHandler, EffectResult } from './effects.js'
-import type { NativeSessions, NativeTool, StepInputs } from './native-sessions.js'
+import type { NativeSessionRequest, NativeSessions, NativeTool, StepInputs } from './native-sessions.js'
+import type { UsageBudgets } from './usage-budgets.js'
+import type { WorkerNodes, WorkerNodeBinding } from './worker-nodes.js'
+import { WorkerNodeExecution, currentNodeRunIn, nodeBindingIn, nodeSession, selectNodeForWork } from './worker-node-execution.js'
 import { LocalSetupError, type LocalJob, type RemoteJobObservation } from './local-environment.js'
 import { environmentCommandNames, environmentHasCommand, environmentLocation, sameEnvironment,
   type EnvironmentLocation, type ExecutionEnvironment, type PreparedEnvironment } from './environment.js'
@@ -152,6 +155,7 @@ function resumableIntent(intent: Work['intent']) {
 
 interface WorkerTurnRequest {
   ticketId: string
+  effectId: string
   jobResultVersion?: string
   assignmentId?: string
   inputId?: string
@@ -325,7 +329,12 @@ export class Execution {
   private workspaces: ProductWorkspaces | undefined
   private background: BackgroundBudget | undefined
 
-  configureBackground(background: BackgroundBudget) { this.background = background }
+  private readonly nodeExecution: WorkerNodeExecution | undefined
+
+  configureUsageBudgets(budgets: UsageBudgets) {
+    this.background = budgets.background
+    this.nodeExecution?.configureBudgets(budgets)
+  }
 
   private operations: OperationPolicy | undefined
   private capabilities: CapabilityLibrary | undefined
@@ -343,7 +352,9 @@ export class Execution {
     private readonly hostCapabilities: HostCapabilities = {},
     private readonly hostEpoch?: () => number | undefined,
     private readonly proactiveGuard?: (transaction: AsyncTx, ticketId: string, runId: string) => Promise<SourceEvent>,
-    private readonly memoryTools: (ticketId: string, assignment: Assignment) => NativeTool[] = () => []) {
+    private readonly memoryTools: (ticketId: string, assignment: Assignment) => NativeTool[] = () => [],
+    private readonly workerNodes?: WorkerNodes) {
+    if (workerNodes) this.nodeExecution = new WorkerNodeExecution(storage, instanceId, workerNodes, sessions, hostEpoch)
     this.jobs = jobs
     this.previews = previews
     this.subagents = subagents
@@ -513,7 +524,7 @@ export class Execution {
     // boundary before sending, so a lost delivery is resumed instead of duplicated.
     const relay = async (effect: Effect): Promise<EffectResult> => {
       try {
-        const admitted = await this.worker({ ticketId: String(effect.payload.ticketId),
+        const admitted = await this.worker({ ticketId: String(effect.payload.ticketId), effectId: digest([effect.id, effect.generation]),
           ...(typeof effect.payload.assignmentId === 'string' ? { assignmentId: effect.payload.assignmentId } : {}),
           ...(typeof effect.payload.inputId === 'string' ? { inputId: effect.payload.inputId } : {}),
           resume: effect.payload.resume === true, takeover: effect.payload.takeover === true, status: effect.payload.status === true,
@@ -611,6 +622,12 @@ export class Execution {
       ...(initial.trigger.capabilities?.length ? { requiredCapabilities: initial.trigger.capabilities } : {}),
       hostCapabilities: this.hostCapabilities,
       ...(initial.trigger.environmentId ? { explicitEnvironmentId: initial.trigger.environmentId } : {}) })
+    let node: WorkerNodeBinding | undefined
+    if (initial.trigger.workerNode) {
+      const worker = (await this.roleConfig.currentView()).roles.worker
+      node = await selectNodeForWork(this.storage, this.instanceId, this.workerNodes, initial.trigger,
+        selection, worker, policy.requiredPermissions)
+    }
     return this.storage.transaction(this.instanceId, async transaction => {
       if (routerBinding) await this.assertRouterGeneration(transaction, routerBinding)
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
@@ -640,6 +657,10 @@ export class Execution {
           && (selection.selected?.id !== trigger.environmentId || selection.selected?.kind !== 'remote')) {
         throw new CoreError('ENVIRONMENT_CHANGED', 'The selected device changed while its availability was being checked.')
       }
+      if (!isDeepStrictEqual(trigger.workerNode, initial.trigger.workerNode)) {
+        throw new CoreError('ENVIRONMENT_CHANGED', 'The Worker node request changed during selection.')
+      }
+      if (node) await this.workerNodes!.assertCurrentIn(transaction, node)
       await saveExecutionSelection(transaction, selection)
       const excluded = selection.candidates.filter(candidate => !candidate.eligible)
         .map(candidate => [candidate.id, ...candidate.reasons].join(' '))
@@ -658,6 +679,13 @@ export class Execution {
         sessionId: existing?.sessionId ?? `worker-${randomUUID()}`, state: 'pending', createdAt: existing?.createdAt ?? Date.now(),
         ...(trigger.expectedPairedAt === undefined ? {} : { expectedPairedAt: trigger.expectedPairedAt }),
         runtimeToken: this.runtimeToken, ...(selection.selected ? { environment: structuredClone(selection.selected) } : {}) }
+      if (node) {
+        assignment.nodeId = node.nodeId
+        if (await currentNodeRunIn(transaction, ticketId)) throw new CoreError('WORKER_NODE_UNCONFIRMED', 'Verify the previous Worker before binding a node.')
+        if (!await transaction.replace('worker-node-event', 'binding:' + ticketId, node)) {
+          await transaction.insert('worker-node-event', 'binding:' + ticketId, node)
+        }
+      }
       const dependencies = await pinDependencies(transaction, ticketId, initial.dependencies)
       await this.saveAssignment(transaction, assignment)
       await recordWorkCheckpoint(transaction, { ticketId, stage: 'plan', assignmentId: assignment.id,
@@ -1339,13 +1367,15 @@ export class Execution {
       dependencies: await dependencyState(transaction, ticketId),
       paused: await isExecutionPaused(transaction, { ticketId, inputId }) || await operationBlockedIn(transaction, ticketId),
       takeoverPending: await isHostTakeoverPending(transaction, this.instanceId, this.hostEpoch?.()),
+      nodeRun: this.nodeExecution && await currentNodeRunIn(transaction, ticketId),
       record: await loadEnvironmentHandoff(transaction, ticketId),
       assignment: await transaction.get<Assignment>('assignment', ticketId),
       input: inputId ? await this.inputs.getInput(transaction, inputId) : undefined,
     }))
     if (gate.takeoverPending || gate.paused) return 'waiting' as const
     if (request.assignmentId && gate.assignment?.id !== request.assignmentId) return 'skipped' as const
-    if (gate.input?.ticketId === ticketId && gate.input.delivery?.completedAt !== undefined) {
+    if (gate.nodeRun && gate.nodeRun.effectId !== request.effectId) return 'waiting' as const
+    if (!gate.nodeRun && gate.input?.ticketId === ticketId && gate.input.delivery?.completedAt !== undefined) {
       await this.reconcileInputReceipt(gate.input)
       if (gate.input.delivery.outcome === 'ready' && gate.assignment?.id === gate.input.delivery.assignmentId) {
         await this.finishInterruptedReport(gate.assignment, gate.input.id)
@@ -1440,8 +1470,8 @@ export class Execution {
       if ((jobId || subagentId) && (!assignment || assignment.state !== 'running')) return { outcome: 'stale' as const }
       const input = inputId ? await this.inputs.getInput(transaction, inputId) : undefined
       if (inputId && (!input || input.ticketId !== ticketId)) throw new CoreError('STALE_INPUT', 'The follow-up Input does not belong to this Ticket.')
-      if (input?.delivery?.completedAt !== undefined || input?.delivery?.exhaustedAt !== undefined) return { outcome: 'consumed' as const }
-      if (input) {
+      if (!gate.nodeRun && (input?.delivery?.completedAt !== undefined || input?.delivery?.exhaustedAt !== undefined)) return { outcome: 'consumed' as const }
+      if (input && !gate.nodeRun) {
         const ownership = await this.inputs.inputOwnership(transaction, input)
         if (ownership?.state !== 'owned') {
           await this.settleUnownedInput(transaction, input, ownership?.state)
@@ -1464,7 +1494,7 @@ export class Execution {
         if (!inputId) return { outcome: 'stale' as const }
         const previousReport = await transaction.get<ReadyReport>('report', ticketId)
         if (previousReport?.assignmentId === assignment.id) await transaction.remove('report', ticketId)
-        assignment = { id: randomUUID(), generation: randomUUID(), ticketId, sessionId: assignment.sessionId, state: 'pending',
+        assignment = { id: randomUUID(), generation: randomUUID(), ticketId, sessionId: nodeSession(assignment), state: 'pending',
           createdAt: Date.now(), runtimeToken: this.runtimeToken,
           ...retainedEnvironment(assignment) }
         await this.saveAssignment(transaction, assignment)
@@ -1498,13 +1528,14 @@ export class Execution {
       let task = backgroundTask(assignment)
       if (task && (await this.background!.checkIn(transaction, task)).state === 'waiting') return { outcome: 'waiting' as const }
       const budgetContinuation = task ? await this.background!.wasInterruptedIn(transaction, task) : false
-      if (input?.delivery) {
+      if (input?.delivery && !gate.nodeRun) {
         if (!budgetContinuation && input.delivery.attempts >= maxDeliveryAttempts) {
           await this.exhaustInput(transaction, input)
           return { outcome: 'consumed' as const }
         }
         if (!budgetContinuation && input.delivery.claimedAt !== undefined && !input.delivery.completedAt && input.delivery.assignmentId === assignment.id) {
-          assignment = { ...assignment, id: randomUUID(), generation: randomUUID(), state: 'pending', createdAt: Date.now(), runtimeToken: this.runtimeToken }
+          assignment = { ...assignment, id: randomUUID(), generation: randomUUID(), sessionId: nodeSession(assignment),
+            state: 'pending', createdAt: Date.now(), runtimeToken: this.runtimeToken }
           await this.saveAssignment(transaction, assignment)
           task = backgroundTask(assignment)
         }
@@ -1523,7 +1554,7 @@ export class Execution {
       assignment = { ...assignment, state: 'running', configurationRevision: activeConfig.revision }
       await this.saveAssignment(transaction, assignment)
       await transaction.replace('intent', ticketId, { ...intent, state: 'running', reason: 'worker-running' })
-      const retainedClaim = budgetContinuation && input?.delivery?.assignmentId === assignment.id
+      const retainedClaim = (budgetContinuation || gate.nodeRun) && input?.delivery?.assignmentId === assignment.id
         && input.delivery.sessionId === assignment.sessionId
       const claimed = input && !retainedClaim
         ? await this.inputs.claimDelivery(transaction, input, { assignmentId: assignment.id, sessionId: assignment.sessionId }) : input
@@ -1601,7 +1632,7 @@ export class Execution {
       if (new Set(bindings.map(binding => workerMcpName(binding.config))).size !== bindings.length) {
         throw new CoreError('CAPABILITY_TOOL_CONFLICT', 'More than one bound capability exposes the same MCP tool name.')
       }
-      const run = () => this.runTurn({ ticketId, turnId, directionVersion: admitted.directionVersion, mandateId: admitted.mandateId,
+      const run = () => this.runTurn({ ticketId, turnId, effectId: request.effectId, directionVersion: admitted.directionVersion, mandateId: admitted.mandateId,
         assignment, trigger, environment, input, cause, status, job, subagent, configuration,
         profile, selected, bindings, library, workItemId: link?.workItemId, budgetContinuation: admitted.budgetContinuation })
       return await (admitted.task ? this.background!.run(admitted.task, run) : run())
@@ -1622,6 +1653,17 @@ export class Execution {
 
   private async assertWorkerLocationIn(tx: AsyncTx, trigger: Work['trigger'], assignment: Assignment, environment?: ExecutionEnvironment) {
     await assertExpectedPairingIn(tx, this.workspaces, trigger, assignment)
+    if (trigger.workerNode || assignment.nodeId) {
+      const target = trigger.workerNode
+      const node = await nodeBindingIn(tx, assignment)
+      if (!this.workerNodes || !target || trigger.target !== 'remote-only' || trigger.source.actorId !== node.actorId
+        || node.endpoint !== target.endpoint || node.projectId !== trigger.workspace?.projectId
+        || target.nodeId && node.nodeId !== target.nodeId || target.candidates && !target.candidates.includes(node.nodeId)
+        || !environment || !assignment.environment || !sameEnvironment(assignment.environment, environment)) {
+        throw new CoreError('ENVIRONMENT_CHANGED', 'Recheck the original Worker node before continuing this work.')
+      }
+      await this.workerNodes.assertCurrentIn(tx, node, assignment.state === 'running')
+    }
     const isolated = environment && await assertWorktreeAssignmentIn(tx, assignment.ticketId, trigger, environment, this.environments)
     if (assignment.environmentHandoffId) {
       if (!environment || !assignment.environment || !sameEnvironment(assignment.environment, environment)
@@ -1638,10 +1680,10 @@ export class Execution {
     await this.workspaces.assertCurrentIn(tx, trigger.workspace)
   }
 
-  private async runTurn({ ticketId, turnId, directionVersion, mandateId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
+  private async runTurn({ ticketId, turnId, effectId, directionVersion, mandateId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
     profile, selected, bindings, library, workItemId, budgetContinuation }: {
     selected: WorkerProfileEntry | undefined
-    turnId: string; directionVersion: number; mandateId: string
+    turnId: string; effectId: string; directionVersion: number; mandateId: string
     library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined; workItemId: string | undefined
     budgetContinuation: boolean
     ticketId: string; assignment: Assignment; trigger: Work['trigger']; environment: ExecutionEnvironment | undefined; input: WorkInput | undefined
@@ -1676,7 +1718,7 @@ export class Execution {
     const toolFacts: ToolFact[] = []
     const artifacts: Artifact[] = []
     let proactiveWrittenBytes = 0
-    const hasLocationScope = trigger.workspace || trigger.expectedPairedAt !== undefined
+    const hasLocationScope = trigger.workspace || assignment.nodeId || trigger.expectedPairedAt !== undefined
       || assignment.expectedPairedAt !== undefined || assignment.environmentHandoffId || assignment.environment?.id.startsWith('worktree-')
     const checkWorkspace = (tx: AsyncTx) => this.assertWorkerLocationIn(tx, trigger, assignment, environment)
     const checkScope = async () => {
@@ -1736,7 +1778,7 @@ export class Execution {
       },
       requested: async receipt => {
         if (!pendingRequest.length) return
-        if (!await this.sessions.flush(assignment.sessionId)) throw new CoreError('PERSISTENCE_REQUIRED', 'Persist the direction before confirming receipt.')
+        if (!assignment.nodeId && !await this.sessions.flush(assignment.sessionId)) throw new CoreError('PERSISTENCE_REQUIRED', 'Persist the direction before confirming receipt.')
         await this.storage.transaction(this.instanceId, async tx => {
           await checkDirection(tx, pendingRequest)
           for (const entry of pendingRequest) {
@@ -2366,7 +2408,8 @@ export class Execution {
       // would let a child see or cancel its parent's jobs, and the reference kills a subagent's jobs with it.
       return [{
         name: 'delegate_subagent',
-        description: 'Delegate one bounded subtask to a child Agent that inherits this Assignment\'s working directory, permissions, current task path grants and work tools. It starts at once and its completion arrives as a later event; do not wait in this turn.',
+        description: 'Delegate one bounded subtask to a child Agent that inherits this Assignment\'s working directory, permissions, current task path grants and work tools. It starts at once and its completion arrives as a later event; do not wait in this turn.'
+          + (this.subagents?.pi ? ' Set engine to pi for a one-shot file task within the approved ' + this.subagents.pi + ' scope.' : ''),
         parameters: { task: { type: 'string', required: true }, engine: { type: 'string' } },
         execute: async (args: Record<string, string>, _signal: AbortSignal, caller?: Agent) => {
           if (args.engine !== 'pi' || !this.subagents!.pi) requireNativeDelegation(args.engine)
@@ -2517,7 +2560,7 @@ export class Execution {
     if (job) {
       turnMessageId = 'job-result:' + createHash('sha256').update(JSON.stringify([ticketId, job.id, job.assignmentId,
         job.generation, job.resultDelivery?.resultVersion])).digest('hex')
-      if ((await this.sessions.hasMessage(assignment.sessionId, turnMessageId)).found) {
+      if (!assignment.nodeId && (await this.sessions.hasMessage(assignment.sessionId, turnMessageId)).found) {
         turnMessageId += ':recovery:' + turnId
         turnText = 'Continue the interrupted background result handoff. Inspect the retained Session and existing operation receipts before any action. '
           + 'Do not repeat completed commands, writes or deliveries. ' + jobEventText(job)
@@ -2525,7 +2568,8 @@ export class Execution {
     }
     if (input?.delivery) {
       let delivery = input.delivery
-      const alreadyPersisted = await this.reconcileInputReceipt(input)
+      const reattaching = assignment.nodeId && await this.storage.transaction(this.instanceId, tx => currentNodeRunIn(tx, ticketId))
+      const alreadyPersisted = !reattaching && await this.reconcileInputReceipt(input)
       if (alreadyPersisted && !budgetContinuation) {
         if (delivery.recoveryAttempts >= maxRecoveryAttempts) {
           await this.storage.transaction(this.instanceId, transaction => this.exhaustInput(transaction, input))
@@ -2537,7 +2581,7 @@ export class Execution {
         delivery = recovery.delivery!
       }
       if (!alreadyPersisted || !budgetContinuation) turnMessageId = delivery.recoveryMessageId ?? delivery.messageId
-      await this.storage.transaction(this.instanceId, transaction => this.inputs.recordSent(transaction, input.id))
+      if (!reattaching) await this.storage.transaction(this.instanceId, transaction => this.inputs.recordSent(transaction, input.id))
       if (cause !== 'context-handoff') {
         if (delivery.recoveryMessageId) turnText = inputRecoveryPrompt(input, delivery.recoveryAttempts)
         else if (input.profileResume) {
@@ -2574,7 +2618,7 @@ export class Execution {
         ...bindings.map(item => ({ kind: 'mcp' as const, name: workerMcpName(item.config) })),
         ...(library?.available ?? []).map(item => ({ kind: 'mcp' as const, name: item.name })),
       ]
-      outcome = await this.sessions.run({ sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause, configuredCapabilities, workLinks,
+      const request: NativeSessionRequest = { sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause, configuredCapabilities, workLinks,
         ...(selected?.profile.model.mode === 'pool' ? { modelPool: {
           storage: this.storage, instanceId: this.instanceId, assignmentId: assignment.id, pool: selected.profile.model,
           ...(cause === 'host-takeover' && assignment.recovery ? { recoveryFromAssignmentId: assignment.recovery.previousAssignmentId } : {}),
@@ -2839,13 +2883,26 @@ export class Execution {
         })
       },
       },
-    ] satisfies NativeTool[]).filter(tool => !trigger.proactive || ['read_context', 'read_proactive_source', 'read_file', 'write_file', 'glob', 'grep', 'report_ready'].includes(tool.name)) })
+    ] satisfies NativeTool[]).filter(tool => !trigger.proactive || ['read_context', 'read_proactive_source', 'read_file', 'write_file', 'glob', 'grep', 'report_ready'].includes(tool.name)) }
+      if (trigger.workerNode) {
+        if (!this.nodeExecution || !assignment.nodeId) throw new CoreError('ENVIRONMENT_DENIED', 'The Worker node is unavailable.')
+        outcome = await this.nodeExecution.run({ assignment, effectId, request, toolFacts, ...(input ? { inputId: input.id } : {}),
+          revalidateIn: async tx => {
+            await this.assertHostAdmissionIn(tx)
+            if (!await evidence.current(tx) || await this.activeStop(tx, ticketId)) {
+              throw new CoreError('STALE_ASSIGNMENT', 'The Worker no longer owns this node execution.')
+            }
+            await this.requireCurrentAuthorization(tx, ticketId, trigger.source.actorId, 'continue the node run')
+            await checkWorkspace(tx)
+          } })
+      } else outcome = await this.sessions.run(request)
     } catch (error) {
       if (controller.signal.aborted || await this.storage.transaction(this.instanceId, async transaction => Boolean(await this.activeStop(transaction, ticketId)))) {
         interruptedByStop = true
         await this.releaseSlot(ticketId, assignment.id)
         return
       }
+      if (error instanceof CoreError && error.code === 'WORKER_NODE_UNCONFIRMED') return 'waiting' as const
       if (this.background?.current && error instanceof CoreError
         && (error.code === 'USAGE_BUDGET_EXCEEDED' || error.code === 'USAGE_PRICE_UNKNOWN')) {
         // The model can ask for one more step after report_ready already committed the result.
@@ -2858,7 +2915,10 @@ export class Execution {
     } finally {
       library?.lifecycle.close()
       this.clearWorkerTurn(assignment)
-      if (interruptedByStop || controller.signal.aborted) await this.confirmStop(assignment.id, ticketId)
+      if (interruptedByStop || controller.signal.aborted) {
+        if (assignment.nodeId) await this.reconcileNodeStop(ticketId)
+        else await this.confirmStop(assignment.id, ticketId)
+      }
     }
     assignment = {
       ...assignment,
@@ -2978,6 +3038,7 @@ export class Execution {
   private async finishInterruptedReport(assignment: Assignment, inputId?: string, committedTask?: BackgroundTask) {
     const { ticketId } = assignment
     if (assignment.state !== 'running' || !committedTask && (assignment.runtimeToken === this.runtimeToken || this.workerControllers.has(ticketId))) return false
+    if (assignment.nodeId && await this.storage.transaction(this.instanceId, tx => currentNodeRunIn(tx, ticketId))) return false
     const ended = await this.storage.transaction(this.instanceId, async transaction => {
       const current = await transaction.get<Assignment>('assignment', ticketId)
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
@@ -3137,6 +3198,9 @@ export class Execution {
     if (!delivery) return false
     const messageId = delivery.recoveryMessageId ?? delivery.messageId
     const persisted = delivery.persistedMessageId === messageId && delivery.persistedAt !== undefined
+    const owner = await this.storage.transaction(this.instanceId, tx =>
+      tx.get<Assignment>('assignment-history', JSON.stringify(['assignment-history', input.ticketId]) + ':' + delivery.assignmentId))
+    if (owner?.nodeId) return persisted
     const found = await this.sessions.hasMessage(delivery.sessionId, messageId)
     if (!found.found) return persisted
     await this.storage.transaction(this.instanceId, transaction =>
@@ -3352,6 +3416,7 @@ export class Execution {
   }
 
   private async stopCleanupPending(transaction: AsyncTx, ticketId: string) {
+    if (this.nodeExecution && await currentNodeRunIn(transaction, ticketId)) return true
     if (await this.writes.pendingIn(transaction, ticketId)) return true
     if (await this.hasBackgroundWork(transaction, ticketId) || await this.previewCleanupPending(transaction, ticketId)) return true
     if ((await this.browser?.unconfirmed(transaction, ticketId))?.length) return true
@@ -3449,7 +3514,7 @@ export class Execution {
 
   private async recoverStaleStop(transaction: AsyncTx, ticketId: string, reason: 'ENGINE_RESTARTED' | 'HOST_REPLACED' = 'ENGINE_RESTARTED') {
     const stop = await this.activeStop(transaction, ticketId)
-    if (stop?.state !== 'stopping' || stop.runtimeToken === this.runtimeToken) return stop
+    if (stop?.state !== 'stopping' || stop.runtimeToken === this.runtimeToken || await currentNodeRunIn(transaction, ticketId)) return stop
     const current = await transaction.get<Assignment>('assignment', ticketId)
     if (current && current.state !== 'ended') await this.saveAssignment(transaction, { ...current, state: 'ended' })
     // T09's decided semantic: an interrupted stop reads `stopped` with a recovery reason and no cancellation
@@ -3463,6 +3528,13 @@ export class Execution {
 
   private async saveAssignment(transaction: AsyncTx, assignment: Assignment) {
     const current = await transaction.get<Assignment>('assignment', assignment.ticketId)
+    if (current?.nodeId && (current.id !== assignment.id || current.generation !== assignment.generation)) {
+      if (await currentNodeRunIn(transaction, assignment.ticketId)) {
+        throw new CoreError('WORKER_NODE_UNCONFIRMED', 'Reconcile or stop the original Worker on its device before continuing.')
+      }
+      if (!assignment.nodeId || !this.workerNodes) throw new CoreError('ENVIRONMENT_CHANGED', 'Recheck the Worker node before starting a successor.')
+      await this.workerNodes.assertCurrentIn(transaction, await nodeBindingIn(transaction, assignment))
+    }
     // A successor may be copied from its predecessor. Only the same ended binding keeps its end time.
     assignment = { ...assignment }
     if (assignment.state === 'ended') {
@@ -3594,6 +3666,7 @@ export class Execution {
     // leaves confirmation to this path, because it cannot prove its own background work is quiet.
     const allStopped = confirmed.length === ranges.length && stoppedChildren.length === children.length && !previewsPending
     const foregroundLive = worker !== undefined && outcome.assignmentId !== undefined && worker.assignmentId === outcome.assignmentId
+    if (!foregroundLive && outcome.remotePending) await this.reconcileNodeStop(command.ticketId)
     const confirmedIds = new Set(confirmed)
     const remoteEvidence = !outcome.remotePending
       || outcome.remoteJobIds.length > 0 && outcome.remoteJobIds.every(jobId => confirmedIds.has(jobId))
@@ -3762,6 +3835,7 @@ export class Execution {
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       if (!assignment || assignment.runtimeToken === this.runtimeToken) return undefined
+      const nodeRun = assignment.nodeId && await currentNodeRunIn(transaction, ticketId)
       const report = await transaction.get<ReadyReport>('report', ticketId)
       const reportInput = report?.inputId ? await this.inputs.getInput(transaction, report.inputId) : undefined
       const stop = await this.recoverStaleStop(transaction, ticketId, 'HOST_REPLACED')
@@ -3783,7 +3857,7 @@ export class Execution {
       const prepared = await pendingWorkerHandoff(transaction, assignment)
       const paused = await this.takeoverPaused(transaction, ticketId, trigger, pendingInput?.id)
       return { ticket, assignment, report, reportInput, stop, intent, attention, jobs, subagents, unknownEffects, mcpUnknown, browserUnknown,
-        previewPending, handoff, pendingInput, revoked, prepared, trigger, paused }
+        previewPending, handoff, pendingInput, revoked, prepared, trigger, paused, nodeRun }
     })
     if (!snapshot) return undefined
     const { ticket, assignment, report, reportInput, stop, intent, attention, jobs, subagents, unknownEffects, mcpUnknown, browserUnknown, previewPending, handoff, pendingInput, revoked } = snapshot
@@ -3816,6 +3890,24 @@ export class Execution {
         ? [{ code: 'device-unconfirmed', message: 'The original device range has not been confirmed quiet.' }]
         : browserUnknown.map(operation => ({ code: 'unknown-browser' as const, operationId: operation.id,
           message: 'The original browser operation must be inspected before work can resume.' })) }
+    }
+    if (snapshot.nodeRun) {
+      // The original relay is the only owner of this run. Reclaim its polling rights, never launch a second writer.
+      const run = snapshot.nodeRun
+      if (revoked || snapshot.paused || run.assignmentId !== assignment.id || run.generation !== assignment.generation) {
+        return { ...base, outcome: 'blocked', blockers: [{ code: 'device-unconfirmed', operationId: run.runId,
+          message: 'Restore the original node authorization and confirm its active Worker run.' }] }
+      }
+      await commandTransaction(this.storage, this.instanceId, async tx => {
+        const current = await tx.get<Assignment>('assignment', ticketId)
+        if (current?.id !== assignment.id || current.generation !== assignment.generation || current.state !== 'running'
+          || current.runtimeToken !== assignment.runtimeToken || (await currentNodeRunIn(tx, ticketId))?.runId !== run.runId
+          || await this.activeStop(tx, ticketId)) throw new CoreError('STALE_ASSIGNMENT', 'The original Worker run changed during takeover.')
+        await this.requireCurrentAuthorization(tx, ticketId, snapshot.trigger.source.actorId, 'reconnect to the original Worker')
+        await this.workerNodes!.assertCurrentIn(tx, await nodeBindingIn(tx, current), true)
+        await this.saveAssignment(tx, { ...current, runtimeToken: this.runtimeToken })
+      })
+      return { ...base, outcome: 'resumed', assignmentId: assignment.id, blockers: [] }
     }
     if (revoked) {
       await endAssignment()
@@ -3952,7 +4044,7 @@ export class Execution {
 
   /** A continuation keeps the Ticket, Session and Environment but never reuses the previous generation. */
   private successorAssignment(previous: Assignment, state: 'pending' | 'running', takeoverId: string): Assignment {
-    return { id: randomUUID(), generation: randomUUID(), ticketId: previous.ticketId, sessionId: previous.sessionId,
+    return { id: randomUUID(), generation: randomUUID(), ticketId: previous.ticketId, sessionId: nodeSession(previous),
       state, createdAt: Date.now(), runtimeToken: this.runtimeToken,
       recovery: { reason: 'HOST_REPLACED', previousAssignmentId: previous.id, takeoverId },
       ...retainedEnvironment(previous) }
@@ -3988,7 +4080,20 @@ export class Execution {
     return this.reconcileRanges(ticketId, 'work')
   }
 
-  private reconcileRemoteStops(ticketId: string) {
+  private async reconcileNodeStop(ticketId: string) {
+    if (!this.nodeExecution || this.workerControllers.has(ticketId)) return
+    const assignment = await this.storage.transaction(this.instanceId, async tx => {
+      const stop = await this.activeStop(tx, ticketId)
+      if (stop?.pendingDeviceConfirmation) return tx.get<Assignment>('assignment', ticketId)
+    })
+    if (!assignment?.nodeId) return
+    if (await this.nodeExecution.stop(assignment).catch(() => false)) {
+      await this.confirmStop(assignment.id, ticketId, undefined, true)
+    }
+  }
+
+  private async reconcileRemoteStops(ticketId: string) {
+    await this.reconcileNodeStop(ticketId)
     return this.reconcileRanges(ticketId, 'stop')
   }
 
@@ -4433,7 +4538,7 @@ export class Execution {
       const previousReport = await transaction.get<ReadyReport>('report', command.ticketId)
       if (previous && previousReport?.assignmentId === previous.id) await transaction.remove('report', command.ticketId)
       const assignment: Assignment = { id: randomUUID(), generation: randomUUID(), ticketId: command.ticketId, createdAt: Date.now(),
-        sessionId: previous?.sessionId ?? `worker-${randomUUID()}`, state: 'pending', runtimeToken: this.runtimeToken,
+        sessionId: nodeSession(previous), state: 'pending', runtimeToken: this.runtimeToken,
         ...retainedEnvironment(previous) }
       await this.saveAssignment(transaction, assignment)
       const { constraint: _constraint, ...openTicket } = ticket
@@ -4526,7 +4631,7 @@ export class Execution {
         await this.endAssignmentSubagents(transaction, command.ticketId, previous.id)
       }
       const assignment: Assignment = { id: randomUUID(), generation: randomUUID(), ticketId: command.ticketId, createdAt: Date.now(),
-        sessionId: previous?.sessionId ?? `worker-${randomUUID()}`, state: 'pending', runtimeToken: this.runtimeToken,
+        sessionId: nodeSession(previous), state: 'pending', runtimeToken: this.runtimeToken,
         ...retainedEnvironment(previous) }
       const { constraint: _constraint, ...openTicket } = ticket
       await transaction.replace('ticket', command.ticketId, { ...openTicket, state: 'open' })

@@ -1,6 +1,13 @@
 import { CoreError, identifier } from './model.js'
 
+export interface WorkerNodeTarget {
+  endpoint: string
+  nodeId?: string
+  candidates?: string[]
+}
+
 export interface WorkPlanOptions {
+  workerNode?: WorkerNodeTarget
   delivery?: { kind: 'joint'; memberRefs: string[]; joinRef: string }
   isolation?: { kind: 'worktree'; baselineId: string; byRef?: Record<string, string> }
 }
@@ -15,6 +22,20 @@ function object(value: unknown, fields: string[]): Record<string, unknown> {
 
 export function workPlanOptions(input: WorkPlanOptions): WorkPlanOptions {
   const options: WorkPlanOptions = {}
+  if (input.workerNode !== undefined) {
+    const { endpoint, nodeId, candidates } = object(input.workerNode, ['endpoint', 'nodeId', 'candidates'])
+    if (typeof endpoint !== 'string' || !/^[a-f0-9]{64}$/u.test(endpoint) || nodeId !== undefined && candidates !== undefined) {
+      throw new CoreError('INVALID_INPUT', 'Select one verified Worker model endpoint and a node or candidate list.')
+    }
+    if (nodeId !== undefined) identifier(nodeId, 'Worker node')
+    if (candidates !== undefined) {
+      if (!Array.isArray(candidates) || !candidates.length || candidates.length > 64 || new Set(candidates).size !== candidates.length) {
+        throw new CoreError('INVALID_INPUT', 'Choose up to 64 distinct registered Worker nodes.')
+      }
+      for (const id of candidates) identifier(id, 'Worker node')
+    }
+    options.workerNode = { endpoint, ...(nodeId ? { nodeId } : {}), ...(candidates ? { candidates: [...candidates].sort() } : {}) }
+  }
   if (input.delivery !== undefined) {
     const value = object(input.delivery, ['kind', 'memberRefs', 'joinRef'])
     if (value.kind !== 'joint' || !Array.isArray(value.memberRefs) || value.memberRefs.length < 1

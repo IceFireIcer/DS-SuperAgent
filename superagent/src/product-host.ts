@@ -15,6 +15,7 @@ import { executionEngineStatus } from './external-delegation.js'
 import { roleSettingsActivity } from './role-settings.js'
 import { workControlFields } from './work-control.js'
 import { worktreeFields } from './worktree.js'
+import { workerNodeFields, revokeWorkerNodesIn } from './worker-nodes.js'
 import { planActionFields, type PlanActionEndpoint } from './work-plan-revisions.js'
 import { integrationFields } from './work-writeback.js'
 import { verificationFields } from './work-verification.js'
@@ -910,6 +911,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const auxiliaryEndpoint = Object.hasOwn(auxiliaryFields, endpoint) ? endpoint as keyof typeof auxiliaryFields : undefined
         const operationEndpoint = Object.hasOwn(operationFields, endpoint) ? endpoint as keyof typeof operationFields : undefined
         const worktreeEndpoint = Object.hasOwn(worktreeFields, endpoint) ? endpoint as keyof typeof worktreeFields : undefined
+        const nodeEndpoint = Object.hasOwn(workerNodeFields, endpoint) ? endpoint as keyof typeof workerNodeFields : undefined
         const connectorEndpoint = Object.hasOwn(connectorFields, endpoint)
         const imEndpoint = endpoint === 'im-accounts'
         const phoneEndpoint = Object.hasOwn(phoneFields, endpoint)
@@ -927,6 +929,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           ?? (classificationEndpoint ? sourceClassificationFields[classificationEndpoint] : undefined)
           ?? (endpoint === 'work-checkpoints' ? ['instanceId', 'ticketId', 'limit', 'cursor'] : undefined)
           ?? (worktreeEndpoint ? worktreeFields[worktreeEndpoint] : undefined)
+          ?? (nodeEndpoint ? workerNodeFields[nodeEndpoint] : undefined)
           ?? (auxiliaryEndpoint ? auxiliaryFields[auxiliaryEndpoint] : undefined)
           ?? (operationEndpoint ? operationFields[operationEndpoint] : undefined)
           ?? (connectorEndpoint ? connectorFields[endpoint] : undefined)
@@ -960,7 +963,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
                       : endpoint === 'main-session-adopt' ? ['instanceId', 'sessionId']
-                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'expectedPairedAt', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor', 'workerProfiles', 'mode', 'replyTo', 'work', 'delivery', 'isolation', 'template']
+                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'expectedPairedAt', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor', 'workerProfiles', 'mode', 'replyTo', 'work', 'delivery', 'isolation', 'template', 'workerNode']
                 : endpoint === 'worker-profile-list' || endpoint === 'worker-profile-models' || endpoint === 'worker-engine-status' ? ['instanceId']
                 : endpoint === 'worker-profile-create' ? ['instanceId', 'commandId', 'profile']
                 : endpoint === 'worker-profile-update' ? ['instanceId', 'commandId', 'profile', 'expectedRevision']
@@ -1033,6 +1036,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
                                         : undefined)
         if (!fields) throw new CoreError('UNAVAILABLE', 'This product capability is not connected yet.')
         if (Object.keys(payload).some(key => !fields.includes(key))) throw new CoreError('INVALID_INPUT', 'The product request contains unsupported fields.')
+        if (nodeEndpoint) {
+          if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Worker registration requires the local product window.')
+          return engine!.workerNodeCommand(nodeEndpoint, payload)
+        }
         if (worktreeEndpoint) {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Worktree authorization requires the local product window.')
           return engine!.worktreeCommand(worktreeEndpoint, payload)
@@ -1901,6 +1908,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
             }
           }
           await storage.transaction(instanceId, async tx => {
+            await revokeWorkerNodesIn(tx, environmentId, current.pairedAt)
             await tx.remove('product-remote-environment', environmentId)
             const value = { fingerprint, status: 'completed', operation: 'revoke', deviceConfirmed,
               ...(reason ? { reason } : {}), environmentId,
@@ -2023,6 +2031,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
             ...(payload.target === undefined ? {} : { target: payload.target as import('./execution-target.js').ExecutionTarget }),
             ...(payload.attachments === undefined ? {} : { attachments: payload.attachments as string[] }),
             ...(payload.workerProfiles === undefined ? {} : { workerProfiles: payload.workerProfiles as import('./worker-profiles.js').WorkerSelections }),
+            ...(payload.workerNode === undefined ? {} : { workerNode: payload.workerNode as import('./work-plan-options.js').WorkerNodeTarget }),
             ...(payload.template === undefined ? {} : { template: payload.template as import('./work-templates.js').TemplateSelection }),
             ...(payload.delivery === undefined ? {} : { delivery: payload.delivery as NonNullable<import('./work-plan-options.js').WorkPlanOptions['delivery']> }),
             ...(payload.isolation === undefined ? {} : { isolation: payload.isolation as NonNullable<import('./work-plan-options.js').WorkPlanOptions['isolation']> }),

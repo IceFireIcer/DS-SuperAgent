@@ -250,14 +250,17 @@ export function priceCall(call: ProductUsageCall, prices: readonly ProductUsageP
   return { kind: 'estimated', currency: price.currency, amount: amount / 1_000_000, basis: sanitizeSecrets(price.basis).slice(0, 256) }
 }
 
-async function scanRows<T>(storage: Storage, instanceId: string, kind: RecordKind, maxPages = maxWorkPages, prefix?: string) {
+async function scanRows<T>(storage: Storage, instanceId: string, kind: RecordKind, maxPages = maxWorkPages,
+  keys?: { prefix?: string; id: (value: T) => string }) {
   const items: T[] = []
+  const prefix = keys?.prefix
   let after = prefix
   for (let page = 0; page < maxPages; page++) {
     const batch = await storage.transaction(instanceId, tx => tx.scan<T>(kind, { limit: pageSize,
       ...(after === undefined ? {} : { after }) }))
     for (const item of batch.items) {
       if (prefix && !item.id.startsWith(prefix)) return { items, truncated: false }
+      if (keys && item.id !== (prefix ?? '') + keys.id(item.value)) continue
       items.push(item.value)
     }
     if (!batch.cursor) return { items, truncated: false }
@@ -341,8 +344,9 @@ export class ProductUsage {
       scan<{ mainId: string; sessionId: string }>('main-session-link'),
       scan<ProactiveRun>('proactive-run'), scan<ProactiveWorkRecord>('proactive-work'),
       scan<ProductAuxiliaryUsage>('auxiliary-usage', maxAssignmentPages),
-      scan<WorkerRunIdentity>('worker-node-run', maxAssignmentPages),
-      scanRows<WorkerNodeUsage>(this.storage, this.instanceId, 'worker-node-event', maxAssignmentPages, 'usage:'),
+      scanRows<WorkerRunIdentity>(this.storage, this.instanceId, 'worker-node-run', maxAssignmentPages, { id: run => run.runId }),
+      scanRows<WorkerNodeUsage>(this.storage, this.instanceId, 'worker-node-event', maxAssignmentPages,
+        { prefix: 'usage:', id: receipt => receipt.requestId }),
     ])
     const [briefRows, itemRows, ticketRows, turns, history, current, children, updates, links, runs, proactive, auxiliary,
       nodeRuns, nodeUsage] = rows
@@ -463,7 +467,7 @@ export class ProductUsage {
         || run.nodeId !== entry.nodeId || run.sessionId !== entry.sessionId || owner.ticketId !== entry.ticketId
         || owner.generation !== entry.generation || owner.nodeId !== entry.nodeId || owner.sessionId !== entry.sessionId) continue
       const calls = externalCalls.get(entry.sessionId) ?? []
-      if (!calls.length) register(entry.sessionId, { role: 'worker', purpose: 'execution', createdAt: owner.createdAt,
+      register(entry.sessionId, { role: 'worker', purpose: 'execution', createdAt: owner.createdAt,
         work: byTicket.get(entry.ticketId) }, 'worker')
       calls.push({ seq: calls.length, callId: entry.requestId, provider: entry.provider, model: entry.model, at: entry.at,
         elapsedMs: entry.durationMs, lane: entry.lane, usage: measuredUsage(entry.usage) })
@@ -480,7 +484,7 @@ export class ProductUsage {
       if (!child.sessionId || !parent || parent.generation !== child.generation || parent.ticketId !== child.ticketId
         || child.sessionId === parent.sessionId) continue
       register(child.sessionId, { role: 'subagent', purpose: 'delegation', createdAt: child.startedAt, work: byTicket.get(child.ticketId) }, 'worker')
-      if (child.engine === 'pi' && child.usageCalls && child.usageCalls.length <= 24) {
+      if (child.engine === 'pi' && child.parentSessionId === parent.sessionId && child.usageCalls && child.usageCalls.length <= 24) {
         externalCalls.set(child.sessionId, child.usageCalls.filter(call => call.callId && call.provider === child.provider && call.model === child.model)
           .map(call => ({ seq: call.seq, callId: call.callId!, provider: call.provider, model: call.model,
             ...(call.at !== undefined ? { at: call.at } : {}), usage: measuredUsage(call.usage) })))

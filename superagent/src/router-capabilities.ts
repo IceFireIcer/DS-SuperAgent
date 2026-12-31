@@ -91,6 +91,7 @@ async function readScope(tx: AsyncTx, request: RouterCapabilityRequest) {
   if (brief && trigger && (brief.authorization.actorId !== trigger.source.actorId
     || brief.authorization.sourceInstanceId !== trigger.source.sourceInstanceId
     || brief.expectedPairedAt !== trigger.expectedPairedAt
+    || canonicalJson(brief.workerNode ?? null) !== canonicalJson(trigger.workerNode ?? null)
     || (child?.checkout.environmentId ?? brief.environmentId) !== trigger.environmentId || (brief.target ?? 'local-only') !== (trigger.target ?? 'local-only')
     || canonicalJson(brief.workspace ?? null) !== canonicalJson(trigger.workspace ?? null)
     || canonicalJson(brief.capabilities ?? []) !== canonicalJson(trigger.capabilities ?? []))) {

@@ -1184,7 +1184,7 @@ export class MainConversation {
         identifier(request.work.ticketId, 'ticketId')
         if (request.work.expectedTicketVersion === undefined) throw new CoreError('INVALID_INPUT', 'Choose the current Ticket version.')
       }
-      if (request.environmentId || request.attachments || request.workerProfiles || request.delivery || request.isolation || request.target || request.workspaceId
+      if (request.environmentId || request.attachments || request.workerProfiles || request.workerNode || request.delivery || request.isolation || request.target || request.workspaceId
         || request.projectId || request.nativeRequestId) throw new CoreError('INVALID_INPUT', 'Correct a reply using its message ID and text.')
     } else if (request.work !== undefined || request.replyTo !== undefined || request.mode !== undefined && !['queue', 'steer'].includes(request.mode)) {
       throw new CoreError('INVALID_INPUT', 'Choose queue, steer or correct for this Main input.')
@@ -1193,6 +1193,10 @@ export class MainConversation {
       || !request.text.trim() && !request.attachments?.length) throw new CoreError('INVALID_INPUT', 'Send text or an authorized attachment within the Main message limit.')
     if (request.attachments !== undefined && (!Array.isArray(request.attachments) || request.attachments.length > 10
       || request.attachments.some(id => typeof id !== 'string'))) throw new CoreError('INVALID_INPUT', 'Choose at most ten attachment references.')
+    if (request.workerNode !== undefined && (request.clientId || request.nativeRequestId || request.target !== 'remote-only'
+      || request.isolation || request.attachments?.length || request.template)) {
+      throw new CoreError('GRANT_DENIED', 'Choose registered nodes for a remote-only text task in the local Main conversation.')
+    }
     if ((request.workerProfiles !== undefined || request.delivery !== undefined || request.isolation !== undefined) && request.clientId) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Choose Worker Profiles in the local Main conversation.')
     }

@@ -67,19 +67,25 @@ export class PiDelegation {
 
   private async invoke(name: string, id: string, args: Record<string, unknown>) {
     const selected = this.scope.tools.find(tool => tool.name === name)
-    if (!selected || !this.pending.delete(id) || typeof args.path !== 'string'
+    if (this.unsettled || this.incomplete || !selected || !this.pending.delete(id) || typeof args.path !== 'string'
       || name === 'write_file' && typeof args.text !== 'string' || Object.keys(args).some(key => key !== 'path' && !(key === 'text' && name === 'write_file'))) {
       this.incomplete = true
       throw failed()
     }
-    await this.check()
-    this.unsettled = true
-    const output = await selected.execute(args, this.controller.signal)
-    this.unsettled = false
-    await this.check()
-    const content = [{ type: 'text' as const, text: output }]
-    this.messages.push(createToolResultMessage({ callId: ToolCallId(id), content, isError: false }))
-    return { content, details: {} }
+    try {
+      await this.check()
+      // A failed write may have reached the workspace before the tool lost its acknowledgement.
+      this.unsettled = name === 'write_file'
+      const output = await selected.execute(args, this.controller.signal)
+      this.unsettled = false
+      await this.check()
+      const content = [{ type: 'text' as const, text: output }]
+      this.messages.push(createToolResultMessage({ callId: ToolCallId(id), content, isError: false }))
+      return { content, details: {} }
+    } catch (error) {
+      this.incomplete = true
+      throw error
+    }
   }
 
   private async generate(signal: AbortSignal, stream: PiStream) {

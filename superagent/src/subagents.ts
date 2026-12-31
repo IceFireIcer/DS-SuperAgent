@@ -488,13 +488,6 @@ export class Subagents {
   private async drive(entry: LiveChild) {
     const { record, scope } = entry
     const { ticketId, id, sessionId } = record
-    let reservation: { id: string; offset: number; started: number } | undefined
-    const settleBudget = async () => {
-      if (!reservation) return
-      const events = entry.handle!.agent.session.snapshotEvents().slice(reservation.offset)
-      await this.budgets!.settle(reservation.id, sessionUsage(events), Math.max(0, Date.now() - reservation.started))
-      reservation = undefined
-    }
     const guard = async () => {
       await scope.guard()
       await this.storage.transaction(this.instanceId, async tx => {
@@ -527,6 +520,8 @@ export class Subagents {
         agentOptions: { provider: scope.model.provider, model: scope.model.model, maxTokens: 4096,
           ...(scope.model.effort ? { reasoningEffort: ReasoningEffortId(scope.model.effort) } : {}) },
         setup: (scoped, agent) => {
+          const budgets = this.budgets
+          const now = this.now
           scoped.on('llm/stream', async function* (options, next) {
             if (options.sessionId !== sessionId || options.purpose) return yield* next()
             if (options.provider !== scope.model.provider || options.model !== scope.model.model) {
@@ -534,23 +529,31 @@ export class Subagents {
             }
             await guard()
             await scope.checkDestination?.(options.messages.some(message => message.role === 'tool'))
-            yield* next()
-          })
-          scoped.on('agent/request', async ({ agent }, next) => {
-            if (agent.id !== sessionId) return next()
-            await settleBudget()
-            await guard()
-            if (this.budgets) {
-              const events = agent.session.snapshotEvents()
-              const budgetId = await this.budgets.reserve({ requestId: randomUUID(), messageId: record.messageId, sessionId,
-                role: 'subagent', purpose: 'delegation', lane: 'foreground', ticketId,
-                afterSeq: Number(events.at(-1)?.seq ?? -1), provider: scope.model.provider, model: scope.model.model,
-                durationMs: Math.max(1, record.deadlineAt - this.now()),
-                inputTokens: estimateContextTokens(JSON.stringify([record.task, events, scope.tools])), outputTokens: 4096 })
-              if (budgetId) reservation = { id: budgetId, offset: events.length, started: Date.now() }
+            if (!budgets) return yield* next()
+            // Count each actual request, including retries, against the inherited Ticket before dispatch.
+            const budgetId = await budgets.reserve({ requestId: randomUUID(), messageId: record.messageId, sessionId,
+              role: 'subagent', purpose: 'delegation', lane: 'foreground', ticketId,
+              afterSeq: Number(agent.session.snapshotEvents().at(-1)?.seq ?? -1), provider: scope.model.provider, model: scope.model.model,
+              durationMs: Math.max(1, record.deadlineAt - now()), outputTokens: options.maxTokens ?? 4096,
+              inputTokens: estimateContextTokens(JSON.stringify([options.system, options.messages, options.tools, options.toolHistory])) })
+            try {
               await guard()
+              await scope.checkDestination?.(options.messages.some(message => message.role === 'tool'))
+              options.signal?.throwIfAborted()
+            } catch (error) {
+              await budgets.cancel(budgetId)
+              throw error
             }
-            return next()
+            const started = Date.now()
+            let usage: SessionTokenUsage | undefined
+            try {
+              for await (const chunk of next()) {
+                if (chunk.type === 'usage') usage = sessionUsage([{ type: 'assistant/message', data: { usage: chunk.usage } }])
+                yield chunk
+              }
+            } finally {
+              if (budgetId) await budgets.settle(budgetId, usage, Math.max(0, Date.now() - started))
+            }
           })
           const inheritedTools = [...scope.tools, ...((record.depth ?? 1) < this.maxDepth ? [this.nestedTool(entry, guard)] : [])]
           installAgentTools(scoped, agent, inheritedTools.map(tool => ({ definition: defineChildTool(tool, guard), when: () => true })))
@@ -573,7 +576,6 @@ export class Subagents {
       if (!sent && !entry.pi?.pendingOperation) outcome = { state: 'failed', reason: error instanceof CoreError ? error.message : 'The child Agent could not start its subtask.' }
     } finally {
       clearTimeout(entry.timer)
-      await settleBudget().catch(() => { /* Usage recovery retains the original message identity. */ })
       try {
         const usage = entry.pi?.usage ?? (entry.handle && sessionUsage(entry.handle.agent.session.snapshotEvents()))
         await this.storage.transaction(this.instanceId, async tx => {

@@ -6,6 +6,7 @@ import { resolveRouterCapabilities } from './router-capabilities.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { dependencyState, revisePlan, type PlanRevisionRequest } from './work-dependencies.js'
 import { dispatchPlanAction, type PlanActionEndpoint } from './work-plan-revisions.js'
+import { WorkerNodes, type workerNodeFields } from './worker-nodes.js'
 import type { UsageBudgets } from './usage-budgets.js'
 import { readWorkCheckpoints, recordWorkCheckpoint } from './work-checkpoints.js'
 import { ProductWorktrees, type WorktreeEndpoint } from './worktree.js'
@@ -204,6 +205,7 @@ export class Engine {
   private readonly initialWorkDirectoryId: string | undefined
   private readonly rolePresets: RolePresetStore
   private readonly workerProfiles: WorkerProfileStore
+  private readonly workerNodes: WorkerNodes
   private usageBudgets?: UsageBudgets
   private readonly executionPolicy: ExecutionPolicyStore
   private readonly hostCapabilities: HostCapabilities
@@ -476,6 +478,7 @@ export class Engine {
       (tx, eventId, evaluationId) => this.inputs.consumeRequeue(tx, eventId, evaluationId),
       (tx, eventId, evaluationId) => this.inputs.releaseRequeue(tx, eventId, evaluationId)) : undefined
     this.environments = [...environments]
+    this.workerNodes = new WorkerNodes(storage, instanceId, source.actorId, this.environments, tx => this.assertHostAdmissionIn(tx))
     this.worktrees = new ProductWorktrees(storage, instanceId, source, sessions, this.environments,
       environment => this.registerWorkDirectory(environment), tx => this.assertHostAdmissionIn(tx))
     if (new Set(environments.map(environment => environment.config.id)).size !== environments.length) throw new CoreError('INVALID_CONFIG', 'Local Environment IDs must be unique within an Engine.')
@@ -499,7 +502,7 @@ export class Engine {
         },
         (ticketId, assignment) => source.sourceInstanceId === 'product-desktop'
           ? [...memoryToolsFor(this.memory, { role: 'worker', ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId, generation: assignment.generation }),
-            ...this.secretTools(ticketId, assignment)] : [])
+            ...this.secretTools(ticketId, assignment)] : [], this.workerNodes)
       this.effects.setStartup(async () => {
         try { await this.execution!.reconcileRemoteWork() }
         catch { /* Keep the independent Input recovery scan running when the remote recovery budget is exhausted. */ }
@@ -1069,6 +1072,7 @@ export class Engine {
     const trigger: Work['trigger'] = { id: triggerId, instanceId: this.instanceId, source, eventId: brief.sourceEventId,
       text, ...(brief.workspace ? { workspace: brief.workspace } : {}),
       ...(environmentId ? { environmentId } : {}), target: brief.target ?? 'local-only',
+      ...(brief.workerNode ? { workerNode: brief.workerNode } : {}),
       ...(brief.expectedPairedAt === undefined ? {} : { expectedPairedAt: brief.expectedPairedAt }),
       targetSource: brief.environmentId ? 'explicit' : 'ticket',
       ...(brief.pathGrants?.length ? { pathGrants: structuredClone(brief.pathGrants), pathGrantVersion: 1 } : {}),
@@ -1079,6 +1083,7 @@ export class Engine {
       this.instanceId, source, brief.sourceEventId, item.id, item.goal, item.constraints, item.acceptanceCriteria,
       environmentId ?? null, brief.target ?? 'local-only', brief.capabilities ?? [],
       ...(baselineId ? [{ baselineId }] : []), ...(brief.delivery ? [brief.delivery] : []),
+      ...(brief.workerNode ? [{ workerNode: brief.workerNode }] : []),
       deliveryOrigin?.sourceEventId ?? null, ...(brief.workspace ? [brief.workspace] : []), ...(brief.attachments ? [item.attachmentIds, resources, images] : []),
       ...(brief.pathGrants?.length ? [brief.pathGrants] : []),
       ...(brief.expectedPairedAt === undefined ? [] : [{ expectedPairedAt: brief.expectedPairedAt }]),
@@ -1413,6 +1418,15 @@ export class Engine {
       || current?.verifiedAt !== previous?.verifiedAt || current?.patch.sha256 !== previous?.patch.sha256) {
       throw new CoreError('HANDOFF_STALE', 'The selected work copy changed during inspection.')
     }
+  }
+
+  async workerNodeCommand(endpoint: keyof typeof workerNodeFields, request: Record<string, unknown>): Promise<unknown> {
+    this.assertAuthoringActor()
+    if (!this.source.allowedActorIds.includes(this.source.actorId) || this.source.sourceInstanceId !== 'product-desktop') {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Worker nodes require the authorized desktop actor.')
+    }
+    await this.assertProductAdmission()
+    return this.workerNodes.dispatch(endpoint, request)
   }
 
   async worktreeCommand(endpoint: WorktreeEndpoint, request: Record<string, unknown>) {
@@ -2791,7 +2805,7 @@ export class Engine {
     this.usageBudgets = budgets
     this.sessions?.configureBudgets(budgets)
     this.subagents?.configureBudgets(budgets)
-    this.execution?.configureBackground(budgets.background)
+    this.execution?.configureUsageBudgets(budgets)
     this.evaluations?.configureBackgroundBudget(budgets.background)
     this.proactive?.configureBackground(budgets.background)
   }
@@ -3182,6 +3196,7 @@ export class Engine {
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A Main message target is local-only, remote-only or auto.')
     }
+    if (request.workerNode !== undefined) this.assertAuthoringActor()
     let target = request.target
     if (request.environmentId !== undefined) {
       const environment = this.environments.find(candidate => candidate.config.id === request.environmentId
