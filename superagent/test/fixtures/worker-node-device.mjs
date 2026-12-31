@@ -8,31 +8,104 @@ import { completedToolCount, lastUserText } from '../input-support.mjs'
 import { integrationBudget } from '../integration-budget.mjs'
 
 // The Host has no shared runtime, Session log, or model adapter with either child.
-async function serve({ directory, environmentId, instanceId, actorId, capacity = 1 }) {
+async function serve({ directory, environmentId, instanceId, actorId, capacity = 1, gate, scenario, observe }) {
   const root = join(directory, environmentId)
   const deviceId = 'device-' + environmentId
-  const permissions = ['read', 'write', 'search']
+  const permissions = ['read', 'write', 'search', ...(scenario === 'joint' ? ['command'] : [])]
   await mkdir(root)
   await writeFile(join(root, 'input.txt'), 'input for ' + environmentId)
   const device = await RemoteDevice.open({ deviceId, root, statePath: join(directory, environmentId + '-device.json'),
-    grants: [{ instanceId, environmentId, allowedActorIds: [actorId], permissions }] })
+    grants: [{ instanceId, environmentId, allowedActorIds: [actorId], permissions }],
+    ...(scenario === 'joint' ? { jobsPath: join(directory, environmentId + '-jobs'), commands: {
+      inspect: { argv: [process.execPath, '-e', "require('node:fs').readFileSync('input.txt','utf8')"], timeoutMs: 5000 },
+      integration: { argv: [process.execPath, '-e',
+        "const fs=require('node:fs');process.exit(fs.readFileSync('alpha.txt','utf8')==='A2'&&fs.readFileSync('beta.txt','utf8')==='B1'?0:1)"],
+      timeoutMs: 5000 },
+    } } : {}) })
   const endpoint = await device.start()
   const ledger = await SqliteStorage.open(join(directory, environmentId + '-worker.sqlite'))
   let sequence = 0
-  const native = await nativeContext(join(directory, environmentId + '-sessions'), function* (request) {
+  let gateUsed = false
+  let gateReleased = false
+  let releaseGate
+  const turns = new Map()
+  const observers = new Map()
+  let observed = 0
+  const observeRuntime = runtime => {
+    const adapter = { status: () => runtime.status(), close: () => runtime.close() }
+    for (const operation of ['start', 'poll', 'reply', 'stop']) adapter[operation] = async request => {
+      const result = await runtime[operation](request)
+      const { runId, assignmentId, generation, pid, physicalSessionId, state, startedAt, endedAt, hostEpoch } = result
+      const id = ++observed
+      await new Promise(resolve => {
+        observers.set(id, resolve)
+        process.send({ kind: 'observed', id, entry: { operation, runId, assignmentId, generation, pid, physicalSessionId, state,
+          event: result.event?.kind, tool: result.event?.name, startedAt, endedAt, hostEpoch } })
+      })
+      return result
+    }
+    return adapter
+  }
+  const waitForRelease = signal => new Promise((resolve, reject) => {
+    if (gateReleased) return resolve()
+    const abort = () => { signal.removeEventListener('abort', abort); releaseGate = undefined; reject(signal.reason) }
+    releaseGate = () => { signal.removeEventListener('abort', abort); releaseGate = undefined; resolve() }
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+  })
+  const native = await nativeContext(join(directory, environmentId + '-sessions'), async function* (request) {
     const completed = completedToolCount(request)
     const index = ++sequence
-    process.send({ kind: 'model', entry: { pid: process.pid, model: request.model, index, text: lastUserText(request),
-      tools: request.tools.map(tool => tool.name) } })
-    const calls = [
+    const text = lastUserText(request)
+    const texts = request.messages.filter(message => message.role === 'user')
+      .flatMap(message => message.content.filter(block => block.type === 'text').map(block => block.text))
+    process.send({ kind: 'model', entry: { pid: process.pid, model: request.model, index, sessionId: request.sessionId,
+      text, texts, tools: request.tools.map(tool => tool.name) } })
+    if (!gateUsed && (gate === 'first-model' || gate === 'before-write' && completed === 1 || gate === 'after-write' && completed === 2)) {
+      gateUsed = true
+      process.send({ kind: 'gated', index, sessionId: request.sessionId, pid: process.pid })
+      await waitForRelease(request.signal)
+    }
+    let calls = [
       ['read_file', { path: 'input.txt' }],
       ['write_file', { path: 'output.txt', text: 'worker result' }],
       ['read_file', { path: 'output.txt' }],
       ['report_ready', { result: 'Worker result is ready.', evidence: 'Read output.txt and verified worker result.', artifacts: 'output.txt' }],
     ]
+    let step = completed
+    if (scenario === 'interaction' || scenario === 'joint') {
+      const allText = texts.join('\n')
+      const answered = texts.includes('Short')
+      const key = request.sessionId + ':' + (answered ? 'answer' : 'initial')
+      step = turns.get(key) ?? 0
+      turns.set(key, step + 1)
+      const question = allText.includes('CC ask edition') && !answered
+      const ref = allText.includes('CC independent alpha') || allText.includes('CC joint alpha') ? 'alpha'
+        : allText.includes('CC independent beta') || allText.includes('CC joint beta') ? 'beta'
+          : answered ? 'question' : allText.includes('CC stopped') ? 'stopped' : 'correction'
+      const path = ref + '.txt'
+      const result = ref === 'alpha' ? allText.includes('CC use A2') ? 'A2' : 'A1'
+        : ref === 'beta' ? 'B1' : ref === 'question' ? 'approved Short'
+          : allText.includes('CC corrected input') ? 'corrected result' : 'original result'
+      calls = question ? [['ask_human', { question: 'Choose the edition.', options: 'Short\nLong', freeText: 'false' }]] : [
+        ['read_file', { path: 'input.txt' }],
+        ['write_file', { path, text: result }],
+        ['read_file', { path }],
+        ['report_ready', { result: result + ' ready', evidence: 'Read the written ' + path + '.', artifacts: path }],
+        ['report_ready', { result: result + ' ready', evidence: 'Read the written ' + path + '.', artifacts: path }],
+      ]
+      if (scenario === 'joint') {
+        if (allText.includes('CC joint join')) calls = [
+          ['read_file', { path: 'input.txt' }],
+          ['report_ready', { result: 'Combination ready', evidence: 'Checked input.', artifacts: 'input.txt' }],
+        ]
+        calls.splice(calls.findIndex(([name]) => name === 'report_ready'), 0, ['run_command', { name: 'inspect' }])
+      }
+    }
     const usage = { inputTokens: 11, outputTokens: 7, totalTokens: 18 }
-    if (calls[completed]) {
-      const [name, args] = calls[completed]
+    if (calls[step]) {
+      const [name, args] = calls[step]
+      process.send({ kind: 'tool', entry: { pid: process.pid, sessionId: request.sessionId, index, name, args } })
       for (const chunk of toolResponse(name, args, 'node-' + index)) {
         if (chunk.type === 'finish') yield { type: 'usage', usage }
         yield chunk
@@ -42,11 +115,17 @@ async function serve({ directory, environmentId, instanceId, actorId, capacity =
   const sessions = new NativeSessions(native, { worker: { provider: 'mock', model: 'worker' }, router: { provider: 'mock', model: 'router' } })
   process.on('message', async message => {
     try {
-      if (message === 'enable') {
+      if (message.kind === 'ack') {
+        observers.get(message.id)?.()
+        observers.delete(message.id)
+      } else if (message === 'release') {
+        gateReleased = true
+        releaseGate?.()
+      } else if (message === 'enable') {
         const { pairingId } = device.listPairings().find(pairing => !pairing.revokedAt)
         const identity = device.workerIdentity(pairingId, actorId)
         const runtime = new NativeWorkerNode(sessions, ledger, identity, { capacity })
-        device.enableWorker({ instanceId, environmentId, pairingId, actorId, runtime })
+        device.enableWorker({ instanceId, environmentId, pairingId, actorId, runtime: observe ? observeRuntime(runtime) : runtime })
         process.send({ kind: 'enabled' })
       } else if (message === 'close') {
         await device.close()
@@ -74,6 +153,10 @@ export async function openWorkerDevice(t, options) {
     execArgv: [], windowsHide: true, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
   })
   const modelRequests = []
+  const toolRequests = []
+  const gates = []
+  const snapshots = []
+  let peer
   const exited = new Promise(resolve => child.once('exit', code => resolve(code)))
   t.after(async () => {
     if (child.connected) child.send('close')
@@ -83,7 +166,16 @@ export async function openWorkerDevice(t, options) {
       if (code !== 0) throw new Error('The Worker device process did not shut down cleanly.')
     } finally { clearTimeout(timer) }
   })
-  child.on('message', message => { if (message.kind === 'model') modelRequests.push(message.entry) })
+  child.on('message', message => {
+    if (message.kind === 'observed') {
+      snapshots.push(message.entry)
+      try { peer.onSnapshot?.(message.entry) }
+      finally { child.send({ kind: 'ack', id: message.id }) }
+    }
+    if (message.kind === 'model') modelRequests.push(message.entry)
+    if (message.kind === 'tool') toolRequests.push(message.entry)
+    if (message.kind === 'gated') gates.push({ index: message.index, sessionId: message.sessionId, pid: message.pid })
+  })
   const receive = kind => new Promise((resolve, reject) => {
     const fail = error => { release(); reject(error) }
     const onExit = () => fail(new Error('Worker device exited before ' + kind))
@@ -103,9 +195,10 @@ export async function openWorkerDevice(t, options) {
     child.once('error', fail)
   })
   const ready = await receive('ready')
-  return { ...ready, modelRequests, async enable() {
+  peer = { ...ready, modelRequests, toolRequests, gates, snapshots, release() { if (child.connected) child.send('release') }, async enable() {
     const enabled = receive('enabled')
     child.send('enable')
     await enabled
   } }
+  return peer
 }
