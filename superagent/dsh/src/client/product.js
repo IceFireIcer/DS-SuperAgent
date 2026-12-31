@@ -2996,6 +2996,13 @@ export function applyProduct(ctx) {
           return
         }
         closeOverlays()
+        if (['failure', 'completion', 'information'].includes(target.kind)) {
+          const page = await productCall('decision-center', { instanceId: target.instanceId, focusId: target.focusId, notice: target })
+          if (stopped || epoch !== conversationEpoch) return
+          if (page.noticeStatus === 'current' && page.noticeWork) return showWorkRow(page.noticeWork.workItemId, page.noticeWork.conversationId)
+          reportError(t('This item is no longer available.'))
+          return
+        }
         openDecision({ focusId: target.focusId, kind: target.kind, notification: target, visit: navigationId + 1 })
       })
     },

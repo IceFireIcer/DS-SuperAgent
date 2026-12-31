@@ -4772,14 +4772,20 @@ var shellNotificationZh = {
   "Dismiss notification {number}": "关闭第 {number} 条提醒",
   "An action needs your approval": "有一项操作等待授权",
   "A task needs your attention": "有一项任务需要你关注",
-  "A result is ready for review": "有一项成果等待验收"
+  "A result is ready for review": "有一项成果等待验收",
+  "A work item failed": "有一项工作失败",
+  "A work item finished": "有一项工作已结束",
+  "A work item was updated": "有一项工作有新进展"
 };
 var shellNotificationZhTw = {
   "Notifications ({count})": "提醒（{count}）",
   "Dismiss notification {number}": "關閉第 {number} 則提醒",
   "An action needs your approval": "有一項操作等待授權",
   "A task needs your attention": "有一項任務需要你留意",
-  "A result is ready for review": "有一項成果等待驗收"
+  "A result is ready for review": "有一項成果等待驗收",
+  "A work item failed": "有一項工作失敗",
+  "A work item finished": "有一項工作已結束",
+  "A work item was updated": "有一項工作有新進展"
 };
 
 // src/client/supervision-diagnostics-i18n.js
@@ -31543,6 +31549,7 @@ var package_default = {
     "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
     "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
     "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-experimental-worktree": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.1",
     "@deepseek-ai/dsh-scope": "0.3.0-rc.1",
@@ -31586,6 +31593,7 @@ var package_default = {
     "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
     "@deepseek-ai/dsh-attachment-local": "0.3.0-rc.1",
     "@deepseek-ai/dsh-credentials-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-experimental-worktree": "0.3.0-rc.1",
     "@deepseek-ai/dsh-fs": "0.3.0-rc.1",
     "@deepseek-ai/dsh-fs-local": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
@@ -34740,8 +34748,13 @@ var messages3 = {
   question: "Waiting for your answer",
   approval: "An action needs your approval",
   supervision: "A task needs your attention",
-  review: "A result is ready for review"
+  review: "A result is ready for review",
+  failure: "A work item failed",
+  completion: "A work item finished",
+  information: "A work item was updated"
 };
+var workUpdate = (kind) => ["failure", "completion", "information"].includes(kind);
+var resultNotice = (kind) => kind === "review" || kind === "completion";
 function targetFor(item, instanceId, audience) {
   if (!item || Array.isArray(item) || item.instanceId !== instanceId || item.audience !== audience) return;
   const { focusId, revision, key: key2, kind } = item;
@@ -34778,7 +34791,7 @@ function watchNotices(instanceId, actions6, setList) {
     const pending = /* @__PURE__ */ new Map();
     let number6 = 0;
     let reviewsReady = false;
-    const allowed2 = (target) => target.kind !== "review" || preferences.importantResults;
+    const allowed2 = (target) => !resultNotice(target.kind) || preferences.importantResults;
     function publish() {
       setList({ key: audience, items: [...pending.values()], open, dismiss });
       void desktop("setBadge", pending.size);
@@ -34786,7 +34799,7 @@ function watchNotices(instanceId, actions6, setList) {
     function hideReviews() {
       reviewsReady = false;
       for (const [key2, row2] of pending) {
-        if (row2.target.kind !== "review") continue;
+        if (!resultNotice(row2.target.kind)) continue;
         pending.delete(key2);
         seen.delete(key2);
       }
@@ -34814,6 +34827,13 @@ function watchNotices(instanceId, actions6, setList) {
     }
     function merge(items, initial2) {
       let changed10 = initial2;
+      const currentUpdates = new Set(items.map((item) => targetFor(item, instanceId, audience)).filter((target) => target && workUpdate(target.kind)).map((target) => target.key));
+      for (const [key2, row2] of pending) {
+        if (workUpdate(row2.target.kind) && !currentUpdates.has(key2)) {
+          pending.delete(key2);
+          changed10 = true;
+        }
+      }
       for (const item of items) {
         const target = targetFor(item, instanceId, audience);
         if (!target || !allowed2(target) || seen.has(target.key)) continue;
@@ -34822,7 +34842,7 @@ function watchNotices(instanceId, actions6, setList) {
         number6 += 1;
         pending.set(target.key, { target, message, number: number6 });
         changed10 = true;
-        if (!initial2 && (target.kind !== "review" || reviewsReady)) notify(target, message);
+        if (!initial2 && !workUpdate(target.kind) && (target.kind !== "review" || reviewsReady)) notify(target, message);
       }
       reviewsReady = preferences.importantResults;
       if (changed10) publish();
@@ -57605,6 +57625,13 @@ function applyProduct(ctx) {
           return;
         }
         closeOverlays();
+        if (["failure", "completion", "information"].includes(target.kind)) {
+          const page = await productCall("decision-center", { instanceId: target.instanceId, focusId: target.focusId, notice: target });
+          if (stopped2 || epoch !== conversationEpoch) return;
+          if (page.noticeStatus === "current" && page.noticeWork) return showWorkRow(page.noticeWork.workItemId, page.noticeWork.conversationId);
+          reportError(t("This item is no longer available."));
+          return;
+        }
         openDecision({ focusId: target.focusId, kind: target.kind, notification: target, visit: navigationId + 1 });
       });
     },

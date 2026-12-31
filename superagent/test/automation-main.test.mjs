@@ -193,6 +193,47 @@ test('two due sources wait for their own directory and recover one Main, one Rou
     assert.equal((await history()).works.length, 2)
   })
 
+test('a goal runs one exact measurable check through the product Main, Router and Worker and settles in that same Main',
+  { timeout: 90000 }, async t => {
+    const { start, call, authorize, wake, restart, calls } = await fixture(t)
+    const target = await authorize()
+    const goal = await call('goal-create', { commandId: 'compatibility', title: 'Verify the product output', target,
+      timezone: 'UTC', when: { kind: 'every', minutes: 1 }, stopAt: start + 86_400_000,
+      budget: { period: 'day', maxCalls: 100, foregroundReserve: 5 }, authority: 'execute', pauseOnFailure: true,
+      criteria: [{ id: 'file', goal: 'Verify work in this project.', constraints: 'Use the assigned directory.',
+        acceptanceCriteria: 'bytes(verified.txt) = 8', value: 1, estimatedCost: 1 }] })
+    const report = await call('report-create', { commandId: 'compatibility-result', title: 'Compatibility report',
+      target: goal.target, timezone: 'UTC', when: { kind: 'weekly', weekdays: [1], time: '10:00' } })
+    const read = () => call('goal-read', { goalId: goal.id })
+    await wake(goal.nextAt)
+    const active = await until('a goal handoff', async () => {
+      const view = await read()
+      return view.rounds[0]?.handoffId && view
+    })
+    const address = { conversationId: active.owner.conversationId }
+    await until('the Worker result in the goal Main', async () => (await call('history', address)).works.some(item => item.outcome?.status === 'success'))
+    const board = await call('work-board', { ...address, scope: 'all', workspaceId: target.workspaceId })
+    assert.equal(board.items.length, 1)
+    assert.equal(board.items[0].resultReview.verification, 'passed')
+    await wake(goal.nextAt + 60_000)
+    const completed = await until('a verified goal', async () => {
+      const view = await read()
+      return view.status === 'completed' && view
+    })
+    assert.equal(completed.rounds.length, 1)
+    assert.ok(completed.budgetState.used.calls > 0)
+    assert.equal(completed.progress[0].workItemId, board.items[0].id)
+    const final = await until('the final report receipt', async () => (await call('report-read', { reportId: report.id })).receipts[0])
+    assert.equal(final.owner.mainId, active.owner.mainId)
+    assert.equal(final.facts[0].reportId, completed.progress[0].reportId)
+    const count = calls.length
+    await restart()
+    await wake(goal.nextAt + 2 * 86_400_000)
+    assert.equal((await read()).rounds.length, 1)
+    assert.equal((await call('report-read', { reportId: report.id })).receipts.length, 1)
+    assert.equal(calls.length, count)
+  })
+
 test('workspace and goal identities survive navigation while only local, explicitly cited project progress is visible',
   { timeout: 70000 }, async t => {
     const { call, start, other, personal, workspaceId, schedule, read, authorize, wake, progress, automation } = await fixture(t)

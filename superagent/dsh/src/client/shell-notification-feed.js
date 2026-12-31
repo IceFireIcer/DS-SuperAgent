@@ -8,7 +8,12 @@ const messages = {
   approval: 'An action needs your approval',
   supervision: 'A task needs your attention',
   review: 'A result is ready for review',
+  failure: 'A work item failed',
+  completion: 'A work item finished',
+  information: 'A work item was updated',
 }
+const workUpdate = kind => ['failure', 'completion', 'information'].includes(kind)
+const resultNotice = kind => kind === 'review' || kind === 'completion'
 
 function targetFor(item, instanceId, audience) {
   if (!item || Array.isArray(item) || item.instanceId !== instanceId || item.audience !== audience) return
@@ -49,7 +54,7 @@ export function watchNotices(instanceId, actions, setList) {
     const pending = new Map()
     let number = 0
     let reviewsReady = false
-    const allowed = target => target.kind !== 'review' || preferences.importantResults
+    const allowed = target => !resultNotice(target.kind) || preferences.importantResults
     function publish() {
       setList({ key: audience, items: [...pending.values()], open, dismiss })
       void desktop('setBadge', pending.size)
@@ -57,7 +62,7 @@ export function watchNotices(instanceId, actions, setList) {
     function hideReviews() {
       reviewsReady = false
       for (const [key, row] of pending) {
-        if (row.target.kind !== 'review') continue
+        if (!resultNotice(row.target.kind)) continue
         pending.delete(key)
         seen.delete(key)
       }
@@ -86,6 +91,14 @@ export function watchNotices(instanceId, actions, setList) {
     }
     function merge(items, initial) {
       let changed = initial
+      const currentUpdates = new Set(items.map(item => targetFor(item, instanceId, audience))
+        .filter(target => target && workUpdate(target.kind)).map(target => target.key))
+      for (const [key, row] of pending) {
+        if (workUpdate(row.target.kind) && !currentUpdates.has(key)) {
+          pending.delete(key)
+          changed = true
+        }
+      }
       for (const item of items) {
         const target = targetFor(item, instanceId, audience)
         if (!target || !allowed(target) || seen.has(target.key)) continue
@@ -94,7 +107,7 @@ export function watchNotices(instanceId, actions, setList) {
         number += 1
         pending.set(target.key, { target, message, number })
         changed = true
-        if (!initial && (target.kind !== 'review' || reviewsReady)) notify(target, message)
+        if (!initial && !workUpdate(target.kind) && (target.kind !== 'review' || reviewsReady)) notify(target, message)
       }
       reviewsReady = preferences.importantResults
       if (changed) publish()

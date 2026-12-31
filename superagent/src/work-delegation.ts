@@ -1620,11 +1620,11 @@ export class WorkDelegation {
     return commandTransaction(this.options.storage, this.options.instanceId, async tx => {
       await this.assertRouterGeneration(tx, binding)
       await revalidateIn?.(tx)
-        if (brief.sourceHandoffId) {
-          const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', brief.sourceHandoffId)
-          if (handoff?.goal) await assertGoalItemsIn(tx, handoff.goal, suggestions)
-        }
-        const prior = await tx.get<MainWorkSplit>('work-split', brief.id)
+      if (brief.sourceHandoffId) {
+        const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', brief.sourceHandoffId)
+        if (handoff?.goal) await assertGoalItemsIn(tx, handoff.goal, suggestions)
+      }
+      const prior = await tx.get<MainWorkSplit>('work-split', brief.id)
       const persistedSourceEventId = prior?.sourceEventId ?? sourceEventId
       const normalizedBrief: MainWorkBrief = brief.sourceEventId === persistedSourceEventId ? brief
         : { ...brief, sourceEventId: persistedSourceEventId }
@@ -2540,7 +2540,10 @@ export class WorkDelegation {
         ? await tx.get<MainSessionLink>('main-session-link', brief.mainSessionId) : undefined
       const reviewTarget = !origin || origin.mainId === brief.mainId && origin.sessionId === brief.mainSessionId
         ? { instanceId: brief.instanceId, mainId: brief.mainId, conversationId: origin?.conversationId ?? 'main' } : undefined
-      return { receipt, reviewTarget, update: await tx.get<MainWorkUpdate>('work-update-head', item.id),
+      const update = await tx.get<MainWorkUpdate>('work-update-head', item.id)
+      const answer = update?.owner === 'user' && update.status === 'running'
+        ? await tx.get<MainAttentionAnswerFact>('work-attention-answer', update.id) : undefined
+      return { receipt, reviewTarget, update, answer,
         outcome: await tx.get<MainWorkOutcome>('work-outcome', item.id), followUps: await this.followUpsForItem(tx, item) }
     })
     if (!projection) return { brief: cardBrief, status: 'unknown',
@@ -2557,7 +2560,14 @@ export class WorkDelegation {
       && (projection.outcome.workItemId ?? brief.id) === item.id && projection.outcome.evidence === current.evidence
     const outcome = persisted ? projection.outcome : current
     const snapshotStatus = this.status(snapshot)
-    const update = persisted || !current && (projection.update?.status === 'accepted' || projection.update?.status === snapshotStatus
+    const { answer } = projection
+    const question = snapshot.control?.attention
+    const answered = answer && snapshotStatus === 'pending' && question?.status === 'answered'
+      && question.id === answer.attentionId && question.version === answer.attentionVersion
+      && question.assignmentId === answer.assignmentId && question.sessionId === answer.sessionId
+      && snapshot.control?.assignment?.id === answer.assignmentId && answer.ticketId === receipt.ticketId
+      && answer.workItemId === item.id && answer.workBriefId === brief.id
+    const update = persisted || !current && (answered || projection.update?.status === 'accepted' || projection.update?.status === snapshotStatus
       || latestFollowUp?.status === 'handed-back' && projection.update?.status === 'waiting') ? projection.update : undefined
     const authoritative = ['stopped', 'waiting', 'blocked', 'unknown'].includes(snapshotStatus)
     const phase = authoritative ? snapshotStatus

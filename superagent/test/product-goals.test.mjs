@@ -15,7 +15,7 @@ const input = { target, title: 'Compatibility checks', commandId: 'create', crit
   when: { kind: 'every', minutes: 1 }, timezone: 'UTC', budget: { period: 'day', maxCalls: 100, foregroundReserve: 10 },
   authority: 'execute', pauseOnFailure: true }
 
-async function fixture(t) {
+async function fixture(t, channel) {
   const start = Date.UTC(2026, 2, 7, 12)
   t.mock.timers.enable({ apis: ['Date'], now: start })
   const storage = memoryStorage()
@@ -33,7 +33,7 @@ async function fixture(t) {
     configureBudgets() {}, setMainProfile() {}, setRoutes() {}, setRoleInstructions() {},
     run: () => assert.fail('Reading a goal must not run a model') }
   const open = () => {
-    const engine = new Engine(storage, instanceId, { ...actor, allowedActorIds: [actor.actorId] }, {}, sessions)
+    const engine = new Engine(storage, instanceId, { ...actor, allowedActorIds: [actor.actorId] }, {}, sessions, [], {}, {}, {}, { channel })
     engine.configureWorkScopes(workspaces, new OperationPolicy(storage, instanceId))
     engine.configureUsageBudgets(budgets)
     return engine
@@ -147,14 +147,17 @@ test('budget pressure, stale revisions, unverified reports and manual stop do no
   const goal = await f.create({ budget: { period: 'day', maxCalls: 2, foregroundReserve: 1 } })
   const request = { provider: 'mock', model: 'main', inputTokens: 10, outputTokens: 10, durationMs: 1,
     lane: 'background', purpose: 'conversation', goalId: goal.id, requestId: 'one' }
+  assert.equal((await f.budgets.list()).budgets.find(row => row.id === goal.budgetId).backgroundRemaining.calls, 1)
   const reservation = await f.budgets.reserve(request)
   await f.budgets.settle(reservation, undefined, 1)
+  const spent = await f.budgets.list()
+  assert.equal(spent.budgets.find(row => row.id === goal.budgetId).backgroundRemaining.calls, 0)
+  await assert.rejects(f.budgets.reserve({ ...request, requestId: 'background-blocked' }), { code: 'USAGE_BUDGET_EXCEEDED' })
+  assert.equal(await f.budgets.reserve({ ...request, requestId: 'foreground-protected', lane: 'foreground' }), 'foreground-protected')
+  await f.budgets.cancel('foreground-protected')
   await f.tick(goal.nextAt)
   assert.equal((await f.read(goal.id)).reason, 'BUDGET_EXHAUSTED')
   assert.equal((await f.read(goal.id)).rounds.length, 0)
-  const foreground = await f.budgets.reserve({ ...request, requestId: 'foreground', lane: 'foreground' })
-  assert.equal(foreground, 'foreground')
-  await f.budgets.cancel(foreground)
   await f.tick(goal.nextAt + 86_400_000)
   const active = await f.read(goal.id)
   await f.tx(tx => complete(tx, active, 'b', false))
@@ -199,4 +202,51 @@ test('periodic Main reports reconcile missing local days and weeks across DST wi
   await assert.rejects(f.call('report-create', { commandId: 'send', title: 'Unapproved', target,
     timezone: 'UTC', when: { kind: 'daily', time: '09:00' }, external: { sourceEventId: 'old', approved: true } }),
   { code: 'SOURCE_NOT_AUTHORIZED' })
+})
+
+test('periodic external reports reconcile an uncertain receipt and recheck the exact source before the next send', async t => {
+  const sent = []
+  const reconciled = []
+  const channel = {
+    deliverSourceReply: async (reply, context) => {
+      sent.push({ reply, key: context.idempotencyKey })
+      return { type: 'unknown', reason: 'RECEIPT_PENDING' }
+    },
+    reconcileSourceReply: async (reply, context) => {
+      reconciled.push({ reply, key: context.idempotencyKey })
+      return { type: 'success' }
+    },
+  }
+  const f = await fixture(t, channel)
+  const sourceInstanceId = 'feishu:team:room'
+  const event = { id: 'native-event', instanceId, source: { kind: 'feishu', sourceInstanceId, actorId: 'adapter' },
+    threadId: 'thread', objectId: 'message:om_42', type: 'created', authorId: 'recipient', authorKind: 'human', addressing: 'direct',
+    version: { order: 'sequence', value: '1' } }
+  const projection = JSON.stringify([instanceId, 'feishu', sourceInstanceId, event.threadId, event.objectId])
+  await f.tx(async tx => {
+    const workspace = await tx.get('workspace-registry', target.workspaceId)
+    await tx.replace('workspace-registry', workspace.id, { ...workspace,
+      sources: [{ id: 'channel', kind: 'feishu', sourceInstanceId, threadId: event.threadId }] })
+    await tx.insert('source-event', event.id, event)
+    await tx.insert('source-object', projection, { state: 'current', eventId: event.id })
+    await tx.insert('policy-state', JSON.stringify(['policy-state', sourceInstanceId]), { configuration: { allowedRequesterIds: ['recipient'] } })
+  })
+  const report = await f.call('report-create', { commandId: 'authorized', title: 'Changes', target, timezone: 'UTC',
+    when: { kind: 'daily', time: '13:00' }, external: { sourceEventId: event.id, approved: true } })
+  const read = () => f.call('report-read', { reportId: report.id })
+  await f.tick(report.nextAt)
+  await f.engine.effects.drain()
+  assert.equal(sent.length, 1)
+  const first = (await read()).receipts[0].external
+  assert.equal(first.state, 'unknown')
+  await f.engine.effects.reconcile(first.effectId, first.generation)
+  assert.equal(sent.length, 1)
+  assert.equal(reconciled[0].key, sent[0].key)
+  assert.deepEqual(sent[0].reply.destination, { sourceInstanceId, actorId: 'recipient', threadId: event.threadId, eventId: event.objectId })
+  assert.equal((await read()).receipts[0].external.state, 'sent')
+  await f.tick(report.nextAt + 86_400_000)
+  await f.tx(tx => tx.replace('source-object', projection, { state: 'deleted', eventId: event.id }))
+  await f.engine.effects.drain()
+  assert.equal(sent.length, 1)
+  assert.equal((await read()).receipts[1].external.state, 'dropped')
 })

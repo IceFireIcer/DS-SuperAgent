@@ -7,6 +7,7 @@ import type { JobRecord } from './jobs.js'
 import type { MainSourceHandoff } from './main-source.js'
 import { CoreError, identifier, type RecordKind } from './model.js'
 import { nextAt, validWhen, type ScheduleWhen, type ProductSchedule } from './product-schedules.js'
+import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
 import { automationWorkspaceIn, type AutomationTarget } from './product-workspaces.js'
 import { readResultReviewSummary } from './result-review.js'
 import type { AsyncTx, Storage } from './storage.js'
@@ -112,13 +113,13 @@ function criteriaOf(input: unknown): GoalCriterion[] {
     if (seen.has(row.id)) invalid('Goal check identities must be unique.')
     seen.add(row.id)
     for (const field of ['goal', 'constraints', 'acceptanceCriteria'] as const) {
-      if (typeof row[field] !== 'string' || !row[field].trim() || Buffer.byteLength(row[field]) > 8192) invalid('Describe the check, constraints and measurable evidence.')
+      if (typeof row[field] !== 'string' || !row[field].trim() || Buffer.byteLength(row[field]) > 4096) invalid('Describe the check, constraints and measurable evidence.')
     }
     if (!Number.isFinite(row.value) || row.value <= 0 || !Number.isFinite(row.estimatedCost) || row.estimatedCost <= 0) {
       invalid('Each check needs a positive value and estimated cost.')
     }
     if (row.workItemId !== undefined) identifier(row.workItemId, 'workItemId')
-    return structuredClone(row)
+    return { ...structuredClone(row), goal: row.goal.trim(), constraints: row.constraints.trim(), acceptanceCriteria: row.acceptanceCriteria.trim() }
   })
 }
 
@@ -215,6 +216,10 @@ export class ProductGoals {
     if (['completed', 'stopped'].includes(goal.status)) throw new CoreError('GOAL_TERMINAL', 'This goal has ended. Create a new goal for further work.')
     let next: ProductGoal
     if (endpoint === 'goal-update') {
+      if (goal.roundId) {
+        const round = await tx.get<GoalRound>('product-goal-round', goal.roundId)
+        if (round?.status === 'scheduled') await tx.replace('product-goal-round', round.roundId, { ...round, status: 'stale' })
+      }
       next = { ...goal, revision: goal.revision + 1, criteria: criteriaOf(payload.criteria), roundId: undefined, progress: undefined,
         updatedAt: this.now(), nextAt: this.now(), reason: 'GOAL_REVISED' }
       await tx.insert('product-goal', historyKey(goal.id, next.revision), next)
@@ -235,13 +240,23 @@ export class ProductGoals {
     let hasPending = false
     for await (const round of goalRows<GoalRound>(tx, 'product-goal-round', 'round:' + goal.id + ':')) {
       if (round.revision !== goal.revision || round.criterionId !== criterion.id) continue
+      const source = await tx.get<{ revision?: number }>('product-schedule-source', 'product-schedule-source')
+      const rule = await tx.get<ProductSchedule>('product-schedule', JSON.stringify(['product-schedule', round.ruleId]))
+      if (round.actorId !== this.actorId || round.goalId !== goal.id || (source?.revision ?? 0) !== round.sourceRevision
+        || rule?.status === 'cancelled' || rule?.authorizedBy !== goal.authorizedBy || rule.goal?.roundId !== round.roundId
+        || rule.target.kind !== 'main' || rule.target.goalId !== goal.id || rule.target.workspaceId !== goal.target.workspaceId
+        || rule.target.projectId !== goal.target.projectId) return { criterionId: criterion.id, state: 'unavailable' }
       const handoff = round.handoffId ? await tx.get<MainSourceHandoff>('main-source-handoff', round.handoffId) : undefined
       if (!handoff || handoff.goal?.roundId !== round.roundId || handoff.goal.revision !== goal.revision) {
         hasPending ||= round.status === 'scheduled'
         continue
       }
+      const event = await tx.get<SourceEvent>('source-event', handoff.sourceEventId)
+      if (handoff.instanceId !== tx.instanceId || handoff.mainId !== goal.owner?.mainId || handoff.state === 'discarded'
+        || !event || event.source.sourceInstanceId !== 'schedule:' + round.ruleId || event.text !== rule.text
+        || !await isCurrentSourceEvent(tx, event)) return { criterionId: criterion.id, state: 'unavailable' }
       const split = handoff.workBriefId ? await tx.get<MainWorkSplit>('work-split', handoff.workBriefId) : undefined
-      if (!split?.itemIds.length && handoff.state !== 'discarded') hasPending = true
+      if (!split?.itemIds.length) hasPending = true
       for (const id of split?.itemIds ?? []) candidates.add(id)
     }
     let progress: CriterionProgress = { criterionId: criterion.id, state: hasPending ? 'in-flight' : 'missing' }
@@ -278,16 +293,22 @@ export class ProductGoals {
       if (round.revision !== goal.revision || round.status === 'stale' || round.status === 'consumed') continue
       const result = progress.find(row => row.criterionId === round.criterionId)
       if (!result?.ticketId) continue
+      const assignment = await tx.get<{ id: string; generation: string; sessionId: string }>('assignment', result.ticketId)
+      if (!assignment) continue
       const receipts = round.receipts ?? []
       for await (const job of goalRows<JobRecord>(tx, 'job', JSON.stringify(['job', result.ticketId]) + ':')) {
         const receipt = job.resultDelivery
-        if (!receipt) continue
+        if (!receipt || job.ticketId !== result.ticketId || job.assignmentId !== assignment.id || job.generation !== assignment.generation
+          || !['exited', 'cancelled', 'unknown'].includes(job.state)) continue
+        const consumed = receipt.consumed?.assignmentId === assignment.id && receipt.consumed.generation === assignment.generation
+          && receipt.consumed.sessionId === assignment.sessionId ? receipt.consumed : undefined
         const previous = receipts.find(row => row.jobId === job.id && row.resultVersion === receipt.resultVersion)
         const fact = { jobId: job.id, resultVersion: receipt.resultVersion,
           ...(receipt.notifiedAt === undefined ? {} : { notifiedAt: receipt.notifiedAt }),
-          ...(receipt.consumed ? { workConsumedAt: receipt.consumed.at } : {}),
+          ...(consumed ? { workConsumedAt: consumed.at } : {}),
           ...(previous?.businessConsumedAt === undefined ? {} : { businessConsumedAt: previous.businessConsumedAt }) }
-        if (receipt.consumed && result.state === 'passed' && fact.businessConsumedAt === undefined) fact.businessConsumedAt = this.now()
+        if (consumed && job.state === 'exited' && job.exitCode === 0 && result.state === 'passed'
+          && fact.businessConsumedAt === undefined) fact.businessConsumedAt = this.now()
         if (previous) Object.assign(previous, fact)
         else receipts.push(fact)
       }
@@ -334,7 +355,7 @@ export class ProductGoals {
     await commandTransaction(this.storage, this.instanceId, async tx => {
       const goal = await this.current(tx, goalId)
       if (goal.status !== 'active' || goal.revision !== initial.revision) return
-      const source = await tx.get<{ enabled: boolean }>('product-schedule-source', 'product-schedule-source')
+      const source = await tx.get<{ enabled: boolean; revision?: number }>('product-schedule-source', 'product-schedule-source')
       if (source?.enabled === false) return
       await this.options.authorizeIn(tx, owner)
       if (now >= goal.stopAt) {
@@ -343,12 +364,12 @@ export class ProductGoals {
       }
       const progress: CriterionProgress[] = []
       for (const criterion of goal.criteria) progress.push(await this.criterionIn(tx, goal, criterion))
-      await this.consumeIn(tx, goal, progress)
       const completed = progress.every(row => row.state === 'passed')
       const failure = goal.pauseOnFailure && progress.some(row => row.state === 'failed')
       const budget = await goalBudgetIn(tx, goal.budgetId, goal.id, now)
       const exhausted = !budget || (budget.backgroundRemaining.calls ?? 0) <= 0
       const paused = await isExecutionPaused(tx, { background: true, projectId: goal.target.projectId })
+      if (!exhausted && !paused) await this.consumeIn(tx, goal, progress)
       const reason = completed ? 'GOAL_COMPLETED' : failure ? 'CHECK_FAILED' : exhausted ? 'BUDGET_EXHAUSTED'
         : paused ? 'EXECUTION_PAUSED' : progress.some(row => row.state === 'in-flight') ? 'WORK_IN_FLIGHT'
           : progress.some(row => row.state === 'unavailable') ? 'EVIDENCE_UNAVAILABLE' : undefined
@@ -378,6 +399,7 @@ export class ProductGoals {
       }
       const roundId = 'round:' + goal.id + ':' + String(now).padStart(16, '0') + ':' + goal.revision
       const step: GoalStep = { goalId: goal.id, revision: goal.revision, roundId, criterionId: criterion.id,
+        sourceRevision: source?.revision ?? 0, actorId: this.actorId,
         intent: { goal: criterion.goal, constraints: criterion.constraints, acceptanceCriteria: criterion.acceptanceCriteria } }
       const round: GoalRound = { ...step, dueAt: now, status: 'scheduled', createdAt: now, ruleId: 'goal-step-' + digest(roundId) }
       updated = { ...updated, reason: 'CHECK_SELECTED', roundId, nextAt: nextAt(goal, Math.max(now, goal.nextAt ?? now)) }

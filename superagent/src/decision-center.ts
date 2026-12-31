@@ -17,9 +17,10 @@ import type { SupervisorProposal } from './supervisor.js'
 import type { readWorkBoard } from './work-board.js'
 import { boardFacts, boardTicket } from './work-board-facts.js'
 import { supervisionWorkAvailableIn, workPausedIn } from './work-control.js'
-import type { MainWorkBrief, MainWorkItem, MainWorkSplit } from './work-delegation.js'
+import type { MainWorkBrief, MainWorkItem, MainWorkSplit, MainWorkUpdate } from './work-delegation.js'
 
 const kinds = ['question', 'approval', 'supervision', 'review'] as const
+const updates = ['failure', 'completion', 'information'] as const
 export type DecisionKind = typeof kinds[number]
 
 export interface DecisionNotice {
@@ -28,7 +29,7 @@ export interface DecisionNotice {
   focusId: string
   revision: string
   key: string
-  kind: DecisionKind
+  kind: DecisionKind | typeof updates[number]
 }
 
 export type DecisionNoticeStatus = 'current' | 'resolved' | 'expired' | 'archived' | 'unavailable'
@@ -87,7 +88,7 @@ const clean = (value: unknown) => typeof value === 'string' ? redactObservationT
 
 const noticeFields = ['instanceId', 'audience', 'focusId', 'revision', 'key', 'kind'] as const
 function checkNotice(notice: DecisionNotice) {
-  if (!notice || typeof notice !== 'object' || Array.isArray(notice) || !kinds.includes(notice.kind)
+  if (!notice || typeof notice !== 'object' || Array.isArray(notice) || ![...kinds, ...updates].includes(notice.kind)
     || Object.keys(notice).length !== noticeFields.length) throw invalid()
   for (const field of noticeFields) {
     if (!Object.hasOwn(notice, field)) throw invalid()
@@ -180,6 +181,21 @@ async function resolveWork(tx: AsyncTx, ticketId: string, link: Link, origins: M
 }
 
 type Target = NonNullable<Awaited<ReturnType<typeof resolveWork>>>
+
+async function workNotice(tx: AsyncTx, target: Target, audience: string): Promise<DecisionNotice | undefined> {
+  const { ticket, origin: { work }, facts, stopped } = target
+  if (stopped || ticket.constraint || facts.reportId) return
+  const update = await tx.get<MainWorkUpdate>('work-update-head', work.workItemId)
+  const valid = update && update.ticketId === ticket.id && update.workBriefId === work.workBriefId
+    && (update.workItemId ?? update.workBriefId) === work.workItemId
+  const kind = facts.status === 'failed' ? 'failure' : facts.status === 'ended' ? 'completion'
+    : facts.status === 'running' && valid && update.status === 'running' ? 'information' : undefined
+  if (!kind) return
+  const focusId = kind + ':' + digest([work.workBriefId, work.workItemId, ticket.id])
+  const revision = digest([work.directionVersion, work.generation, facts.reason, facts.observedAt, valid ? update.id : undefined])
+  const notice = { instanceId: tx.instanceId, audience, kind, focusId, revision } as const
+  return { ...notice, key: noticeKey(notice, work) }
+}
 
 // Expose the exact public operation scope, never invocation parameters, rules or tool output.
 function operationScope(request: OperationContext) {
@@ -419,6 +435,12 @@ async function noticePage(tx: AsyncTx, request: DecisionCenterRequest, notice: D
   const standalone = notice.kind === 'approval' && notice.key === noticeKey(notice)
   const match = standalone ? undefined : await noticeTarget(tx, notice, scope, options)
   if (!standalone && !match) return closed('unavailable')
+  if (match && updates.some(kind => kind === notice.kind)) {
+    if (match.archived) return closed('archived', { status: 'archived' })
+    const current = await workNotice(tx, match.target, audience)
+    if (!current || current.key !== notice.key) return closed('expired', { status: 'expired' })
+    return { ...page([], request, audience), noticeStatus: 'current' as const, noticeWork: match.target.origin.work }
+  }
   const row = await noticeFact(tx, notice, options, match)
   if (!row) return closed('unavailable')
   if ('kind' in row && (row.kind !== notice.kind || row.id !== notice.focusId || row.revision !== notice.revision)) {
@@ -429,16 +451,16 @@ async function noticePage(tx: AsyncTx, request: DecisionCenterRequest, notice: D
   return { ...page([row], request, audience), noticeStatus: 'current' as const }
 }
 
-async function candidates(tx: AsyncTx, options: DecisionCenterOptions, origins: Map<string, MainConversationIndex>, focus?: string) {
+async function candidates(tx: AsyncTx, options: DecisionCenterOptions, origins: Map<string, MainConversationIndex>, focus?: string, notices = false) {
   const old = focus?.startsWith('question:') ? await tx.get<Attention>('attention', focus.slice('question:'.length)) : undefined
   const ids = new Set<string>()
   if (old?.ticketId && old.instanceId === tx.instanceId) ids.add(old.ticketId)
   // Scan only current state, then resolve the work and conversation for pending Tickets.
   for await (const { id, value } of records<Work['ticket']>(tx, 'ticket')) {
-    if (value.id === id && value.constraint?.kind === 'waiting-human') ids.add(id)
+    if (value.id === id && (value.constraint?.kind === 'waiting-human' || notices && value.state === 'ended')) ids.add(id)
   }
   for await (const { id, value } of records<Work['intent']>(tx, 'intent')) {
-    if (value.ticketId === id && value.state === 'ready') ids.add(id)
+    if (value.ticketId === id && (value.state === 'ready' || notices && ['worker-failed', 'worker-idle', 'worker-running'].includes(value.reason))) ids.add(id)
   }
   const approvals = new Map<string, ListedApproval[]>()
   const standalone: ListedApproval[] = []
@@ -502,7 +524,7 @@ async function decisionList(tx: AsyncTx, request: DecisionCenterRequest, options
   const items = new Map<string, Item>()
   const notices = new Map<string, DecisionNotice>()
   const focus = request.notices ? undefined : request.focusId
-  const { ids, old, standalone, approvals, proposals } = await candidates(tx, options, origins, focus)
+  const { ids, old, standalone, approvals, proposals } = await candidates(tx, options, origins, focus, request.notices)
   let resolved: Resolution | undefined
   function collect(id: string, row?: Item | Resolution, archivedWork = false) {
     if (!row) return
@@ -522,6 +544,10 @@ async function decisionList(tx: AsyncTx, request: DecisionCenterRequest, options
     const target = await resolveWork(tx, id, link, origins, options)
     if (!target) continue
     const hidden = archived.has(target.origin.work.mainId)
+    if (request.notices && !hidden) {
+      const notice = await workNotice(tx, target, audience)
+      if (notice) notices.set(notice.key, notice)
+    }
     if (!hidden && old?.ticketId === id && old.instanceId === tx.instanceId && focus === `question:${old.id}`) {
       resolved = questionResult(old)
     }

@@ -1,4 +1,7 @@
 import { CoreError } from './model.js'
+import { canonicalJson } from './commands.js'
+import type { ProductGoal, GoalRound } from './product-goals.js'
+import { goalBudgetIn } from './usage-budgets.js'
 import type { AsyncTx } from './storage.js'
 import type { MainWorkIntent } from './work-delegation.js'
 
@@ -8,12 +11,22 @@ export interface GoalStep {
   roundId: string
   criterionId: string
   intent: MainWorkIntent
+  sourceRevision: number
+  actorId: string
 }
 
 export async function goalActiveIn(tx: AsyncTx, step: GoalStep) {
-  const goal = await tx.get<{ instanceId: string; id: string; revision: number; status: string; roundId?: string }>('product-goal', step.goalId)
-  return goal?.instanceId === tx.instanceId && goal.id === step.goalId && goal.revision === step.revision
-    && goal.status === 'active' && goal.roundId === step.roundId
+  const goal = await tx.get<ProductGoal>('product-goal', step.goalId)
+  if (!goal || goal.instanceId !== tx.instanceId || goal.id !== step.goalId || goal.revision !== step.revision
+    || goal.authorizedBy !== step.actorId || goal.authority !== 'execute' || goal.status !== 'active'
+    || goal.stopAt <= Date.now() || goal.roundId !== step.roundId) return false
+  const source = await tx.get<{ enabled: boolean; revision?: number }>('product-schedule-source', 'product-schedule-source')
+  if (source?.enabled === false || (source?.revision ?? 0) !== step.sourceRevision) return false
+  const round = await tx.get<GoalRound>('product-goal-round', step.roundId)
+  if (round?.status !== 'scheduled' || round.goalId !== goal.id || round.revision !== step.revision
+    || round.criterionId !== step.criterionId || canonicalJson(round.intent) !== canonicalJson(step.intent)) return false
+  const budget = await goalBudgetIn(tx, goal.budgetId, goal.id, Date.now())
+  return !!budget && (budget.backgroundRemaining.calls ?? 0) > 0
 }
 
 export async function workGoalIn(tx: AsyncTx, request: { ticketId?: string | undefined; workItemId?: string | undefined; workBriefId?: string | undefined }) {

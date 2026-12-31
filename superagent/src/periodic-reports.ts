@@ -159,7 +159,8 @@ function renderReport(rule: PeriodicReport, receipt: Receipt, external = false) 
   const lines = [rule.title + (final ? ' · Final settlement' : ''), date(from) + ' – ' + date(to) + ' (' + rule.timezone + ') · v' + revision]
   if (!facts.length) lines.push('No verified changes in this period.')
   for (const fact of facts) {
-    const reference = 'superagent://' + encodeURIComponent(receipt.instanceId) + '/work/' + encodeURIComponent(fact.workItemId)
+    const reference = fact.ticketId ? 'superagent://' + encodeURIComponent(receipt.instanceId) + '/tickets/' + encodeURIComponent(fact.ticketId)
+      : fact.workItemId
     lines.push(fact.status + ' · ' + reference + (fact.reportId ? ' · ' + fact.reportId : ''))
     if (!external && fact.evidence) lines.push(fact.evidence)
   }
