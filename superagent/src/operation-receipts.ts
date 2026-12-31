@@ -3,6 +3,7 @@ import { isExecutionPaused } from './execution-pauses.js'
 import { digest, operationIdentity, operationRequestOf, type OperationIdentity, type OperationRequest } from './operation-approval.js'
 import type { OperationAuthorization } from './operation-policy.js'
 import type { StopState } from './execution.js'
+import type { Delivery } from './deliveries.js'
 import type { JobRecord } from './jobs.js'
 import type { AsyncTx } from './storage.js'
 
@@ -310,9 +311,18 @@ export async function decideOperationIn(tx: AsyncTx, operationId: string, decisi
     throw new CoreError('CONFIG_REVISION_CONFLICT', 'The operation changed. Review the latest receipt.')
   }
   if (record.decision === 'stop' && decision === 'stop') return record
+  const ticket = record.ticketId ? await tx.get<Work['ticket']>('ticket', record.ticketId) : undefined
   if (record.state !== 'unknown' || record.decision === 'stop'
-    || decision !== 'stop' && record.ticketId && (await tx.get<Work['ticket']>('ticket', record.ticketId))?.constraint?.kind === 'stopped') {
+    || decision !== 'stop' && ticket?.constraint?.kind === 'stopped') {
     throw new CoreError('OPERATION_BLOCKED', 'This operation is already resolved or stopped.')
+  }
+  if (ticket && record.source === 'github' && record.deliveryId) {
+    const delivery = await tx.get<Delivery>('delivery', record.deliveryId)
+    if (!delivery || delivery.ticketId !== ticket.id || delivery.effectId !== record.effectId
+      || delivery.effectGeneration !== record.generation
+      || delivery.basis.kind === 'ready-report' && delivery.basis.directionVersion !== (ticket.directionVersion ?? 1)) {
+      throw new CoreError('REFERENCE_STALE', 'Review the current result before deciding on a delivery.')
+    }
   }
   return save(tx, { ...record, decision, decidedAt: Date.now() }, record)
 }

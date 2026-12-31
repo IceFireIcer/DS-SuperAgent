@@ -3,6 +3,7 @@ import type { Attention } from './attention.js'
 import type { BackgroundCheckpoint } from './background-budget.js'
 import type { BrowserOperation } from './browser-resources.js'
 import type { ClientIdentity } from './client-access.js'
+import { interruptedValidation, localValidationIn } from './checkpoint-recovery.js'
 import { commandTransaction } from './commands.js'
 import type { Effect } from './effects.js'
 import { isEnvironmentHandoffActive, loadEnvironmentHandoff } from './environment-handoff.js'
@@ -35,7 +36,7 @@ export const workControlFields = {
 type Target = Record<typeof addressFields[number], string>
 type Action = 'stop' | 'retry' | 'resume' | 'reconcile'
 type Guard = (tx: AsyncTx) => Promise<void>
-type ExecutionControl = Pick<Execution, 'reconcileRemoteStop' | 'reconcileRemoteWork'> & {
+type ExecutionControl = Pick<Execution, 'reconcileRemoteStop' | 'reconcileRemoteWork' | 'validationAdmissionIn'> & {
   [K in 'stopTicket' | 'resumeTicket' | 'retryTicket']: (command: Parameters<Execution[K]>[0], guard: Guard) => Promise<unknown>
 }
 interface Options {
@@ -257,18 +258,21 @@ async function executionHolds(tx: AsyncTx, ticket: Work['ticket'], assignment?: 
 }
 
 async function workConditions(tx: AsyncTx, work: Awaited<ReturnType<typeof currentWork>>,
-  pending: Awaited<ReturnType<typeof pendingWork>>, holds: Awaited<ReturnType<typeof executionHolds>>) {
+  pending: Awaited<ReturnType<typeof pendingWork>>, holds: Awaited<ReturnType<typeof executionHolds>>, execution: ExecutionControl | undefined) {
   const { ticket, intent, assignment, waiting } = work
   const { jobs, inFlight, receipts } = pending
   const conditions: WorkCondition[] = []
   const checkpoint = await latestWorkCheckpoint(tx, ticket.id)
   const current = checkpoint && checkpoint.assignmentId === assignment?.id && checkpoint.generation === assignment?.generation
     && checkpoint.directionVersion === (ticket.directionVersion ?? 1) && !checkpoint.invalidatedBy ? checkpoint : undefined
+  let validationAllowed = true
+  let validationRevision: string | undefined
   for (const receipt of receipts) {
     if (receipt.source === 'remote' || receipt.state !== 'unknown') continue
     conditions.push({ kind: receipt.source === 'github' ? 'delivery' : 'operation', code: 'outcome-unknown',
       operationId: receipt.operationId, operationRevision: receipt.revision, attempts: receipt.attempts,
-      checkedAt: receipt.lastVerifiedAt, reason: 'Inspect the original external receipt before repeating the operation.' })
+      lastEventAt: receipt.updatedAt, checkedAt: receipt.lastVerifiedAttempt === receipt.attempts ? receipt.lastVerifiedAt : undefined,
+      reason: 'Inspect the original external receipt before repeating the operation.' })
   }
   const receiptEffects = new Set(receipts.map(receipt => receipt.effectId))
   for (const item of inFlight) {
@@ -306,17 +310,28 @@ async function workConditions(tx: AsyncTx, work: Awaited<ReturnType<typeof curre
       const valid = matchesRemoteOperation(job, receipt) && job.remote.deviceId === assignment.environment.deviceId
         && job.remote.deviceIncarnation === assignment.environment.deviceIncarnation && job.remote.actorId === work.trigger.source.actorId
       conditions.push({ kind: 'remote-job', code: valid ? state : 'identity-mismatch', jobId: job.id,
-        ...(valid ? { attempts: receipt?.attempts, checkedAt: job.remote.recovery?.observedAt ?? job.remote.recoveredAt,
+        ...(valid ? { attempts: receipt?.attempts, lastEventAt: receipt?.updatedAt, checkedAt: job.remote.recovery?.observedAt ?? job.remote.recoveredAt,
           operationId: receipt?.operationId, operationRevision: receipt?.revision } : {}),
         reason: state === 'running' && valid ? 'The original remote job is running. Wait for its verified result.'
           : 'Reconnect the original device and check the original job before attempting more work.' })
     } else if (current?.validationJobId === job.id && job.environmentKind === 'local') {
-      conditions.push({ kind: 'validation', code: current.recovery?.reason ?? job.state, jobId: job.id,
-        checkedAt: current.createdAt, consumedAt: job.resultDelivery?.consumed?.at,
-        reason: 'Inspect the recorded validation result and confirm the previous command has stopped before retrying.' })
+      const validation = await localValidationIn(tx, job)
+      const interrupted = interruptedValidation(job)
+      if (interrupted) {
+        const admission = await execution?.validationAdmissionIn(tx, current, job)
+        validationAllowed = !!admission
+        validationRevision = admission?.policyRevision
+      }
+      const code = interrupted ? validationAllowed ? 'validation-interrupted' : 'validation-unverified' : job.state
+      const reason = code === 'validation-interrupted' ? 'The previous test timed out and its process range stopped. Retry the same authorized test.'
+        : job.state === 'exited' ? 'Inspect the recorded test exit and its result before continuing.'
+          : 'Verify the test command, authority and process range before retrying.'
+      conditions.push({ kind: 'validation', code, jobId: job.id, attempts: validation?.attempts ?? 1,
+        checkedAt: job.finishedAt ?? current.createdAt, consumedAt: job.resultDelivery?.consumed?.at, reason })
     }
   }
-  return { conditions, versions: [current?.id, current?.recovery, attempt?.id, attempt?.result, route?.remaining] }
+  return { conditions, validationAllowed,
+    versions: [current?.id, current?.recovery, attempt?.id, attempt?.result, route?.remaining, validationRevision] }
 }
 
 // A newly uncertain job may predate the next supervisor inspection and have no operation receipt yet.
@@ -340,7 +355,7 @@ async function snapshot(tx: AsyncTx, target: Target, options: Options, write = f
   const pending = await pendingWork(tx, target.ticketId, assignment, previous, options.actorId)
   const { inFlight, lastVerifiedAt, lastReceiptAt, canCheck, versions, jobs } = pending
   const holds = await executionHolds(tx, ticket, assignment)
-  const diagnosis = await workConditions(tx, work, pending, holds)
+  const diagnosis = await workConditions(tx, work, pending, holds, options.execution)
   const handoff = await loadEnvironmentHandoff(tx, target.ticketId)
   if (handoff && isEnvironmentHandoffActive(handoff)) inFlight.push({ kind: 'handoff', id: handoff.id, state: 'running' })
   if (assignment && intent.reason === 'worker-running' && !inFlight.some(row => row.kind === 'turn')) {
@@ -368,7 +383,7 @@ async function snapshot(tx: AsyncTx, target: Target, options: Options, write = f
   const permissions = {
     stop: mayAct && !manualStop && ticket.state === 'open' && intent.state !== 'ready',
     resume: quiet && confirmed,
-    retry: quiet && !manualStop && !ticket.constraint && !!assignment && assignment.state !== 'stopping'
+    retry: quiet && diagnosis.validationAllowed && !manualStop && !ticket.constraint && !!assignment && assignment.state !== 'stopping'
       && ['worker-idle', 'recovery-blocked', 'recovery-exhausted'].includes(intent.reason),
     reconcile: mayAct && canCheck && (!assignment?.nodeId || node?.check === true)
       && (waitingDevice && boundStop || !manualStop && !ticket.constraint),

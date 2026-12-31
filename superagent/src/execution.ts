@@ -8,8 +8,9 @@ import { assertWorktreeAssignmentIn } from './worktree.js'
 import { assertDependencies, dependencyInputs, dependencyState, measureDependencies, pinDependencies, verifyDependencyFiles } from './work-dependencies.js'
 import { workerMessageTools } from './worker-messages.js'
 import { applyWorkerProfile, selectedWorkerIn, type WorkerProfileEntry } from './worker-profiles.js'
-import { recoverWorkCheckpoint } from './checkpoint-recovery.js'
-import { checkpointBasis, latestWorkCheckpoint, recordWorkCheckpoint } from './work-checkpoints.js'
+import { interruptedValidation, localValidationIn, recoverWorkCheckpoint, targetStatus, validationCommandVersion,
+  validationKey, type LocalValidation } from './checkpoint-recovery.js'
+import { changedTarget, checkpointBasis, latestWorkCheckpoint, recordWorkCheckpoint, workCheckpointKind, type WorkCheckpoint } from './work-checkpoints.js'
 import { WriteResources, writeIntent, type WriteIntent } from './resource-coordination.js'
 import { recordResultCheck, type OfficeResultCheck } from './result-review.js'
 import { skillDiscoveryTools } from './skill-discovery.js'
@@ -157,6 +158,7 @@ interface WorkerTurnRequest {
   ticketId: string
   effectId?: string
   jobResultVersion?: string
+  validationRetry?: string
   assignmentId?: string
   inputId?: string
   resume?: boolean
@@ -312,6 +314,19 @@ function environmentAction(tool: string, args: Record<string, string>) {
   return ['write_file', 'save_attachment', 'stage_attachment', 'run_office'].includes(tool) ? 'write' : 'read'
 }
 
+function environmentOperation(assignment: Assignment, environment: ExecutionEnvironment, trigger: Work['trigger'],
+  workItemId: string | undefined, tool: string, args: Record<string, string>) {
+  const { ticketId, id: assignmentId, generation } = assignment
+  const action = environmentAction(tool, args)
+  const location = environmentLocation(environment)
+  const params = { tool, args, location }
+  return { operationId: digest([ticketId, assignmentId, generation, params]), capability: 'environment', resource: location.id, action, params,
+    ...(trigger.workspace ? { workspaceId: trigger.workspace.workspaceId, projectId: trigger.workspace.projectId } : {}),
+    ...(workItemId ? { workItemId } : {}), ...(location.deviceId ? { deviceId: location.deviceId } : {}),
+    ticketId, assignmentId, generation: String(generation),
+    ...(action === 'shell' || action === 'command' ? { risk: 'high' as const } : {}) }
+}
+
 export class Execution {
   private readonly runtimeToken = randomUUID()
   private readonly writes: WriteResources
@@ -445,7 +460,9 @@ export class Execution {
         if (record.environmentKind === 'remote' && !await this.canNotifyRemoteJob(transaction, record)) return
         const intent = await transaction.get<Work['intent']>('intent', record.ticketId)
         if (intent) await transaction.replace('intent', record.ticketId, { ...intent, state: 'pending', reason: 'followup-pending' })
+        const validation = await localValidationIn(transaction, saved)
         await recordWorkCheckpoint(transaction, { ticketId: record.ticketId, stage: record.exitCode === 0 ? 'progress' : 'failure',
+          ...(validation ? { validationJobId: record.id } : {}),
           eventId: 'job-result:' + record.id,
           decision: 'Check background validation evidence.', evidence: [record.id, record.state],
           ...(record.exitCode === 0 ? {} : { attempts: [record.command] }) })
@@ -531,6 +548,7 @@ export class Execution {
           resume: effect.payload.resume === true, takeover: effect.payload.takeover === true, status: effect.payload.status === true,
           ...(typeof effect.payload.jobId === 'string' ? { jobId: effect.payload.jobId } : {}),
           ...(typeof effect.payload.jobResultVersion === 'string' ? { jobResultVersion: effect.payload.jobResultVersion } : {}),
+          ...(typeof effect.payload.validationRetry === 'string' ? { validationRetry: effect.payload.validationRetry } : {}),
           ...(typeof effect.payload.subagentId === 'string' ? { subagentId: effect.payload.subagentId } : {}),
           contextHandoff: effect.payload.handoff === true,
           ...(typeof effect.payload.environmentHandoff === 'string' ? { environmentHandoffId: effect.payload.environmentHandoff } : {}) })
@@ -1402,6 +1420,39 @@ export class Execution {
     }
   }
 
+  async validationAdmissionIn(tx: AsyncTx, checkpoint: WorkCheckpoint, job: JobRecord) {
+    const validation = await localValidationIn(tx, job)
+    const basis = await checkpointBasis(tx, job.ticketId)
+    const assignment = basis?.assignment
+    const original = validation && await tx.get<WorkCheckpoint>(workCheckpointKind, validation.checkpointId)
+    const consumed = job.resultDelivery?.consumed
+    if (!this.jobs || !validation || !assignment || !basis || !original || !consumed || !interruptedValidation(job)
+      || !job.resultDelivery?.resultVersion || consumed.assignmentId !== job.assignmentId || consumed.generation !== job.generation
+      || consumed.sessionId !== validation.sessionId || validation.sessionId !== assignment.sessionId
+      || job.assignmentId !== checkpoint.assignmentId || job.generation !== checkpoint.generation
+      || original.assignmentId !== job.assignmentId || original.generation !== job.generation || original.validationJobId !== job.id
+      || checkpoint.validationJobId !== job.id || checkpoint.invalidatedBy || checkpoint.requiresReplan || original.invalidatedBy
+      || basis.ticket.state !== 'open' || basis.ticket.constraint || basis.trigger.proactive || assignment.nodeId
+      || !assignment.environment?.fingerprint || !assignment.environment.version || changedTarget(original, basis) || changedTarget(checkpoint, basis)
+      || this.jobs.hasLiveRange(job.id) || await this.jobs.isPreview(tx, job.ticketId, job.id)
+      || await targetStatus(tx, basis.trigger) || await isExecutionPaused(tx, { ticketId: job.ticketId })) return
+    const environment = this.environments.find(candidate => candidate.config.id === job.environmentId)
+    if (!environment || !sameEnvironment(assignment.environment, environment)
+      || validation.commandVersion !== validationCommandVersion(environment, job.command)) return
+    try {
+      environment.authorize({ instanceId: this.instanceId, actorId: basis.trigger.source.actorId })
+      await this.requireCurrentAuthorization(tx, job.ticketId, basis.trigger.source.actorId, 'repeat this local test')
+      await this.assertWorkerLocationIn(tx, basis.trigger, assignment, environment)
+      const operation = environmentOperation(assignment, environment, basis.trigger, basis.link?.workItemId, 'start_command', { name: job.command })
+      const grant = await this.operations?.authorizeIn(tx, operation)
+      if (grant?.configured && grant.decision !== 'allow') return
+      return { validation, policyRevision: grant?.policyRevision }
+    } catch (error) {
+      if (!(error instanceof CoreError)) throw error
+      return
+    }
+  }
+
   private async worker(request: WorkerTurnRequest) {
     const { ticketId, inputId, resume = false, takeover = false, status = false, jobId, subagentId, contextHandoff = false, environmentHandoffId } = request
     const activeConfig = await this.roleConfig.currentView()
@@ -1502,6 +1553,15 @@ export class Execution {
       }
       // An idle Assignment still reads as running, so only a live turn in this process proves a collision.
       if (this.workerControllers.has(ticketId)) throw new CoreError('TURN_ACTIVE', 'This Assignment already has an active Worker turn.')
+      let retryValidation: JobRecord | undefined
+      if (request.validationRetry) {
+        const point = await latestWorkCheckpoint(transaction, ticketId)
+        retryValidation = await this.jobs?.getRaw(transaction, ticketId, request.validationRetry)
+        if (!point || point.recovery?.action !== 'retry-validation' || point.recovery.jobId !== request.validationRetry
+          || !retryValidation || !await this.validationAdmissionIn(transaction, point, retryValidation)) {
+          return { outcome: 'stale' as const }
+        }
+      }
       const job = jobId ? await this.jobs?.get(transaction, ticketId, jobId) : undefined
       // A completion of an earlier Assignment generation can never wake the current one.
       if (jobId && (!job || job.assignmentId !== assignment?.id || job.generation !== assignment.generation)) return { outcome: 'stale' as const }
@@ -1610,7 +1670,7 @@ export class Execution {
         && input.delivery.sessionId === assignment.sessionId
       const claimed = input && !retainedClaim
         ? await this.inputs.claimDelivery(transaction, input, { assignmentId: assignment.id, sessionId: assignment.sessionId }) : input
-      return { outcome: 'admitted' as const, assignment, trigger, environment, input: claimed, job, subagent, cause, task, budgetContinuation,
+      return { outcome: 'admitted' as const, assignment, trigger, environment, input: claimed, job, retryValidation, subagent, cause, task, budgetContinuation,
         directionVersion: ticket.directionVersion ?? 1, mandateId: ticket.mandateId }
     })
     if (admitted.outcome === 'stale') return 'skipped' as const
@@ -1685,7 +1745,7 @@ export class Execution {
         throw new CoreError('CAPABILITY_TOOL_CONFLICT', 'More than one bound capability exposes the same MCP tool name.')
       }
       const run = () => this.runTurn({ ticketId, turnId, effectId: request.effectId, directionVersion: admitted.directionVersion, mandateId: admitted.mandateId,
-        assignment, trigger, environment, input, cause, status, job, subagent, configuration,
+        assignment, trigger, environment, input, cause, status, job, retryValidation: admitted.retryValidation, subagent, configuration,
         profile, selected, bindings, library, workItemId: link?.workItemId, budgetContinuation: admitted.budgetContinuation })
       return await (admitted.task ? this.background!.run(admitted.task, run) : run())
     } catch (error) {
@@ -1733,7 +1793,8 @@ export class Execution {
   }
 
   private async runTurn({ ticketId, turnId, effectId, directionVersion, mandateId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
-    profile, selected, bindings, library, workItemId, budgetContinuation }: {
+    profile, selected, bindings, library, workItemId, budgetContinuation, retryValidation }: {
+    retryValidation: JobRecord | undefined
     selected: WorkerProfileEntry | undefined
     turnId: string; effectId: string | undefined; directionVersion: number; mandateId: string
     library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined; workItemId: string | undefined
@@ -2168,16 +2229,8 @@ export class Execution {
       async (args, signal, agent) => {
         const perform = () => execute(args, signal, agent)
         if (!this.operations || !environment) return perform()
-        const action = environmentAction(name, args)
-        const location = environmentLocation(environment)
-        const params = { tool: name, args, location }
-        const operationId = createHash('sha256').update(canonicalJson([ticketId, assignment.id, assignment.generation, params])).digest('hex')
-        return this.operations.enforceConfigured({ operationId, capability: 'environment', resource: location.id, action, params,
-          ...(trigger.workspace ? { workspaceId: trigger.workspace.workspaceId, projectId: trigger.workspace.projectId } : {}),
-          ...(workItemId ? { workItemId } : {}), ...(location.deviceId ? { deviceId: location.deviceId } : {}),
-          ticketId, assignmentId: assignment.id, generation: String(assignment.generation),
-          ...(action === 'shell' || action === 'command' ? { risk: 'high' as const } : {}) },
-        perform, async tx => {
+        const operation = environmentOperation(assignment, environment, trigger, workItemId, name, args)
+        return this.operations.enforceConfigured(operation, perform, async tx => {
           const current = await tx.get<Assignment>('assignment', ticketId)
           if (!current || current.id !== assignment.id || current.generation !== assignment.generation
             || current.state !== 'running' || !sameEnvironment(current.environment, environment) || signal.aborted) {
@@ -2308,11 +2361,38 @@ export class Execution {
         await this.storage.transaction(this.instanceId, async transaction => {
           const current = await transaction.get<Assignment>('assignment', ticketId)
           if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The starting Assignment is no longer current.')
+          const commandVersion = environment && validationCommandVersion(environment, name, path)
+          let attempts = 1
+          if (retryValidation) {
+            const previous = await latestWorkCheckpoint(transaction, ticketId)
+            const observed = await this.jobs!.getRaw(transaction, ticketId, retryValidation.id)
+            const validation = observed && await localValidationIn(transaction, observed)
+            const basis = await checkpointBasis(transaction, ticketId)
+            if (!basis || !validation || !commandVersion || commandVersion !== validation.commandVersion
+              || !previous || previous.recovery?.action !== 'retry-validation' || previous.validationJobId !== retryValidation.id
+              || changedTarget(previous, basis) || await targetStatus(transaction, basis.trigger)
+              || !isDeepStrictEqual(observed, retryValidation) || current.generation !== assignment.generation
+              || current.runtimeToken !== assignment.runtimeToken || current.sessionId !== validation.sessionId
+              || basis.ticket.constraint || basis.ticket.state !== 'open' || await isExecutionPaused(transaction, { ticketId })
+              || await operationBlockedIn(transaction, ticketId) || await this.activeStop(transaction, ticketId)) {
+              throw new CoreError('WORK_VERSION_STALE', 'Review the latest validation evidence before retrying.')
+            }
+            await this.assertHostAdmissionIn(transaction)
+            await this.requireCurrentAuthorization(transaction, ticketId, trigger.source.actorId, 'repeat this local test')
+            await checkWorkspace(transaction)
+            await assertDependencies(transaction, ticketId)
+            attempts = validation.attempts + 1
+            await transaction.replace('intent', ticketId, { ...basis.intent, state: 'running', reason: 'worker-background' })
+          }
           await this.writes.bindJobIn(transaction, jobId)
           await this.jobs!.beginLocal(transaction, { ticketId, assignmentId: assignment.id, generation: assignment.generation,
             environmentId: assignment.environment!.id, environmentKind: environment?.kind ?? 'local', command: name, jobId })
           const checkpoint = await recordWorkCheckpoint(transaction, { ticketId, stage: 'progress', assignmentId: assignment.id,
+            ...(commandVersion ? { validationJobId: jobId } : {}),
             decision: 'Wait for the original local job.', pending: [jobId], evidence: [jobId] })
+          if (commandVersion) await transaction.insert<LocalValidation>(workCheckpointKind, validationKey(ticketId, jobId), {
+            commandVersion, checkpointId: checkpoint.id, sessionId: assignment.sessionId, attempts,
+            ...(retryValidation ? { previousJobId: retryValidation.id } : {}) })
           workLinks.push({ kind: 'checkpoint', id: checkpoint.id })
         })
         job = await start(jobId)
@@ -2467,6 +2547,27 @@ export class Execution {
     // tools, delivery tools, subscription changes and further delegation are never in that list.
     for (const tool of [...environmentTools, ...jobTools.filter(job => job.name.startsWith('start_'))]) {
       tool.execute = authorizedTool(tool.name, tool.execute)
+    }
+    if (retryValidation) {
+      try {
+        const test = jobTools.find(tool => tool.name === 'start_command')
+        if (!test || bound?.planCommand) throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the original local test command.')
+        await test.execute({ name: retryValidation.command }, controller.signal)
+        return 'ran' as const
+      } catch (error) {
+        await this.storage.transaction(this.instanceId, async tx => {
+          const current = await tx.get<Assignment>('assignment', ticketId)
+          const intent = await tx.get<Work['intent']>('intent', ticketId)
+          if (current?.id === assignment.id && current.state === 'running' && intent && !await this.activeStop(tx, ticketId)) {
+            await tx.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'recovery-blocked' })
+          }
+        })
+        throw error
+      } finally {
+        library?.lifecycle.close()
+        this.clearWorkerTurn(assignment)
+        if (controller.signal.aborted) await this.confirmStop(assignment.id, ticketId)
+      }
     }
     const subagentTools: NativeTool[] = bound && this.subagents ? (() => {
       // Only the parent's own work tools are inherited. Job tools are Ticket-wide closures: handing them down
@@ -4114,6 +4215,23 @@ export class Execution {
       })
       if (moved.length) return { ...base, outcome: 'waiting-job', assignmentId: next.id, blockers: [] }
     }
+    // The Worker already handled this terminal test result. Reopening its Session would consume it a second time.
+    if (intent?.reason === 'worker-idle') {
+      const handled = await this.storage.transaction(this.instanceId, async tx => {
+        const point = await latestWorkCheckpoint(tx, ticketId)
+        if (!point?.validationJobId || point.assignmentId !== assignment.id || point.generation !== assignment.generation
+          || (await tx.get<Work['intent']>('intent', ticketId))?.reason !== 'worker-idle'
+          || await this.effects.hasPendingInTransaction(tx, { ticketId, stream: 'relay' })) return false
+        const result = await this.jobs?.getRaw(tx, ticketId, point.validationJobId)
+        const consumed = result?.resultDelivery?.consumed
+        if (!result || !await localValidationIn(tx, result) || !consumed || consumed.assignmentId !== assignment.id
+          || consumed.generation !== assignment.generation || consumed.sessionId !== assignment.sessionId
+          || result.state !== 'exited' && !interruptedValidation(result)) return false
+        await endCurrent(tx)
+        return true
+      })
+      if (handled) return { ...base, outcome: 'idle', blockers: [] }
+    }
     if (!intent || !resumableIntent(intent)) {
       await endAssignment()
       return { ...base, outcome: 'idle', blockers: [] }
@@ -4746,6 +4864,16 @@ export class Execution {
       const environment = previous?.environment ? this.environments.find(candidate => candidate.config.id === previous.environment!.id) : undefined
       if (previous?.environment && (!environment || !sameEnvironment(previous.environment, environment))) throw new CoreError('ENVIRONMENT_CHANGED', 'The retained working directory is no longer available.')
       const previousReport = await transaction.get<ReadyReport>('report', command.ticketId)
+      const checkpoint = guard && await latestWorkCheckpoint(transaction, command.ticketId)
+      const validation = checkpoint?.validationJobId && checkpoint.assignmentId === previous?.id
+        ? jobs.find(job => job.id === checkpoint.validationJobId && interruptedValidation(job)) : undefined
+      if (validation && checkpoint) {
+        const recovery = await recoverWorkCheckpoint(transaction, command.ticketId, {
+          jobs: this.jobs, effects: this.effects, authorize: () => !previousReport && ticket.state === 'open',
+          canRetryValidation: async (tx, job) => job.id === validation.id && !!await this.validationAdmissionIn(tx, checkpoint, job),
+        })
+        if (recovery.action !== 'retry-validation') throw new CoreError('WORK_UNCONFIRMED', 'Recheck the local test and its original authority.')
+      }
       if (previous && previousReport?.assignmentId === previous.id) await transaction.remove('report', command.ticketId)
       if (previous && previous.state !== 'ended') {
         await this.saveAssignment(transaction, { ...previous, state: 'ended' })
@@ -4770,7 +4898,8 @@ export class Execution {
           'Keep stops, waiting-human constraints and revoked authority in force.'] }
       await transaction.insert('retry-decision', retry.id, retry)
       await this.effects.enqueue(transaction, { key: `retry:${command.commandId}`, stream: 'relay', scope: command.ticketId,
-        payload: { ticketId: command.ticketId, assignmentId: assignment.id, resume: true } })
+        payload: { ticketId: command.ticketId, assignmentId: assignment.id, resume: true,
+          ...(validation ? { validationRetry: validation.id } : {}) } })
       await transaction.insert('work-command', commandKey, { fingerprint, assignmentId: assignment.id })
       return { blocked: false }
     })

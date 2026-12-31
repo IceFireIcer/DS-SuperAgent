@@ -97,3 +97,51 @@ test('old budget generations do not block current work and read-only access reta
   assert.equal(reader.diagnostics.canDecide, false)
   assert.match(reader.diagnostics.diagnosis.reason, /environment/iu)
 })
+
+test('a lost comment response is reconciled through the original diagnostics without dispatching twice', async () => {
+  const { options, transaction, read } = await fixture()
+  const [{ GitHubDeliveryChannel }, { OperationPolicy }] = await reviewSources('github-delivery', 'operation-policy')
+  const { storage } = options
+  const source = { sourceInstanceId: 'github:acme/review', host: 'github.com', owner: 'acme', repo: 'review', actorId: 'sender' }
+  const delivery = { id: 'ticket:result', instanceId, ticketId: link.ticketId, purpose: 'result', text: 'Review result.',
+    effectId: 'original-effect', effectGeneration: 'first', basis: { kind: 'ready-report', reportId: 'report', directionVersion: 1 },
+    destination: { sourceInstanceId: source.sourceInstanceId, actorId: 'owner', eventId: 'issue:42', threadId: 'github:acme/review#42' } }
+  await transaction(tx => tx.insert('delivery', delivery.id, delivery))
+  const context = { signal: new AbortController().signal, idempotencyKey: JSON.stringify([delivery.effectId, delivery.effectGeneration]) }
+  const received = []
+  const transport = {
+    getTarget: async () => ({ number: 42 }), getActor: async () => source.actorId,
+    listComments: async () => ({ items: received, hasMore: false }),
+    async createComment({ body }) {
+      received.push({ body, id: '572', authorId: source.actorId, url: 'https://github.com/acme/review/issues/42#issuecomment-572' })
+      throw new Error('Response lost')
+    },
+  }
+  const connect = () => new GitHubDeliveryChannel(transport, { instanceId, storage, sources: [source] })
+  assert.equal((await connect().deliver(delivery, context)).type, 'unknown')
+  const view = await read()
+  assert.equal(view.permissions.retry, false)
+  assert.equal(view.diagnostics.next, 'receipts')
+  const [condition] = view.diagnostics.conditions
+  assert.equal(condition.kind, 'delivery')
+  assert.equal(condition.attempts, 1)
+  assert.ok(condition.lastEventAt > 0)
+  assert.equal(condition.checkedAt, undefined)
+  const policy = new OperationPolicy(storage, instanceId)
+  const decide = (commandId, expectedRevision) => policy.dispatch('operation-receipt-decide', { instanceId, commandId,
+    operationId: condition.operationId, expectedRevision, decision: 'recheck' })
+  const pair = await Promise.allSettled(['first', 'second'].map(id => decide(id, condition.operationRevision)))
+  assert.equal(pair.filter(row => row.status === 'fulfilled').length, 1)
+  assert.equal(pair.find(row => row.status === 'rejected').reason.code, 'CONFIG_REVISION_CONFLICT')
+  const next = (await read()).diagnostics.conditions[0]
+  await transaction(async tx => {
+    const ticket = await tx.get('ticket', link.ticketId)
+    await tx.replace('ticket', link.ticketId, { ...ticket, directionVersion: 2 })
+  })
+  await assert.rejects(decide('stale', next.operationRevision), { code: 'REFERENCE_STALE' })
+  const restarted = connect()
+  assert.equal((await restarted.reconcile(delivery, { ...context, inspectOnly: true })).type, 'success')
+  assert.equal((await restarted.getReceipt(context.idempotencyKey)).messageId, '572')
+  assert.equal(received.length, 1)
+  assert.equal((await read()).diagnostics.conditions.some(item => item.kind === 'delivery'), false)
+})

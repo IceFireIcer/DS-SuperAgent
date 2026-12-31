@@ -17,6 +17,7 @@ export interface WorkCondition {
   kind: 'dependency' | 'budget' | 'human' | 'environment' | 'model' | 'remote-job' | 'operation' | 'delivery' | 'validation'
   code: string
   reason: string
+  lastEventAt?: number | undefined
   checkedAt?: number | undefined
   retryAt?: number | undefined
   attempts?: number | undefined
@@ -250,9 +251,9 @@ export async function readSupervisionDiagnosticsIn(tx: AsyncTx, control: Supervi
     || version !== control.ticketVersion || assignment?.generation !== control.generation
   const waiting = control.waiting || ticket?.constraint?.kind === 'waiting-human'
   const conditions = (stale ? [] : options.conditions ?? []).map(condition => {
-    const { kind, code, checkedAt, retryAt, attempts, consumedAt } = condition
+    const { kind, code, lastEventAt, checkedAt, retryAt, attempts, consumedAt } = condition
     const scope = { ticketId: target.ticketId, workItemId: target.workItemId }
-    return options.remote ? { kind, code, checkedAt, retryAt, attempts, consumedAt, scope } : { ...condition, scope }
+    return options.remote ? { kind, code, lastEventAt, checkedAt, retryAt, attempts, consumedAt, scope } : { ...condition, scope }
   })
   const primary = !stopped && !control.paused && !stale ? options.conditions?.[0] : undefined
   const blocked: Block | undefined = stopped ? 'stopped' : control.unknown ? 'unknown' : stale ? 'stale'

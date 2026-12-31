@@ -6,6 +6,8 @@ import { build } from 'esbuild'
 
 const compiled = await build({ stdin: { resolveDir: fileURLToPath(new URL('../src/', import.meta.url)), contents: `
   export { Engine } from './engine.ts'
+  export { LocalEnvironment } from './local-environment.ts'
+  export { OperationPolicy } from './operation-policy.ts'
   export { dispatchWorkControl, workControlFields } from './work-control.ts'
   export { ExecutionPauses } from './execution-pauses.ts'
   export { decideOperationIn, observeOperationIn, readOperationIn, remoteOperationId, operationBlockedIn } from './operation-receipts.ts'
@@ -15,7 +17,7 @@ const loader = registerHooks({ load(url, context, next) {
   if (url === entry) return { format: 'module', shortCircuit: true, source: compiled.outputFiles[0].contents }
   return next(url, context)
 } })
-const { Engine, dispatchWorkControl, workControlFields, ExecutionPauses, decideOperationIn, observeOperationIn,
+const { Engine, LocalEnvironment, OperationPolicy, dispatchWorkControl, workControlFields, ExecutionPauses, decideOperationIn, observeOperationIn,
   readOperationIn, remoteOperationId, operationBlockedIn } = await import(entry).finally(() => loader.deregister())
 
 const instanceId = 'personal'
@@ -51,7 +53,7 @@ function fixture() {
       records[kind][id] = structuredClone(value)
     },
     async replace(kind, id, value) {
-      if (!records[kind]?.[id]) return false
+      if (records[kind]?.[id] === undefined) return false
       records[kind][id] = structuredClone(value)
       return true
     },
@@ -294,6 +296,103 @@ test('two clients racing to retry commit one generation, and a lost reply is rec
   assert.equal((await write(retry)).generation, 'g2')
   await assert.rejects(write({ ...retry, expectedGeneration: 'g2' }), { code: 'IDENTITY_CONFLICT' })
   assert.equal(attempts, 1)
+})
+
+test('diagnostics repeat only the interrupted local test, consume each result once and survive a restart', { timeout: 20_000 }, async t => {
+  const { storage, records, tx } = fixture()
+  const root = process.cwd()
+  const invocations = []
+  const config = { instanceId, id: 'validation', root, allowedActorIds: [actorId], permissions: ['command'],
+    commands: { test: { argv: [process.execPath, '-e', 'setTimeout(() => console.log(42), 650)'], timeoutMs: 5000 } } }
+  const environment = await LocalEnvironment.open(config, async argv => {
+    invocations.push(argv)
+    return argv
+  })
+  t.after(() => environment.close())
+  const received = []
+  const sessions = { hasMessage: async () => ({ found: false }), setRoutes() {}, setRoleInstructions() {},
+    async run(request) {
+      if (request.phase === 'launch') {
+        const start = request.tools.find(tool => tool.name === 'start_command')
+        await start.execute({ name: 'test' }, request.signal)
+      } else {
+        assert.equal(request.phase, 'background')
+        received.push(request.messageId)
+      }
+      return { sessionId: request.sessionId, events: [], status: 'completed' }
+    } }
+  const open = (env, waitMs = 5000) => {
+    const host = new Engine(storage, instanceId, source, {}, sessions, [env], {}, { waitMs })
+    host.configureWorkScopes({}, new OperationPolicy(storage, instanceId))
+    return host
+  }
+  const engine = open(environment, 200)
+  const probe = await environment.probe({ instanceId, actorId })
+  records.assignment.ticket.environment = { id: config.id, kind: 'local', root, version: probe.version, fingerprint: probe.fingerprint }
+  records.ticket.ticket.mandateId = 'mandate'
+  records.mandate = { mandate: { id: 'mandate', instanceId, decisionId: 'accept' } }
+  records.decision = { accept: { id: 'accept', instanceId, triggerId: 'source', outcome: 'accept' } }
+  const { ticketId } = target
+  await engine.effects.enqueue(tx, { key: 'launch-test', stream: 'relay', scope: ticketId, payload: { ticketId, assignmentId: 'assignment' } })
+  const read = host => host.workControl('work-control-read', target)
+  const waitForResult = async (host, count) => {
+    const deadline = Date.now() + 8000
+    while (Date.now() < deadline) {
+      await host.effects.drain()
+      if (received.length === count) return read(host)
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.fail(JSON.stringify({ invocations, received, intent: records.intent.ticket, effects: records.effect }))
+  }
+  const before = await waitForResult(engine, 1)
+  const validation = view => view.diagnostics.conditions.find(row => row.kind === 'validation')
+  assert.equal(validation(before)?.code, 'validation-interrupted')
+  assert.equal(validation(before).attempts, 1)
+  assert.ok(validation(before).consumedAt)
+  assert.equal(before.permissions.retry, true)
+  const retry = command(before, 'retry', 'repeat-test')
+  const changed = await LocalEnvironment.open({ ...config, commands: { test: { ...config.commands.test, argv: [process.execPath, '-v'] } } })
+  t.after(() => changed.close())
+  const edited = open(changed)
+  assert.equal((await read(edited)).permissions.retry, false)
+  await assert.rejects(edited.workControl('work-control-command', retry), { code: 'WORK_VERSION_STALE' })
+  const policies = new OperationPolicy(storage, instanceId)
+  await policies.dispatch('operation-policy-save', { instanceId, commandId: 'deny-test', id: 'deny-test', expectedRevision: 0,
+    level: 'global', capability: 'environment', resource: config.id, action: 'test', decision: 'deny' })
+  assert.equal((await read(engine)).permissions.retry, false)
+  await assert.rejects(engine.workControl('work-control-command', retry), { code: 'WORK_VERSION_STALE' })
+  await policies.dispatch('operation-policy-delete', { instanceId, commandId: 'allow-test', id: 'deny-test', expectedRevision: 1 })
+  records.ticket.ticket.directionVersion++
+  await assert.rejects(engine.workControl('work-control-command', retry), { code: 'WORK_VERSION_STALE' })
+  records.ticket.ticket.directionVersion--
+  const resumed = open(environment)
+  const takeover = await resumed.execution.takeOverHost({ epoch: 1 })
+  assert.equal(takeover.tickets[0].outcome, 'idle')
+  const reviewed = await read(resumed)
+  const submissions = await Promise.allSettled(['repeat-test', 'duplicate']
+    .map(id => resumed.workControl('work-control-command', command(reviewed, 'retry', id))))
+  assert.equal(submissions.filter(row => row.status === 'fulfilled').length, 1, JSON.stringify(submissions))
+  assert.equal(submissions.find(row => row.status === 'rejected').reason.code, 'WORK_VERSION_STALE')
+  const after = await waitForResult(resumed, 2)
+  assert.equal(validation(after).code, 'exited')
+  assert.equal(validation(after).attempts, 2)
+  assert.ok(validation(after).consumedAt)
+  assert.notEqual(validation(after).jobId, validation(before).jobId)
+  const result = await resumed.getJob(ticketId, validation(after).jobId)
+  assert.equal(result.succeeded, true)
+  assert.equal(result.output.stdout.text.trim(), '42')
+  assert.equal(result.resultDelivery.consumed.sessionId, 'worker')
+  const restarted = open(environment)
+  const settled = await restarted.execution.takeOverHost({ epoch: 2, previousEpoch: 1 })
+  assert.equal(settled.tickets[0].outcome, 'idle')
+  const id = submissions.find(row => row.status === 'fulfilled').value.appliedCommandId
+  assert.equal((await restarted.workControl('work-control-command', command(reviewed, 'retry', id))).appliedCommandId, id)
+  await restarted.effects.drain()
+  assert.equal(invocations.length, 2)
+  assert.deepEqual(invocations[1], invocations[0])
+  assert.equal(received.length, 2)
+  assert.equal(new Set(received).size, 2)
+  assert.deepEqual(validation(await read(restarted)), validation(after))
 })
 
 test('two real Engine commands racing to stop one version commit exactly one stop', async () => {
