@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
-import { sameEnvironment, type ExecutionEnvironment } from './environment.js'
+import { environmentCommandNames, sameEnvironment, type ExecutionEnvironment } from './environment.js'
+import { WorkerNodes } from './worker-nodes.js'
 import { CoreError, identifier, triggerDeliveryTarget } from './model.js'
 import { OperationPolicy } from './operation-policy.js'
-import { currentResultIn, jointVersionIn, targetVersion, type JointPlan } from './work-integration.js'
+import { currentResultIn, jointVersionIn, nodeResultEnvironment, targetVersion, type JointPlan, type NodeResultRoot } from './work-integration.js'
 import { checkVersions, currentPlan, denied, integrationBriefIn, itemSelection, previewIn, type Change, type IntegrationAccess } from './work-writeback.js'
 import { changed, digest, safeRelative, same } from './worktree-files.js'
 import type { AsyncTx } from './storage.js'
@@ -51,6 +52,7 @@ export interface Verification {
   reviewer?: { routerSessionId: string; sessionId: string; reason: string; accepted: boolean; workerModel: string }
   jointVersion?: string
   roots: NonNullable<JointPlan['release']>['roots']
+  nodes?: NodeResultRoot[]
   createdAt: number
   reusedFrom?: string
   replaced?: string
@@ -103,16 +105,19 @@ async function itemResults(tx: AsyncTx, brief: MainWorkBrief, ids: string[]) {
 
 function objectEnvironment(access: IntegrationAccess, result: Result, override?: string) {
   const environment = access.environments.find(row => override ? row.config.id === override : sameEnvironment(result.assignment.environment, row))
-  if (!environment || environment.kind !== 'local' || !environment.config.permissions.includes('read')) throw denied()
+  if (!environment || !environment.config.permissions.includes('read')
+    || environment.kind === 'remote' && !result.assignment.nodeId) throw denied()
   environment.authorize({ actorId: access.actor.actorId, instanceId: access.instanceId })
   return environment
 }
 
-async function observe(access: IntegrationAccess, results: Result[], checks: Check[]) {
+async function observe(access: IntegrationAccess, brief: MainWorkBrief, results: Result[], checks: Check[]) {
   const identity = { instanceId: access.instanceId, actorId: access.actor.actorId }
   const versions: ObjectVersion[] = []
   for (const result of results) {
     const environment = objectEnvironment(access, result)
+    if (environment.kind === 'remote') await access.storage.transaction(access.instanceId, tx =>
+      nodeResultEnvironment(tx, brief, result, new WorkerNodes(access.storage, access.instanceId, access.actor.actorId, access.environments)))
     const probe = await environment.probe?.(identity)
     if (!probe?.online || !probe.capabilities.includes('read') || probe.root !== environment.config.root || !environment.inspectArtifact) throw denied()
     const files = []
@@ -139,7 +144,7 @@ async function observe(access: IntegrationAccess, results: Result[], checks: Che
       if (auth.configured && auth.decision === 'deny') throw denied()
       grants.push([auth.policyRevision, auth.configured, auth.decision, auth.approval?.id ?? null])
     }
-    const fingerprint = digest([config.id, config.root, config.commands,
+    const fingerprint = digest([config.id, config.root, config.commands, ...(config.commandNames ? [config.commandNames] : []),
       config.allowShell ?? false, probe.version, probe.fingerprint, result.item.acceptanceCriteria])
     const permissions = digest([config.allowedActorIds, config.permissions, grants])
     versions.push({ itemId: result.item.id, version: result.version, environment: fingerprint, files, permissions })
@@ -169,7 +174,7 @@ async function executeCheck(access: IntegrationAccess, result: Result, check: Ch
   }
   const scope = await environment.prepare(identity)
   if (!environment.config.permissions.includes('command')) throw denied()
-  const configured = Object.hasOwn(environment.config.commands, check.command)
+  const configured = environmentCommandNames(environment).includes(check.command)
   if (!configured && !environment.config.allowShell) throw new CoreError('VERIFICATION_REQUIRED', 'Choose a command enabled in the exact execution environment.')
   const authorization = new OperationPolicy(access.storage, access.instanceId)
   const request = { operationId: digest(['verification', id, check]), capability: 'work-verification',
@@ -242,7 +247,11 @@ async function prepareVerification(access: IntegrationAccess, payload: Record<st
       if (preview.preview.version !== payload.expectedVersion || !ids.every(id => preview.preview.items.some(item => item.id === id))) throw changed()
       await currentPlan(tx, access, brief, split, preview.preview)
     }
-    if (payload.phase === 'written' && !preview || payload.phase !== 'candidate' && payload.phase !== 'written') {
+    const nodeWritten = payload.phase === 'written' && !!brief.workerNode && !preview
+    if (nodeWritten && (category !== 'joint' || results.some(row => !row.assignment.nodeId || row.assignment.environment?.kind !== 'remote'))) {
+      throw new CoreError('VERIFICATION_REQUIRED', 'Check the exact reported combination on its authorized Worker nodes.')
+    }
+    if (payload.phase === 'written' && !preview && !nodeWritten || payload.phase !== 'candidate' && payload.phase !== 'written') {
       throw new CoreError('VERIFICATION_REQUIRED', 'Choose a candidate or the exact written combination to validate.')
     }
     return { brief, results, checks, category, jointVersion, preview }
@@ -257,10 +266,22 @@ async function prepareVerification(access: IntegrationAccess, payload: Record<st
       roots.push({ baselineId, paths: target.paths, version: await targetVersion(target.source.root, target.paths) })
     }
   } else if (preview) await checkVersions(preview)
-  const objects = await observe(access, results, checks)
+  let nodes: NodeResultRoot[] | undefined
+  if (brief.workerNode && category === 'joint' && !preview && payload.phase === 'written') {
+    nodes = await access.storage.transaction(access.instanceId, async tx => {
+      const plan = await tx.get<JointPlan>('work-joint', brief.id)
+      if (!plan) throw denied()
+      return (await itemResults(tx, brief, [...plan.memberIds, plan.joinId])).map(result => ({ itemId: result.item.id,
+        ticketId: result.basis.ticket.id, nodeId: result.assignment.nodeId!, assignmentId: result.assignment.id,
+        generation: result.assignment.generation, location: result.assignment.environment!,
+        files: result.report.artifacts.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 })) }))
+    })
+    if (nodes.some(row => !row.nodeId || row.location.kind !== 'remote' || !row.files.length)) throw denied()
+  }
+  const objects = await observe(access, brief, results, checks)
   const evidenceVersion = digest([brief.authorization, category, payload.phase, checks, objects, jointVersion ?? null, roots,
-    preview?.preview.version ?? null])
-  return { brief, results, checks, category, jointVersion, preview, roots, objects, evidenceVersion }
+    preview?.preview.version ?? null, ...(nodes ? [nodes] : [])])
+  return { brief, results, checks, category, jointVersion, preview, roots, objects, evidenceVersion, ...(nodes ? { nodes } : {}) }
 }
 
 export async function revalidateCandidate(access: IntegrationAccess, payload: Record<string, unknown>, record: Verification, chosen: Change[]) {
@@ -287,7 +308,7 @@ function cause(prior: Verification, next: Awaited<ReturnType<typeof prepareVerif
 
 async function verify(access: IntegrationAccess, payload: Record<string, unknown>) {
   const prepared = await prepareVerification(access, payload)
-  const { brief, category, checks, results, objects, roots, evidenceVersion, jointVersion, preview } = prepared
+  const { brief, category, checks, results, objects, roots, evidenceVersion, jointVersion, preview, nodes } = prepared
   const command = digest(payload)
   const id = digest(['work-verify', brief.id, payload.commandId])
   const cache = 'latest:' + digest([brief.id, category, payload.phase, results.map(result => result.item.id).sort()])
@@ -314,7 +335,7 @@ async function verify(access: IntegrationAccess, payload: Record<string, unknown
       const result = results.find(row => row.item.id === check.itemId)!
       const change = preview?.changes.find(row => row.contributions.some(source => source.itemId === result.item.id))
       const target = change && preview?.preview.targets.find(row => row.baselineId === change.baselineId)
-      if (payload.phase === 'written' && !target) throw changed()
+      if (payload.phase === 'written' && !target && !nodes) throw changed()
       const environment = objectEnvironment(access, result, payload.phase === 'written' ? target?.environmentId : undefined)
       observations.push(await executeCheck(access, result, check, environment, id, payload.phase === 'candidate' ? preview?.changes : undefined))
     }
@@ -324,6 +345,7 @@ async function verify(access: IntegrationAccess, payload: Record<string, unknown
   const passed = observations.every(row => row.passed) && (category !== 'refactor' || reviewer?.accepted === true)
   const record: Verification = { id, workBriefId: brief.id, command, kind: category, phase: payload.phase as Verification['phase'],
     checks, objects, roots, observations, passed, evidenceVersion, createdAt: Date.now(), ...(reviewer ? { reviewer } : {}),
+    ...(nodes ? { nodes } : {}),
     ...(preview ? { previewId: preview.preview.id, previewVersion: preview.preview.version } : {}),
     ...(jointVersion ? { jointVersion } : {}), ...(reusable ? { reusedFrom: prior.id } : prior ? { replaced: prior.id, reason: cause(prior, prepared) } : {}) }
   return commandTransaction(access.storage, access.instanceId, async tx => {
@@ -364,7 +386,7 @@ export async function dispatchVerification(access: IntegrationAccess, endpoint: 
     return verification
   })
   if (endpoint === 'work-verify-read') return record
-  if (record.phase !== 'written' || record.kind !== 'joint' || !record.passed || !record.jointVersion || !record.previewId
+  if (record.phase !== 'written' || record.kind !== 'joint' || !record.passed || !record.jointVersion || !record.previewId && !record.nodes?.length
     || payload.expectedVersion !== record.evidenceVersion) throw new CoreError('VERIFICATION_REQUIRED', 'Approve a passing check of the current written combination.')
   const inputs = { ...payload, kind: record.kind, itemIds: record.objects.map(row => row.itemId), checks: record.checks,
     previewId: record.previewId, expectedVersion: record.previewVersion, phase: record.phase }
@@ -378,7 +400,8 @@ export async function dispatchVerification(access: IntegrationAccess, endpoint: 
     const cache = 'latest:' + digest([brief.id, record.kind, record.phase, inputs.itemIds.sort()])
     if (await tx.get<string>('work-verification', cache) !== record.id) throw changed()
     const audience = digest(triggerDeliveryTarget(join.basis.trigger))
-    const release = { reviewId: record.id, approvalId: payload.commandId as string, version: record.jointVersion, audience, roots: record.roots }
+    const release = { reviewId: record.id, approvalId: payload.commandId as string, version: record.jointVersion, audience, roots: record.roots,
+      ...(record.nodes ? { nodes: record.nodes } : {}) }
     if (plan.release && plan.release.reviewId !== record.id) throw changed()
     if (!plan.release) await tx.replace('work-joint', brief.id, { ...plan, release })
     return { status: 'approved', ticketId: join.basis.ticket.id, ...plan.release ?? release }

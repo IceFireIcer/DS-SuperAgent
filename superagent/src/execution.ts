@@ -1099,7 +1099,7 @@ export class Execution {
       const current = await transaction.get<ReadyReport>('report', ticketId)
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       if (current?.id !== report!.id || current.assignmentId !== assignment?.id) return undefined
-      return mainResultReply(transaction, ticketId, current.id)
+      return mainResultReply(transaction, ticketId, current.id, false, this.workerNodes)
     }) : undefined
     const resultText = result && ('text' in result ? result.text
       : await readMainSessionReply(this.sessions, result.sessionId, result.messageId))
@@ -1129,7 +1129,7 @@ export class Execution {
         const current = await transaction.get<ReadyReport>('report', ticketId)
         const assignment = await transaction.get<Assignment>('assignment', ticketId)
         if (!current || current.id !== args.reportId || current.assignmentId !== assignment?.id) throw new CoreError('NOT_READY', 'Only the current Assignment ready report may be delivered.')
-        const reply = await mainResultReply(transaction, ticketId, current.id)
+        const reply = await mainResultReply(transaction, ticketId, current.id, false, this.workerNodes)
         if (!reply || !resultText || ('text' in reply ? reply.text !== resultText
           : reply.digest !== createHash('sha256').update(resultText).digest('hex'))) {
           throw new CoreError('MAIN_RESULT_PENDING', 'The current work result is waiting for Main to finish its reply.')
@@ -1406,6 +1406,7 @@ export class Execution {
     const skipped = await this.storage.transaction(this.instanceId, async transaction => {
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
       if (!ticket?.constraint) return false
+      if (ticket.constraint.kind === 'waiting-human' && gate.nodeRun) return false
       if (ticket.constraint.kind === 'waiting-human' && gate.input?.ticketId === ticketId) return 'waiting' as const
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       if (ticket.constraint.kind === 'stopped') {
@@ -1450,8 +1451,10 @@ export class Execution {
       if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
       const ticket = (await transaction.get<Work['ticket']>('ticket', ticketId))!
       if (ticket.state !== 'open') throw new CoreError('TICKET_ENDED', 'The Ticket is not open for this Worker turn.')
-      if (ticket.constraint?.kind === 'waiting-human' && inputId) return { outcome: 'waiting' as const }
-      if (ticket.constraint) throw new CoreError('TICKET_BLOCKED', 'The Ticket constraint must be resolved before another Worker turn.')
+      if (ticket.constraint?.kind === 'waiting-human' && inputId && !gate.nodeRun) return { outcome: 'waiting' as const }
+      if (ticket.constraint && !(gate.nodeRun && ticket.constraint.kind === 'waiting-human')) {
+        throw new CoreError('TICKET_BLOCKED', 'The Ticket constraint must be resolved before another Worker turn.')
+      }
       if (await isExecutionPaused(transaction, { ticketId, inputId }) || await operationBlockedIn(transaction, ticketId)) {
         return { outcome: 'waiting' as const }
       }
@@ -1735,6 +1738,14 @@ export class Execution {
     let reported = false
     const workLinks: { kind: 'checkpoint' | 'report'; id: string }[] = []
     let askedAttention: Attention | undefined
+    if (assignment.nodeId) {
+      const previous = await this.storage.transaction(this.instanceId, async tx => {
+        if (!await currentNodeRunIn(tx, ticketId)) return
+        return { attention: await this.attentions.current(tx, ticketId), report: await tx.get<ReadyReport>('report', ticketId) }
+      })
+      if (previous?.attention?.status === 'waiting' && previous.attention.assignmentId === assignment.id) askedAttention = previous.attention
+      reported = previous?.report?.assignmentId === assignment.id && previous.report.directionVersion === directionVersion
+    }
     let handedBack = false
     const directions = input ? [input] : []
     const activeInput = () => directions.at(-1)
@@ -1875,6 +1886,11 @@ export class Execution {
           await this.confirmStop(assignment.id, ticketId)
           this.clearWorkerTurn(assignment)
           return
+        }
+        // A failed probe cannot invalidate a run already dispatched to the paired device.
+        if (assignment.nodeId && await this.storage.transaction(this.instanceId, tx => currentNodeRunIn(tx, ticketId))) {
+          this.clearWorkerTurn(assignment)
+          return 'waiting' as const
         }
         await this.storage.transaction(this.instanceId, async transaction => {
           const setup: SetupState = { assignmentId: assignment.id, state: 'failed', code: error instanceof CoreError ? error.code : 'SETUP_FAILED', ...(error instanceof LocalSetupError ? { output: error.output } : {}) }
@@ -3013,7 +3029,10 @@ export class Execution {
         const ended = await this.finishReadyReport(transaction, assignment, trigger, intent, currentReport)
         endedJobs = ended.jobIds
         endedSubagents = ended.subagentIds
-      } else if (!handedBack) await transaction.replace('intent', ticketId, { ...intent, state: 'running', reason: 'worker-idle' })
+      } else if (!handedBack && !(intent.reason === 'followup-pending'
+        && await this.effects.hasPendingInTransaction(transaction, { ticketId, stream: 'relay' }))) {
+        await transaction.replace('intent', ticketId, { ...intent, state: 'running', reason: 'worker-idle' })
+      }
       await this.slots?.release(transaction, { ticketId, assignmentId: assignment.id })
       releasedInTransaction = true
       return false
@@ -3132,7 +3151,8 @@ export class Execution {
             const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
             const intent = await transaction.get<Work['intent']>('intent', ticketId)
             if (ticket?.state !== 'open' || ticket.constraint || intent?.reason === 'recovery-blocked' || this.workerControllers.has(ticketId)) return
-            await this.queueUnreadInputs(transaction, ticketId)
+            // Replacing a claimed input would change the original relay generation used by a live node.
+            if (!await currentNodeRunIn(transaction, ticketId)) await this.queueUnreadInputs(transaction, ticketId)
           })
         } catch (error) { this.sessions.context.logger.warn(`superagent: Input recovery for Ticket "${ticketId}" failed: ${String(error)}`) }
       }
@@ -3309,7 +3329,9 @@ export class Execution {
         : intent.state === 'ready' || intent.reason === 'ready-report' ? 'ready'
           : ticketState === 'ended' ? 'ended' : intent.reason === 'worker-idle' ? 'idle'
               : intent.reason === 'worker-running' || intent.reason === 'worker-background' ? 'draft' : 'pending'
-      const conversation = { ticketId, request: trigger.text, status: stop?.state ?? (attention?.status === 'waiting' ? 'waiting-human' : mcpUnknown ? 'unknown' : intent.state), reason: stop?.state ?? intent.reason,
+      const nodeRun = assignment?.nodeId ? await currentNodeRunIn(transaction, ticketId) : undefined
+      const unknown = mcpUnknown || nodeRun?.state === 'unknown'
+      const conversation = { ticketId, request: trigger.text, status: stop?.state ?? (attention?.status === 'waiting' ? 'waiting-human' : unknown ? 'unknown' : intent.state), reason: stop?.state ?? intent.reason,
         executionLocation: assignment?.environment ?? null,
         ...(resources.length ? { resources } : {}),
         ...(executionSelection ? { executionSelection } : {}),
@@ -3714,9 +3736,20 @@ export class Execution {
    * a terminal fact is adopted, and an unobservable one stays unknown with one question.
    */
   async reconcileRemoteWork(ticketId?: string) {
-    if (!this.jobs) return ticketId ? this.conversation(ticketId) : { tickets: [] }
-    const tickets = ticketId ? [ticketId] : await this.storage.transaction(this.instanceId, async transaction =>
-      [...new Set((await this.jobs!.remoteRecords(transaction)).map(record => record.ticketId))])
+    if (!this.jobs && !this.nodeExecution) return ticketId ? this.conversation(ticketId) : { tickets: [] }
+    const tickets = ticketId ? [ticketId] : await this.storage.transaction(this.instanceId, async transaction => {
+      const pending = new Set((await this.jobs?.remoteRecords(transaction) ?? []).map(record => record.ticketId))
+      if (this.nodeExecution) {
+        let after = 'active:'
+        for (let pageCount = 0; pageCount < 10; pageCount++) {
+          const page = await transaction.scan<string>('worker-node-event', { after, limit: 100 })
+          for (const item of page.items) if (item.id.startsWith('active:')) pending.add(item.id.slice('active:'.length))
+          if (!page.cursor?.startsWith('active:')) break
+          after = page.cursor
+        }
+      }
+      return [...pending]
+    })
     for (const id of tickets) {
       identifier(id, 'ticketId')
       try {
@@ -3905,6 +3938,10 @@ export class Execution {
           || await this.activeStop(tx, ticketId)) throw new CoreError('STALE_ASSIGNMENT', 'The original Worker run changed during takeover.')
         await this.requireCurrentAuthorization(tx, ticketId, snapshot.trigger.source.actorId, 'reconnect to the original Worker')
         await this.workerNodes!.assertCurrentIn(tx, await nodeBindingIn(tx, current), true)
+        const epoch = this.hostEpoch?.()
+        if (epoch === undefined || !await this.effects.reclaimNodeRelayIn(tx, ticketId, run.effectId, epoch)) {
+          throw new CoreError('WORKER_NODE_UNCONFIRMED', 'The original Worker relay is unavailable for reconciliation.')
+        }
         await this.saveAssignment(tx, { ...current, runtimeToken: this.runtimeToken })
       })
       return { ...base, outcome: 'resumed', assignmentId: assignment.id, blockers: [] }
@@ -4088,7 +4125,13 @@ export class Execution {
     })
     if (!assignment?.nodeId) return
     if (await this.nodeExecution.stop(assignment).catch(() => false)) {
-      await this.confirmStop(assignment.id, ticketId, undefined, true)
+      await this.storage.transaction(this.instanceId, async tx => {
+        const stop = await this.activeStop(tx, ticketId)
+        const current = await tx.get<Assignment>('assignment', ticketId)
+        if (stop?.assignmentId !== assignment.id || !stop.pendingDeviceConfirmation || current?.id !== assignment.id
+          || current.generation !== assignment.generation || current.nodeId !== assignment.nodeId || await operationBlockedIn(tx, ticketId)) return
+        await this.confirmStop(assignment.id, ticketId, tx, true)
+      })
     }
   }
 

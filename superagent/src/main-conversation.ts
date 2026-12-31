@@ -494,9 +494,10 @@ export class MainConversation {
   }
 
   private mainEvidence(binding: MainBinding) {
-    return new ContextEvidence(this.storage, this.instanceId).bind({ role: 'main', sessionId: binding.mainSessionId,
+    // Both evidence reads and checkpoint validation receive unscoped Host transactions.
+    return new ContextEvidence(this.baseStorage, this.instanceId).bind({ role: 'main', sessionId: binding.mainSessionId,
       generation: binding.generation }, async tx => {
-      const current = await tx.get<MainState>('main-state', 'main')
+      const current = await scopedMainTransaction(tx, this.conversationId).get<MainState>('main-state', 'main')
       return current?.mainId === binding.mainId && current.mainSessionId === binding.mainSessionId
         && current.generation === binding.generation
     })

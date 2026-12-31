@@ -50,7 +50,7 @@ const env = { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: join(home, 'c
   XDG_STATE_HOME: join(home, 'state'), MAGPIE_NO_ACCOUNTS: '1', MAGPIE_NO_STATS: '1', LANG: 'C.UTF-8' }
 const scope = createRequire(new URL('../superagent/package.json', import.meta.url))
 const imported = name => import(pathToFileURL(scope.resolve(name)).href)
-const childLogs = []
+const events = []
 const received = []
 const upstreamCalls = []
 const gatewayKey = randomBytes(24).toString('base64url')
@@ -87,7 +87,7 @@ const upstream = createServer(async (request, response) => {
     response.end(JSON.stringify({ error: { type: 'service_unavailable', message: 'Controlled upstream unavailable.' } }))
     return
   }
-  const wantsTool = body.messages?.some(row => row.content === 'CC-TOOL') && !body.messages?.some(row => row.role === 'tool')
+  const wantsTool = JSON.stringify(body.messages).includes('CC-TOOL') && !body.messages?.some(row => row.role === 'tool')
   const delta = wantsTool ? { role: 'assistant', tool_calls: [{ index: 0, id: 'fixture-tool', type: 'function', function: { name: 'query_fixture', arguments: '{}' } }] }
     : { role: 'assistant', content: 'CC-MAGPIE-OK' }
   if (body.stream) {
@@ -156,7 +156,7 @@ try {
   await cli('gateway-key', 'models', memoryId, 'none')
   await cli('gateway-key', 'memory', memoryId, 'on')
   child = spawn(bin, ['serve'], { cwd: home, env, stdio: ['ignore', 'ignore', 'pipe'] })
-  child.stderr.on('data', chunk => { if (childLogs.length < 1000) childLogs.push(chunk.toString()) })
+  child.stderr.resume()
   const publicOrigin = await listen(proxy)
   const headers = key => ({ authorization: 'Bearer ' + key, 'content-type': 'application/json' })
   const waitUntil = async check => {
@@ -173,7 +173,9 @@ try {
       body: JSON.stringify({ model, messages: [{ role: 'user', content: 'CC-ROUTE' }], max_tokens: 32, stream: false }) })
     return { status: response.status, body: await response.json() }
   }
-  assert.equal((await chat('cc-first/fixture-a', 'locked')).status, 200)
+  const locked = await chat('cc-first/fixture-a', 'locked')
+  assert.equal(locked.status, 200)
+  assert.equal(locked.body.usage?.total_tokens, 7)
   assert.equal(upstreamCalls.at(-1).side, 'first')
   upstreamFailure = true
   const before = upstreamCalls.length
@@ -191,11 +193,20 @@ try {
     locked: 'cc-first/fixture-a', standby: 'cc-second/fixture-b', refusal: 403, calls: upstreamCalls.length, routeVerified: true })
 
   stage = 'product'
-  const [{ nativeContext, textResponse }, PiAi, { createProductHost }] = await Promise.all([
+  const [{ nativeContext, textResponse, toolResponse, routerResponse }, PiAi, { createProductHost, NativeSessions }] = await Promise.all([
     import('../superagent/dev/native-mock.mjs'), imported('@deepseek-ai/dsh-llm-pi-ai'), import('../superagent/dist/index.js'),
   ])
   let mockCalls = 0
-  native = await nativeContext(join(root, 'sessions'), function* () { mockCalls++; yield* textResponse('Unused local route.') })
+  native = await nativeContext(join(root, 'sessions'), function* (request) {
+    mockCalls++
+    if (request.model === 'router') return yield* routerResponse(request)
+    const completed = request.messages.some(row => row.role === 'tool')
+    if (completed) return yield* textResponse('Recorded.')
+    if (request.model === 'main') return yield* toolResponse('delegate_work', {
+      items: [{ goal: 'Check the shared record', constraints: 'Use the selected project.', acceptanceCriteria: 'Confirm the scope.' }],
+    })
+    return yield* toolResponse('report_ready', { result: 'Verified.', evidence: 'Used the selected project scope.' })
+  })
   const references = new Map()
   native.provide('credentials', {
     describe: async ref => ({ configured: references.has(ref), writable: true }),
@@ -223,31 +234,67 @@ try {
   const config = { databasePath: join(root, 'data', 'product.sqlite'), instanceId, actorId: 'owner', workspaceRoot,
     main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' }, externalMemory: [service] }
   host = await createProductHost(native, config)
-  const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId, ...payload })
-  await call('open')
+  const call = (endpoint, payload = {}) => {
+    stage = endpoint
+    events.push(endpoint)
+    return host.dispatch(endpoint, { instanceId, ...payload })
+  }
+  await host.dispatch('open')
   const model = 'cc-first/fixture-a'
   await call('provider-add', { provider: 'magpie-test', custom: true, api: 'openai-completions', baseURL: publicOrigin + '/v1', key: gatewayKey,
     models: [{ id: model, contextWindow: 32000, maxTokens: 2048 }] })
   await call('provider-check', { provider: 'magpie-test', model, revision })
   const checked = (await call('providers')).providers.find(item => item.id === 'magpie-test')
   assert.ok(checked.checkedSamples.some(item => item.model === model && item.usageReported))
-  output('product-gateway', { actualModel: model, protocol: checked.api, measuredUsage: true, customEntry: true, mockCalls })
+  assert.equal(upstreamCalls.at(-1).model, 'fixture-a')
+  const verifiedRoute = { provider: 'magpie-test', model }
+  const sessions = new NativeSessions(native, { main: verifiedRoute, router: verifiedRoute, worker: verifiedRoute })
+  let toolCalls = 0
+  stage = 'native-tool'
+  const count = upstreamCalls.length
+  try {
+    const outcome = await sessions.run({ role: 'worker', sessionId: 'cc-magpie-tools', text: 'CC-TOOL', tools: [{ name: 'query_fixture',
+      description: 'Read only the fixture.', parameters: {}, execute: async () => { toolCalls++; return 'fixture checked' } }] })
+    assert.ok(outcome.events.some(event => event.type === 'assistant/message'))
+  } finally { await sessions.close() }
+  assert.equal(toolCalls, 1)
+  assert.equal(upstreamCalls.length, count + 2)
+  assert.ok(upstreamCalls.slice(count).every(row => row.model === 'fixture-a' && row.side === 'first' && row.tools.includes('query_fixture')))
+  output('product-gateway', { actualModel: model, protocol: checked.api, measuredUsage: true, customEntry: true, toolCalls, mockCalls })
 
   stage = 'memory'
+  const denyMemory = await fetch(service.endpoint, { method: 'POST', headers: headers(gatewayKey),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 'no', method: 'tools/list', params: {} }) })
+  assert.ok([401, 403].includes(denyMemory.status))
+  const denyModel = await fetch(publicOrigin + '/v1/chat/completions', { method: 'POST', headers: headers(memoryKey),
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'No model grant' }] }) })
+  assert.equal(denyModel.status, 403)
   const services = await call('memory-external-services')
   assert.equal(services[0].method, 'magpie-keyword')
   const selected = { serviceId: service.id, account: service.account, destination: service.endpoint }
   const verified = await call('memory-external-verify', selected)
   assert.equal(verified.verified, true)
   assert.equal(verified.deletable, false)
+  const { projects, workspaces } = await call('workspace-list')
+  const project = projects.find(item => item.root === workspaceRoot) ?? projects[0]
+  const workspace = workspaces.find(item => item.projectIds.includes(project.id))
+  const projectScope = { workspaceId: workspace.id, projectId: project.id }
+  await call('send', { commandId: 'project-work', text: 'Check a project.', target: 'local-only',
+    environmentId: project.environmentIds[0], ...projectScope })
+  await waitUntil(async () => (await call('history')).works?.some(item => item.status === 'success'))
+  const work = (await call('history')).works.find(item => item.status === 'success')
+  assert.equal(work.brief.workspace.projectId, project.id)
   const { binding } = await call('main-conversation-create', { commandId: 'second' })
   const conversationId = binding.conversationId
-  const query = { ...selected, conversationId, transfer: true, maxBytes: 65536, maxAttempts: 1, operation: 'query', keyword: 'fuchsia' }
+  const query = { ...selected, ...projectScope, conversationId, transfer: true, maxBytes: 65536, maxAttempts: 1, operation: 'query', keyword: 'fuchsia' }
   const grant = request => call('memory-external-authorize', { commandId: randomUUID(), request })
   const execute = async request => call('memory-external-run', { grantId: (await grant(request)).grantId, request })
   const save = (text, scope = { kind: 'main' }) => call('memory-save', { commandId: randomUUID(), text, scope })
   const privateText = 'CC-PRIVATE-fuchsia-' + randomUUID()
   const privateNote = await save(privateText)
+  const workPrivate = 'CC-WORK-fuchsia-' + randomUUID()
+  const privateWork = await save(workPrivate, { kind: 'work', workItemId: work.brief.workItemId })
+  const retrievalStart = { mock: mockCalls, upstream: upstreamCalls.length }
   const shared = []
   for (let i = 0; i < 10; i++) {
     const note = await save('Fuchsia shared fact ' + i)
@@ -256,6 +303,7 @@ try {
   }
   const { keyword: _, ...fields } = query
   await assert.rejects(grant({ ...fields, operation: 'write', entryId: privateNote.id, revision: privateNote.revision }), { code: 'MEMORY_DENIED' })
+  await assert.rejects(grant({ ...fields, operation: 'write', entryId: privateWork.id, revision: privateWork.revision }), { code: 'MEMORY_DENIED' })
   for (const note of shared) {
     await execute({ ...fields, operation: 'write', entryId: note.id, revision: note.revision })
   }
@@ -264,7 +312,7 @@ try {
   assert.ok(first.cursor)
   const second = await execute({ ...query, after: first.cursor })
   assert.equal(second.items.length, 2)
-  const reference = { ...selected, conversationId, transfer: true, maxBytes: 65536, maxAttempts: 1,
+  const reference = { ...selected, ...projectScope, conversationId, transfer: true, maxBytes: 65536, maxAttempts: 1,
     operation: 'read', fromGrantId: second.grantId, source: second.items[0].source, revision: second.items[0].revision }
   const reread = await execute(reference)
   assert.equal(reread.items.length, 1)
@@ -276,16 +324,20 @@ try {
   const waiting = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
   holdReply = waiting
   const pending = execute({ ...query, after: page.cursor })
-  await waiting.entered.promise
+  await Promise.race([waiting.entered.promise, pending.then(() => assert.fail('Expected a held search result.'))])
   await call('memory-external-revoke', { grantId: page.grantId })
   waiting.release.resolve()
   await assert.rejects(pending, { code: 'MEMORY_DENIED' })
   const text = JSON.stringify(received)
   assert.equal(text.includes(privateText), false)
-  const encodedPrivate = Buffer.from(privateText).toString('base64url')
-  assert.equal(text.includes(encodedPrivate), false)
+  assert.equal(text.includes(workPrivate), false)
+  const disclosures = received.filter(row => row.params?.name === 'memory_save').map(row =>
+    JSON.parse(Buffer.from(row.params.arguments.text.slice('DS-SA-MEMORY-v1 '.length), 'base64url').toString('utf8')))
+  assert.deepEqual(disclosures.map(row => row.content), Array.from({ length: 10 }, (_, i) => 'Fuchsia shared fact ' + i))
+  assert.ok(disclosures.every((row, i) => row.source === 'local:' + shared[i].id && row.revision === shared[i].revision))
   assert.ok(received.filter(row => row.params?.name === 'memory_search').every(row => !row.params.arguments.query))
-  assert.equal(mockCalls, 0)
+  assert.equal(mockCalls, retrievalStart.mock)
+  assert.equal(upstreamCalls.length, retrievalStart.upstream)
   const callsBeforeOffline = upstreamCalls.length
   await cli('gateway-key', 'memory', memoryId, 'off')
   await assert.rejects(execute(query), { code: 'UNAVAILABLE' })
@@ -298,6 +350,8 @@ try {
   output('complete', { source: 'published-binary', checksumVerified: true, noPublicNetwork: true })
 } catch (error) {
   console.error(JSON.stringify({ stage, code: /^[A-Z0-9_]{1,80}$/u.test(error.code ?? '') ? error.code : 'CHECK_FAILED',
+    recent: events.slice(-4), toolDispatches: upstreamCalls.filter(row => row.tools.length > 0).length,
+    rpc: received.slice(-4).map(row => row.params?.name ?? row.method),
     at: /cc-magpie-once[.]mjs:(\d+)/u.exec(error.stack ?? '')?.[1], type: error.constructor.name }))
   process.exitCode = 1
 } finally {

@@ -278,7 +278,10 @@ export class WorkerNodeExecution {
       if (prior.endedAt !== undefined) return prior
       const terminal = ['completed', 'stopped', 'failed'].includes(snapshot.state) && !snapshot.event
       if (terminal && !Number.isSafeInteger(snapshot.endedAt)) throw unknown()
-      const next: RunRecord = { ...prior, hostEpoch: run.hostEpoch, physicalSessionId: snapshot.physicalSessionId, pid: snapshot.pid,
+      if (prior.physicalSessionId && prior.physicalSessionId !== snapshot.physicalSessionId || prior.pid && prior.pid !== snapshot.pid) throw unknown()
+      const { failure: _previousFailure, ...observed } = prior
+      const next: RunRecord = { ...observed, startedAt: snapshot.startedAt, hostEpoch: run.hostEpoch,
+        physicalSessionId: snapshot.physicalSessionId, pid: snapshot.pid,
         state: snapshot.state, lastContact: Date.now(), ...(snapshot.event ? { lastEvent: snapshot.event.kind } : {}),
         ...(terminal ? { endedAt: snapshot.endedAt!, ...(snapshot.result ? { result: snapshot.result } : {}) } : {}),
         ...(snapshot.error ? { failure: snapshot.error.code } : {}) }
@@ -309,6 +312,8 @@ export class WorkerNodeExecution {
           snapshot = await this.nodes.request(node, 'poll', run)
         }
         misses = 0
+        const saved = await this.observe(run, snapshot)
+        if (saved.endedAt !== undefined) return saved
         if (snapshot.event && (!stop || isAccounting(snapshot.event))) {
           if (snapshot.event.kind === 'tool') await turn?.onToolResult?.()
           const reply = await this.eventReply(run, node, snapshot.event, turn)
@@ -319,8 +324,6 @@ export class WorkerNodeExecution {
           snapshot = await this.nodes.request(node, 'reply', reply)
           continue
         }
-        const saved = await this.observe(run, snapshot)
-        if (saved.endedAt !== undefined) return saved
         if (snapshot.state === 'unknown') throw unknown()
         snapshot = undefined
         await delay(35)
@@ -342,8 +345,21 @@ export class WorkerNodeExecution {
     if (!saved) return true
     if (saved.assignmentId !== assignment.id || saved.generation !== assignment.generation) return false
     const node = await this.storage.transaction(this.instanceId, tx => nodeBindingIn(tx, assignment))
-    const result = await this.drive({ ...saved, hostEpoch: this.hostEpoch }, node)
-    return result.endedAt !== undefined
+    try {
+      const result = await this.drive({ ...saved, hostEpoch: this.hostEpoch }, node)
+      return result.endedAt !== undefined
+    } catch (error) {
+      await this.unconfirmed(saved, error)
+      return false
+    }
+  }
+
+  private async unconfirmed(run: RunRecord, error: unknown) {
+    await this.storage.transaction(this.instanceId, async tx => {
+      const current = await currentNodeRunIn(tx, run.ticketId)
+      if (current?.runId === run.runId) await tx.replace('worker-node-run', run.runId, { ...current, state: 'unknown',
+        failure: error instanceof CoreError ? error.code : 'DEVICE_UNAVAILABLE' })
+    })
   }
 
   async run(turn: NodeTurn): Promise<Awaited<ReturnType<NativeSessions['run']>>> {
@@ -391,11 +407,7 @@ export class WorkerNodeExecution {
         await turn.request.revalidate?.()
         completed = await this.drive(run, node, turn, run.launch ? start : undefined)
       } catch (error) {
-        await this.storage.transaction(this.instanceId, async tx => {
-          const current = await currentNodeRunIn(tx, ticketId)
-          if (current?.runId === runId) await tx.replace('worker-node-run', runId, { ...current, state: 'unknown',
-            failure: error instanceof CoreError ? error.code : 'DEVICE_UNAVAILABLE' })
-        })
+        await this.unconfirmed(run, error)
         throw unknown()
       }
     }

@@ -82,7 +82,9 @@ export function validateWorkerModelPool(value: WorkerModelPool): WorkerModelPool
 }
 
 export async function workerModelCatalog(context: Context, providers?: ReadonlySet<string>) {
-  const ids = providers ?? new Set(context.llm.listProviders().map(row => row.id))
+  const llm = context.get('llm')
+  if (!llm) throw new CoreError('UNAVAILABLE', 'The public model service is unavailable on this Host.')
+  const ids = providers ?? new Set(llm.listProviders().map(row => row.id))
   const before = new Map([...ids].map(id => [id, contextEndpoint(context, id)]))
   const catalog = await createProductProviders(context).providerCatalog(ids)
   return catalog.flatMap(row => {
@@ -203,7 +205,7 @@ export class WorkerModelRouting {
     const live = catalog.find(item => item.provider === provider && item.model === model)
     if (!live || live.billingChannel !== candidate.billingChannel) return decline('unavailable')
     if (live.destination !== destination || live.protocol !== protocol) return decline('destination-changed')
-    const info = await this.context.llm.resolveModelInfo(provider, model, this.request.signal).catch(() => undefined)
+    const info = await this.context.get('llm')?.resolveModelInfo(provider, model, this.request.signal).catch(() => undefined)
     if (!info || info.provider !== provider || info.id !== model) return decline('catalog')
     if (info.inputModalities && !info.inputModalities.includes('text') || this.images && !info.inputModalities?.includes('image')) return decline('modality')
     const outputTokens = request?.outputTokens ?? (info.defaultMaxTokens || 4096)

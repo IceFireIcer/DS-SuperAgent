@@ -76,11 +76,12 @@ async function serve({ directory, environmentId, instanceId, actorId, capacity =
     if (scenario === 'interaction' || scenario === 'joint') {
       const allText = texts.join('\n')
       const answered = texts.includes('Short')
-      const key = request.sessionId + ':' + (answered ? 'answer' : 'initial')
+      const revised = allText.includes('CC use A2')
+      const key = request.sessionId + ':' + (answered ? 'answer' : revised ? 'revision' : 'initial')
       step = turns.get(key) ?? 0
       turns.set(key, step + 1)
       const question = allText.includes('CC ask edition') && !answered
-      const ref = allText.includes('CC independent alpha') || allText.includes('CC joint alpha') ? 'alpha'
+      const ref = revised || allText.includes('CC independent alpha') || allText.includes('CC joint alpha') ? 'alpha'
         : allText.includes('CC independent beta') || allText.includes('CC joint beta') ? 'beta'
           : answered ? 'question' : allText.includes('CC stopped') ? 'stopped' : 'correction'
       const path = ref + '.txt'

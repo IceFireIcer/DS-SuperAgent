@@ -253,8 +253,9 @@ async function exercise() {
     if (phase === 'upgrade') {
       // The published release predates destination fingerprints. The isolated operator explicitly
       // permits this fixture's old text Sessions to return to its only model service on loopback.
-      const catalog = await api('worker-profile-models')
-      const route = catalog.find(item => item.provider === 'deepseek-official' && item.model === 'deepseek-flash')
+      const catalog = await api('providers')
+      const route = catalog.providers.find(item => item.id === 'deepseek-official'
+        && item.models.some(model => model.id === 'deepseek-flash'))
       check(/^[a-f0-9]{64}$/u.test(route?.destination), 'original model destination')
       for (const action of ['history', 'tools', 'tool-results', 'memory']) {
         await api('operation-policy-save', { commandId: 'upgrade-' + action, expectedRevision: 0, level: 'global',

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, fork } from 'node:child_process'
 import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { networkInterfaces } from 'node:os'
@@ -67,6 +67,11 @@ const { registerFauxProvider, fauxToolCall, fauxAssistantMessage, fauxText } = a
 const { Type } = await imported('typebox')
 const { reviewSources } = await import('../superagent/test/preparation-review-sources.mjs')
 const [{ executionEngineStatus, requireNativeDelegation }] = await reviewSources('external-delegation')
+if (process.argv[3] === '--pi-crash') {
+  try { await piCrashChild(process.argv[4]) }
+  catch (error) { process.send?.({ kind: 'failed', ...errorFacts(error) }) }
+  process.exit(1)
+}
 const watchdog = setTimeout(() => { process.exitCode = 1; process.exit(1) }, 390000)
 watchdog.unref()
 
@@ -212,6 +217,117 @@ async function interruptedProvider(provider, reason) {
     pending.delete(prefix + '-cancel')
     await run.dispose()
   }
+}
+
+async function piCrashChild(mode) {
+  const { SqliteStorage } = await import('../superagent/dist/storage.js')
+  const [{ Subagents: ProductSubagents }, { UsageBudgets }] = await reviewSources('subagents', 'usage-budgets')
+  const ledger = await SqliteStorage.open(join(root, 'work.sqlite'))
+  const instanceId = 'pi-crash'
+  const ticketId = 'controlled-ticket'
+  const generation = 'controlled-generation'
+  const assignmentId = 'controlled-assignment'
+  const mandateId = 'approved'
+  const hang = () => new Promise(() => {})
+  await writeFile(join(cwd, file), 'CC-ORIGINAL\n')
+  const context = await nativeContext(join(root, 'sessions'), function* () {
+    process.send({ kind: 'model' })
+    if (mode === 'model') yield* textResponse('Completed answer before billing acknowledgement.', { inputTokens: 7, outputTokens: 2, totalTokens: 9 })
+    else yield* toolResponse('write_file', { path: file, text: 'CC-WRITTEN\n' }, 'crash-write')
+  })
+  const caller = await context.agents.create({ sessionId: SessionId('original-worker'), meta: { cwd },
+    agentOptions: { provider: 'mock', model: 'worker' } })
+  const runtime = new ProductSubagents(context, ledger, instanceId, 'first-process', { pi: 'read-write' })
+  const budgets = new UsageBudgets(ledger, instanceId)
+  await budgets.dispatch('usage-budget-save', { instanceId, commandId: 'child-cost', expectedRevision: 0,
+    level: 'purpose', targetId: 'delegation', period: 'lifetime', limits: { calls: 3 } })
+  runtime.configureBudgets({
+    reserve: request => budgets.reserve(request),
+    cancel: id => budgets.cancel(id),
+    async settle(id, usage, durationMs) {
+      if (mode === 'model') { process.send({ kind: 'ready' }); await hang() }
+      await budgets.settle(id, usage, durationMs)
+    },
+  })
+  const tool = { name: 'write_file', description: 'Write the approved isolated fixture.',
+    parameters: { path: { type: 'string', required: true }, text: { type: 'string', required: true } },
+    async execute(args) {
+      assert.equal(args.path, file)
+      assert.equal(args.text, 'CC-WRITTEN\n')
+      await writeFile(join(cwd, file), args.text)
+      process.send({ kind: 'ready' })
+      await hang()
+    } }
+  const scope = { parent: caller.agent, cwd, environmentId: 'fixture', mandateId,
+    tools: [tool], model: { provider: 'mock', model: 'worker' }, configurationRevision: 1,
+    authorize: async () => {}, guard: async () => {}, checkDestination: async () => {}, recordUse: async () => {} }
+  const record = await ledger.transaction(instanceId, async tx => {
+    await tx.insert('ticket', ticketId, { id: ticketId, state: 'open', mandateId })
+    await tx.insert('assignment', ticketId, { ticketId, id: assignmentId, generation, state: 'running',
+      sessionId: caller.agent.id, environment: { id: 'fixture' } })
+    return runtime.start(tx, { engine: 'pi', id: 'original-child', ticketId, assignmentId, generation, mandateId,
+      task: 'Write the fixture only when authorized.', scope })
+  })
+  const { id, sessionId } = record
+  process.send({ kind: 'accepted', record: { id, sessionId, ticketId, generation, assignmentId } })
+  runtime.attach(record, scope)
+  await hang()
+}
+
+async function piProcessCrash(mode) {
+  const [{ Subagents: ProductSubagents }, { UsageBudgets }] = await reviewSources('subagents', 'usage-budgets')
+  const { SqliteStorage } = await import('../superagent/dist/storage.js')
+  const directory = await mkdtemp(join(root, 'pi-crash-'))
+  const child = fork(fileURLToPath(import.meta.url), ['--isolated', '--pi-crash', mode],
+    { cwd: directory, env: { ...process.env, HOME: directory }, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+  let accepted
+  let calls = 0
+  let exited = false
+  const death = new Promise(resolve => child.once('exit', (code, signal) => { exited = true; resolve({ code, signal }) }))
+  const stopped = new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('exit', () => reject(new Error('Pi process exited before its verified boundary.')))
+    child.on('message', event => {
+      if (event.kind === 'accepted') accepted = event.record
+      if (event.kind === 'model') calls++
+      if (event.kind === 'failed') reject(new Error(event.code))
+      if (event.kind === 'ready') resolve()
+    })
+  })
+  try {
+    await Promise.race([stopped, delay(15_000, undefined, { ref: false }).then(() => assert.fail('No durable Pi boundary.'))])
+    child.kill('SIGKILL')
+    assert.equal((await death).signal, 'SIGKILL')
+    assert.equal(calls, 1)
+    const ledger = await SqliteStorage.open(join(directory, 'work.sqlite'))
+    const recovered = new ProductSubagents({ get: () => undefined }, ledger, 'pi-crash', 'replacement-process')
+    let relays = 0
+    recovered.setHandlers({ settledIn: async () => { relays++ } })
+    try {
+      const budgets = new UsageBudgets(ledger, 'pi-crash')
+      const first = await budgets.reconcile()
+      const repeat = await budgets.reconcile()
+      assert.deepEqual(first, { settled: mode === 'model' ? 1 : 0, unresolved: 0 })
+      assert.deepEqual(repeat, { settled: 0, unresolved: 0 })
+      const balance = (await budgets.list()).budgets[0]
+      assert.equal(balance.used.calls, 1)
+      if (mode === 'model') assert.equal(balance.used.tokens, 9)
+      await recovered.recover()
+      const view = await recovered.view(accepted.ticketId, accepted.id)
+      assert.equal(view.state, 'unknown')
+      assert.equal(view.sessionId, accepted.sessionId)
+      assert.equal(view.generation, accepted.generation)
+      assert.equal(view.assignmentId, accepted.assignmentId)
+      assert.equal(view.cleanupConfirmedAt, undefined)
+      assert.equal((await ledger.transaction('pi-crash', tx => recovered.reservations(tx, accepted.ticketId))).length, 1)
+      assert.equal(await readFile(join(directory, 'case', file), 'utf8'), mode === 'model' ? 'CC-ORIGINAL\n' : 'CC-WRITTEN\n')
+      assert.equal(view.operations?.[0]?.state, mode === 'model' ? undefined : 'pending')
+      assert.equal(relays, 0)
+      output('pi-process-exit', { mode, pid: child.pid, id: accepted.id, sessionId: view.sessionId, generation: view.generation,
+        assignmentId: view.assignmentId, calls, state: view.state, tokens: view.usage.totalTokens, settled: first.settled,
+        pendingWrite: mode === 'write', returned: relays })
+    } finally { await recovered.shutdown(); await ledger.close() }
+  } finally { if (!exited) { child.kill('SIGKILL'); await death } }
 }
 
 async function boundedDelegation(engine, action, mode = 'normal') {
@@ -618,6 +734,7 @@ try {
     await check('pi-product-' + mode, () => boundedDelegation('pi', 'read_file', mode))
   }
   await check('pi-product-lost-receipt', () => boundedDelegation('pi', 'write_file', 'lost-receipt'))
+  for (const mode of ['model', 'write']) await check('pi-crash-' + mode, () => piProcessCrash(mode))
   for (const engine of ['dsh', 'pi']) for (const write of [false, true]) {
     await check(engine + '-main-' + (write ? 'write' : 'read'), () => originalMain(engine, write))
   }

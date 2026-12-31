@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { CoreError, identifier } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
 import { canonicalJson } from './commands.js'
+import { digest } from './operation-approval.js'
+import { hostLeaseKey, type HostLeaseRecord } from './host.js'
+import { loadHostTakeover } from './host-takeover.js'
 
 export type EffectStream = 'relay' | 'notice' | 'outbox'
 export type EffectPayload = Record<string, unknown>
@@ -300,6 +303,35 @@ export class Effects {
     const result = await this.invoke(claimed, inspectOnly)
     await this.settle(claimed, result, inspectOnly)
     return (await this.receipt(id, generation))?.state === 'done'
+  }
+
+  /** The new fenced Host may poll an existing node run before its predecessor's relay lease expires. */
+  async reclaimNodeRelayIn(transaction: AsyncTx, ticketId: string, operationId: string, epoch: number) {
+    const lease = await transaction.get<HostLeaseRecord>('host-lease', hostLeaseKey(this.instanceId))
+    const takeover = await loadHostTakeover(transaction, this.instanceId, epoch)
+    if (transaction.instanceId !== this.instanceId || lease?.epoch !== epoch || lease.releasedAt !== undefined
+      || takeover?.state !== 'pending' || takeover.previousEpoch === undefined || takeover.previousEpoch >= epoch) {
+      throw new CoreError('STALE_HOST', 'A current Host takeover is required to reclaim the original node relay.')
+    }
+    let after: string | undefined
+    for (let pageCount = 0; pageCount < 10; pageCount++) {
+      const page = await transaction.scan<Effect>('effect', { limit: 100, ...(after ? { after } : {}) })
+      const effect = page.items.find(({ value }) => value.stream === 'relay' && value.scope === ticketId
+        && value.payload.ticketId === ticketId && digest([value.id, value.generation]) === operationId)?.value
+      if (effect) {
+        if (effect.owner && effect.owner !== this.owner || !this.handlers.relay?.reconcile || effect.state === 'failed') return false
+        const resumed = { ...effect, state: 'unknown' as const, availableAt: this.now(),
+          reason: 'The replacement Host is polling the original Worker node run.' }
+        delete resumed.token
+        delete resumed.leaseUntil
+        await transaction.replace('effect', effect.queueKey, resumed)
+        await this.writeReceipt(transaction, resumed, 'unknown', resumed.reason)
+        return true
+      }
+      if (!page.cursor) return false
+      after = page.cursor
+    }
+    throw new CoreError('QUEUE_FULL', 'The node relay recovery exceeded its bounded effect scan.')
   }
 
   private async writeReceipt(transaction: AsyncTx, effect: Effect, state: EffectReceipt['state'], reason?: string, transient = false) {

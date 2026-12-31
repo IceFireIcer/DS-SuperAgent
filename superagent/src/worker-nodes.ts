@@ -46,6 +46,10 @@ interface Run {
   state: string
   startedAt: number
   endedAt?: number
+  lastContact?: number
+  physicalSessionId?: string
+  pid?: number
+  failure?: string
 }
 
 export interface WorkerNodeSelection {
@@ -249,15 +253,19 @@ export class WorkerNodes {
         const reason = node.status !== 'active' ? node.status : !linked ? 'PAIRING_UNAVAILABLE' : !authorized ? probe?.error ?? 'ENVIRONMENT_CHANGED'
           : capacity && capacity.active >= capacity.max ? 'WORKER_CAPACITY' : undefined
         const work = []
+        const history = []
         for (const run of runs) {
-          if (run.nodeId !== node.nodeId || run.endedAt !== undefined && run.state !== 'unknown') continue
+          if (run.nodeId !== node.nodeId) continue
           const ticket = await tx.get<Work['ticket']>('ticket', run.ticketId)
           const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
           if (!trigger || trigger.instanceId !== this.instanceId || trigger.source.actorId !== this.actorId
             || trigger.source.sourceInstanceId !== 'product-desktop' || trigger.workspace?.projectId !== node.projectId) continue
-          work.push({ runId: run.runId, ticketId: run.ticketId, assignmentId: run.assignmentId, generation: run.generation,
-            sessionId: run.sessionId, state: run.state, startedAt: run.startedAt,
-            settlesWhen: 'The original run confirms completion or cancellation and its pending effects are reconciled.' })
+          const entry = { runId: run.runId, ticketId: run.ticketId, assignmentId: run.assignmentId, generation: run.generation,
+            sessionId: run.sessionId, state: run.state, startedAt: run.startedAt, lastContact: run.lastContact,
+            physicalSessionId: run.physicalSessionId, pid: run.pid, endedAt: run.endedAt, failure: run.failure,
+            settlesWhen: 'The original run confirms completion or cancellation and its pending effects are reconciled.' }
+          if (run.endedAt !== undefined && run.state !== 'unknown') history.push(entry)
+          else work.push(entry)
         }
         const lastContact = linked?.lastContact ?? await tx.get<number>('runtime-device-health',
           contactKey(node.environmentId, node.deviceId, node.deviceIncarnation, node.pairedAt)) ?? node.lastContact
@@ -265,7 +273,8 @@ export class WorkerNodes {
           environmentId: node.environmentId, deviceId: node.deviceId, deviceIncarnation: node.deviceIncarnation, root: node.root,
           pairedAt: node.pairedAt, lastContact, online: !!probe?.observed,
           version: authorized ? probe.description!.status.version : undefined, engine: 'dsh', model: node.model, endpoint: node.endpoint,
-          permissions: authorized ? node.permissions : [], capacity, selectable: !reason, reason, work })
+          permissions: authorized ? node.permissions : [], capacity, selectable: !reason, reason, work,
+          history: history.sort((left, right) => right.startedAt - left.startedAt).slice(0, 20) })
       }
       return { nodes, devices }
     })

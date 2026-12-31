@@ -409,7 +409,7 @@ export function createProductProviders(context: Context) {
           : undefined
       }).filter(sample => sample !== undefined)
       providers.push({
-        id: entry.provider, name, ...route, models: [...byRef.values()],
+        id: entry.provider, name, ...route, destination, models: [...byRef.values()],
         declaredModels: declared,
         ...(checkedSamples.length ? { checkedSamples } : {}),
         checkable: checkable(entry) && models.length > 0,

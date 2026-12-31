@@ -123,7 +123,7 @@ jobs:
           - group: Concurrent Host epochs and PostgreSQL restart
             tests: host-lease host-process host-takeover host-takeover-process hosted-product-postgres
           - group: Paired Linux Worker runtimes
-            tests: worker-node-runtime worker-nodes worker-node-device worker-node-product
+            tests: worker-node-runtime worker-nodes worker-node-device worker-node-product worker-node-recovery
           - group: Remote device ranges, stop and recovery
             tests: remote-device-process remote-recovery remote-stop remote-execution remote-command runtime-health runtime-health-evidence work-blockers product-execution supervision-diagnostics
           - group: Original Main, direction and Job receipts

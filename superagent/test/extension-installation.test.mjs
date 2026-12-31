@@ -119,3 +119,66 @@ test('the approved registry may not silently fall through to another registry', 
   assert.equal(result.installation.errorCode, 'REGISTRY_SCOPE_UNAVAILABLE')
   assert.equal(calls.length, 0)
 })
+
+for (const invalidBundle of [
+  { name: '@fixtures/other', version: candidate.version, availability: 'profile', installed: true },
+  { name: candidate.name, version: candidate.version, availability: 'profile', installed: false },
+]) {
+  test('a same-version bundle must keep the exact reviewed name and declared Profile installation: ' + invalidBundle.name + '/' + invalidBundle.installed, async () => {
+    const { library, manager, review, calls } = fixture()
+    manager.listBundles = async () => [{ ...invalidBundle, enabled: true, rows: [{ entryId: 'installed' }] }]
+    const result = await library.dispatch('capability-request-install', command(await review(), 'install'))
+    assert.equal(result.installation.phase, 'blocked')
+    assert.equal(result.installation.errorCode, 'CANDIDATE_NOT_VERIFIED')
+    assert.equal(result.request.stages.installation, 'blocked')
+    assert.equal(result.request.stages.enablement, 'pending')
+    assert.equal(calls.length, 0)
+  })
+}
+
+test('post-enable version drift preserves the completed install operation and blocks the replaced candidate', async () => {
+  const { library, manager, review } = fixture()
+  const installed = await library.dispatch('capability-request-install', command(await review(), 'install'))
+  const enable = manager.setBundleEnabled
+  const list = manager.listBundles
+  let changed = false
+  manager.setBundleEnabled = async (...args) => { const result = await enable(...args); changed = true; return result }
+  manager.listBundles = async options => (await list(options)).map(bundle => ({ ...bundle,
+    ...(changed ? { version: '1.2.4' } : {}) }))
+  const result = await library.dispatch('capability-request-enable', command(installed.request, 'enable'))
+  assert.equal(result.installation.id, installed.installation.id)
+  assert.equal(result.installation.phase, 'blocked')
+  assert.equal(result.installation.errorCode, 'CANDIDATE_NOT_VERIFIED')
+  assert.equal(result.request.stages.enablement, 'pending')
+})
+
+test('discovery alone names missing installation entry points and cannot be recorded as completed', async () => {
+  const { library, manager, review, calls } = fixture()
+  delete manager.installBundle
+  delete manager.waitForInstall
+  const result = await library.dispatch('capability-request-install', command(await review(), 'install'))
+  assert.equal(result.installation.errorCode, 'INSTALL_API_UNAVAILABLE')
+  assert.equal(result.installation.blockedOperation, 'install')
+  assert.deepEqual(result.installation.missingMethods, ['installBundle', 'waitForInstall'])
+  assert.match(result.request.blocker, /installBundle.*waitForInstall/u)
+  assert.equal(result.request.stages.installation, 'blocked')
+  assert.equal(calls.length, 0)
+})
+
+test('losing only the enable API retains the verified installation across restart', async () => {
+  const { library, manager, review, reopen, calls } = fixture()
+  const installed = await library.dispatch('capability-request-install', command(await review(), 'install'))
+  delete manager.setBundleEnabled
+  const input = command(installed.request, 'enable')
+  const blocked = await library.dispatch('capability-request-enable', input)
+  assert.equal(blocked.installation.errorCode, 'INSTALL_API_UNAVAILABLE')
+  assert.deepEqual(blocked.installation.missingMethods, ['setBundleEnabled'])
+  assert.equal(blocked.request.stages.installation, 'complete')
+  assert.equal(blocked.request.stages.enablement, 'pending')
+  const checked = await reopen().dispatch('capability-request-verify', command(blocked.request, 'verify'))
+  assert.equal(checked.installation.id, installed.installation.id)
+  assert.equal(checked.request.stages.installation, 'complete')
+  assert.equal(checked.request.stages.enablement, 'pending')
+  assert.equal(calls.filter(row => row.action === 'install').length, 1)
+  assert.equal(calls.filter(row => row.action === 'enable').length, 0)
+})

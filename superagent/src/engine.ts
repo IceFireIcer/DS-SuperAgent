@@ -458,7 +458,9 @@ export class Engine {
       { ...goalOptions, usage: this.productUsage, effects: this.effects, board: () => this.workBoardOptions() })
     this.inputs = new WorkInputs(storage, instanceId, this.source, this.sourceEvents, (tx, request) => this.effects.enqueue(tx, request), Date.now,
       async (tx, event) => await this.imSourceAuthority?.(tx, event) ?? false)
-    this.outbox = new Outbox(storage, instanceId, this.deliveries, this.sourceEvents, this.deliveryState, this.inputs, deliveryOptions.channel)
+    this.environments = [...environments]
+    this.workerNodes = new WorkerNodes(storage, instanceId, source.actorId, this.environments, tx => this.assertHostAdmissionIn(tx))
+    this.outbox = new Outbox(storage, instanceId, this.deliveries, this.sourceEvents, this.deliveryState, this.inputs, deliveryOptions.channel, this.workerNodes)
     this.attentions = new Attentions(storage, instanceId, this.sourceEvents, this.inputs, this.effects, this.deliveries, Date.now)
     this.workObservations = sessions ? new WorkObservations(storage, instanceId, sessions, this.attentions) : undefined
     this.context = new ContextReader(storage, instanceId, this.sourceEvents, this.attentions, this.deliveries,
@@ -477,8 +479,6 @@ export class Engine {
       (tx, eventId, evaluationId) => this.inputs.claimRequeue(tx, eventId, evaluationId),
       (tx, eventId, evaluationId) => this.inputs.consumeRequeue(tx, eventId, evaluationId),
       (tx, eventId, evaluationId) => this.inputs.releaseRequeue(tx, eventId, evaluationId)) : undefined
-    this.environments = [...environments]
-    this.workerNodes = new WorkerNodes(storage, instanceId, source.actorId, this.environments, tx => this.assertHostAdmissionIn(tx))
     this.worktrees = new ProductWorktrees(storage, instanceId, source, sessions, this.environments,
       environment => this.registerWorkDirectory(environment), tx => this.assertHostAdmissionIn(tx))
     if (new Set(environments.map(environment => environment.config.id)).size !== environments.length) throw new CoreError('INVALID_CONFIG', 'Local Environment IDs must be unique within an Engine.')
@@ -519,6 +519,7 @@ export class Engine {
       : hostOptions.initialWorkDirectoryId ?? undefined
     if (sessions?.mainRoute && this.execution) {
       const delegation = (mode: 'normal' | 'health') => new WorkDelegation({ storage, instanceId, source, sessions, effects: this.effects,
+        workerNodes: this.workerNodes,
         workspaces: () => this.workspaces,
         environmentId: this.initialWorkDirectoryId ?? 'unconfigured',
         defaultEnvironmentId: async transaction => (await this.instanceDirectoryIn(transaction))?.environmentId,
@@ -2034,7 +2035,7 @@ export class Engine {
         const ticketId = typeof payload.ticketId === 'string' ? payload.ticketId : update?.ticketId
         const workBriefId = typeof payload.workBriefId === 'string' ? payload.workBriefId : update?.workBriefId
         if (ticketId && (payload.type === 'report-ready' || payload.purpose === 'result' || update?.status === 'success')
-          && await jointDeliveryBlockedIn(tx, ticketId)) return true
+          && await jointDeliveryBlockedIn(tx, ticketId, false, this.workerNodes)) return true
         if (ticketId && (payload.type === 'request-accepted' || payload.type === 'report-ready' || payload.purpose === 'result'
           || stream === 'relay') && (await dependencyState(tx, ticketId)).blocked) {
           const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
@@ -4016,7 +4017,8 @@ export class Engine {
     this.assertPresetAccess(instanceId)
     if (!this.usageBudgets || !this.slots || !this.sessions) throw new CoreError('UNAVAILABLE', 'The Host requires model budgets and execution limits.')
     const [current, catalog] = await Promise.all([this.getRoleConfig(), this.workerModelCatalog(instanceId)])
-    const provider = this.sessions.context.llm
+    const provider = this.sessions.context.get('llm')
+    if (!provider) throw new CoreError('UNAVAILABLE', 'The public model service is unavailable on this Host.')
     const models = await Promise.all(catalog.map(async item => {
       const info = await provider.resolveModelInfo?.(item.provider, item.model).catch(() => undefined)
       return { provider: item.provider, model: item.model,

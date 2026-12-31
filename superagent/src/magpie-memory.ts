@@ -16,7 +16,9 @@ export interface MagpieMemoryService {
 
 export interface KeywordRow { scope_key: string; source: string; revision: number; content: string }
 export type KeywordOperation = 'query' | 'write' | 'read' | 'delete'
-export interface KeywordConnection { run(operation: KeywordOperation, args: (string | number)[]): Promise<KeywordRow[]> }
+export interface KeywordConnection {
+  run(operation: KeywordOperation, args: (string | number)[], revalidate?: () => Promise<void>): Promise<KeywordRow[]>
+}
 interface ExportRecord { source: string; revision: number; content: string; remoteId?: string; state: 'pending' | 'saved' }
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const unavailable = () => new CoreError('UNAVAILABLE', 'The configured Magpie service could not verify its version, scope or keyword memory.')
@@ -102,8 +104,9 @@ export class MagpieKeywordMemory implements KeywordConnection {
     return rows
   }
 
-  private async list(scope: string) {
+  private async list(scope: string, revalidate?: () => Promise<void>) {
     // Empty query prevents the service from embedding query text. Search the bounded records locally by keyword.
+    await revalidate?.()
     const result = await this.tool('memory_search', { scope: 'project', tags: [this.namespace], limit: 50 })
     const text = result.content?.filter(part => part.type === 'text').map(part => part.text ?? '').join('\n') ?? ''
     const lines = text.split(/\r?\n/u).filter(line => line.startsWith('['))
@@ -124,7 +127,7 @@ export class MagpieKeywordMemory implements KeywordConnection {
     return rows
   }
 
-  async run(operation: KeywordOperation, args: (string | number)[]): Promise<KeywordRow[]> {
+  async run(operation: KeywordOperation, args: (string | number)[], revalidate?: () => Promise<void>): Promise<KeywordRow[]> {
     const scope = String(args[0])
     if (operation === 'delete') throw denied()
     if (operation === 'write') {
@@ -143,6 +146,7 @@ export class MagpieKeywordMemory implements KeywordConnection {
         await tx.insert(kind, key, record)
       })
       if (!claimed) {
+        await revalidate?.()
         const result = await this.tool('memory_save', { text: encoded, kind: 'fact', scope: 'project', tags: [this.namespace] })
         const text = result.content?.find(part => part.type === 'text')?.text ?? ''
         const id = /^(?:Remembered:|Already remembered, merged:) \[([a-zA-Z0-9_-]{1,100})\]/u.exec(text)?.[1]
@@ -153,9 +157,9 @@ export class MagpieKeywordMemory implements KeywordConnection {
           await tx.replace(kind, key, { ...record, state: 'saved', remoteId: id })
         })
       }
-      return (await this.list(scope)).filter(row => row.source === source && row.revision === revision && row.content === content)
+      return (await this.list(scope, revalidate)).filter(row => row.source === source && row.revision === revision && row.content === content)
     }
-    const rows = await this.list(scope)
+    const rows = await this.list(scope, revalidate)
     if (operation === 'read') return rows.filter(row => row.source === args[1] && row.revision === args[2])
     const keyword = String(args[1]).toLocaleLowerCase()
     return rows.filter(row => row.content.toLocaleLowerCase().includes(keyword)

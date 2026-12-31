@@ -634,6 +634,85 @@ test('Engine delegates to two native Sessions and only the original Workers rece
   assert.equal(received.length, 2)
 })
 
+test('a child result committed before its parent turn ends keeps its original continuation pending', async t => {
+  const store = memoryStorage()
+  const sessionStore = memoryStorage()
+  let ticketId
+  let childId
+  let held = false
+  const childDone = Promise.withResolvers()
+  const relayEntered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const parentReturned = Promise.withResolvers()
+  const native = await nativeContext(undefined, async function* (options) {
+    if (options.model === 'router') { yield* routerResponse(options); return }
+    const user = options.messages.findLast(message => message.role === 'user')
+    const text = user.content.find(part => part.type === 'text').text
+    const count = options.messages.slice(options.messages.lastIndexOf(user) + 1).filter(message => message.role === 'tool').length
+    if (options.sessionId.startsWith('subagent-')) { yield* textResponse('Verified child result.'); return }
+    if (text.startsWith('Subagent ')) {
+      relayEntered.resolve()
+      await release.promise
+      if (!count) yield* toolResponse('report_ready', { result: 'Verified child and parent result.', evidence: 'The parent checked its one child record.' })
+      else yield* textResponse('Ready.')
+      return
+    }
+    if (!count) yield* toolResponse('delegate_subagent', { task: 'Check the fixture.' })
+    else {
+      await childDone.promise
+      held = true
+      yield* textResponse('The child result is already committed.')
+      parentReturned.resolve()
+    }
+  }, { persistence: { name: 'fast-child-memory', apply: ctx => mountSessionPersistence(ctx, sessionStore, 'fast-child') } })
+  const environment = { kind: 'local', config: { id: 'project', instanceId: 'test', root: process.cwd(),
+    allowedActorIds: ['user'], permissions: ['read'], commands: {} }, authorize() {},
+    async probe() { return { online: true, root: this.config.root, version: '1', fingerprint: 'stable', capabilities: ['read'] } },
+    async prepare() { return { cwd: this.config.root, sanitize: text => text, invoke: async () => 'ok' } } }
+  const sessions = new NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  const engine = new Engine(store, 'test', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'],
+    allowedThreadIds: ['room'], versionOrder: 'sequence' }, { retryDelayMs: 5 }, sessions, [environment])
+  const deliver = (async () => {
+    await until(async () => {
+      if (!ticketId) return false
+      const children = await engine.listSubagents(ticketId)
+      const child = children.find(entry => entry.state === 'completed')
+      if (child) childId = child.id
+      return !!child
+    })
+    childDone.resolve()
+  })()
+  t.after(async () => {
+    release.resolve()
+    childDone.resolve()
+    await deliver.catch(() => {})
+    await engine.effects.stop()
+    await engine.shutdown()
+    await sessions.close()
+    await native.fiber.dispose()
+  })
+  const event = await engine.receiveSource({ threadId: 'room', objectId: 'request', commandId: 'receive', version: '1', type: 'created', text: 'Check the original result.' })
+  const receipt = await engine.acceptSource({ threadId: 'room', objectId: 'request', commandId: 'accept',
+    expectedEventId: event.eventId, environmentId: 'project' })
+  ticketId = receipt.ticketId
+  for (let index = 0; index < 3 && !held; index++) await engine.effects.drain()
+  await parentReturned.promise
+  assert.ok(childId)
+  const pending = await engine.conversation(ticketId)
+  assert.equal(pending.reason, 'followup-pending')
+  assert.equal(pending.assignments[0].state, 'running')
+  const continuation = engine.effects.drain()
+  await relayEntered.promise
+  release.resolve()
+  await continuation
+  for (let index = 0; index < 4; index++) await engine.effects.drain()
+  const done = await engine.conversation(ticketId)
+  assert.equal(done.reports.length, 1)
+  assert.equal(done.reports[0].assignmentId, pending.assignments[0].id)
+  assert.equal(done.subagents.length, 1)
+})
+
+
 test('a stop between the last request and disposal retains proof and keeps the late text out of the relay', async t => {
   const gate = Promise.withResolvers()
   const entered = Promise.withResolvers()
