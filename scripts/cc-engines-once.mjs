@@ -49,6 +49,7 @@ const output = (check, evidence) => console.log(JSON.stringify({ check, ...evide
 const imported = name => import(import.meta.resolve(name, pathToFileURL(join(project, 'package.json')).href))
 const safeCode = value => typeof value === 'string' && /^[A-Z0-9_-]{1,90}$/u.test(value) ? value : 'UNKNOWN'
 const errorFacts = error => ({ code: safeCode(error?.code), category: safeCode(error?.name?.toUpperCase()),
+  at: /cc-engines-once\.mjs:(\d+)/u.exec(error?.stack ?? '')?.[1],
   stage: /query-start|initialize|session-run|shutdown|spawn|capability|transport|model|provider|plugin|config|permission|aborted/iu.exec(error?.message ?? '')?.[0] })
 const task = 'Check the assigned fixture. Return CC-REVIEW-OK.'
 const file = 'review.txt'
@@ -57,7 +58,7 @@ const modelChecks = new Map()
 const pending = new Map()
 for (const name of ['case', 'profile', 'parent', 'codex', 'codex-other', 'claude', 'sdk']) await mkdir(join(root, name))
 process.env.DSH_HOME = join(root, 'profile')
-const { nativeContext, textResponse, toolResponse } = await import('../superagent/dev/native-mock.mjs')
+const { nativeContext, routerResponse, textResponse, toolResponse } = await import('../superagent/dev/native-mock.mjs')
 const { sendMockReply } = await import('../superagent/dsh/dev/mock-llm.mjs')
 const [{ default: Fs }, { default: WorkingDirectory }, { default: Subprocess }, { default: Subagents }, { SessionId }] =
   await Promise.all(['fs-local', 'working-directory', 'subprocess-local', 'subagent', 'session'].map(id => imported('@deepseek-ai/dsh-' + id)))
@@ -106,10 +107,16 @@ const server = createServer(async (request, response) => {
   let body
   try { body = JSON.parse(raw) }
   catch { response.writeHead(400).end(); return }
-  const key = raw.includes('CC-CANCEL-ME') ? 'cancel' : raw.includes('CC-WRITE') ? 'write' : raw.includes('CC-READ') ? 'read' : 'base'
+  const key = raw.includes('CC-MODEL-MISSING') ? 'unavailable' : raw.includes('CC-CANCEL-ME') ? 'cancel'
+    : raw.includes('CC-WRITE') ? 'write' : raw.includes('CC-READ') ? 'read' : 'base'
   const target = engine + '-' + key
   const count = (modelChecks.get(target) ?? 0) + 1
   modelChecks.set(target, count)
+  if (key === 'unavailable') {
+    response.writeHead(400, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ error: { message: 'Controlled model is unavailable.', type: 'invalid_request_error', code: 'model_not_found' } }))
+    return
+  }
   if (key === 'cancel') {
     pending.get(target)?.()
     await delay(9000)
@@ -165,13 +172,46 @@ async function outcome(provider, run, cancel = false) {
     if (cancel) await run.dispose()
     const result = await run.result
     await run.dispose()
+    if (provider !== 'native') {
+      const before = [...modelChecks]
+      await assert.rejects(native.subagents.sendMessage(parent.agent, run.childId,
+        [{ type: 'text', text: 'CC-DISALLOWED-FOLLOWUP' }], { signal: AbortSignal.timeout(3000) }))
+      assert.deepEqual([...modelChecks], before)
+    }
     const answer = result.output.some(block => block.type === 'text' && block.text.includes('CC-REVIEW-OK'))
     output(provider, { childId: run.childId, stop: result.stopReason, answer, diagnostic: !!result.diagnostic,
-      stage: errorFacts({ message: result.diagnostic }).stage, usageAvailable: !!result.usage, cleanup: true })
+      stage: errorFacts({ message: result.diagnostic }).stage, usageAvailable: !!result.usage, cleanup: true,
+      ...(provider !== 'native' ? { followup: 'rejected', delivery: 'caller' } : {}) })
     if (cancel) assert.equal(result.stopReason, 'aborted')
     else { assert.equal(result.stopReason, 'completed'); assert.equal(answer, true) }
     return result
   } finally { clearTimeout(limit) }
+}
+
+async function interruptedProvider(provider, reason) {
+  const prefix = provider === 'claude-code' ? 'claude' : 'sdk'
+  const before = await snapshot()
+  const started = Promise.withResolvers()
+  const busy = (await native.subagents.capacityOf(parent.agent)).running
+  pending.set(prefix + '-cancel', started.resolve)
+  const run = await launch(provider, task + ' CC-CANCEL-ME')
+  try {
+    await Promise.race([started.promise, delay(16_000, null, { ref: false }).then(() => assert.fail('Model did not start.'))])
+    if (reason === 'timeout') await delay(150)
+    if (reason === 'parent') native.subagents.interrupt(run.childId, { kind: 'ancestor', agent: parent.agent })
+    else await run.dispose()
+    const result = await run.result
+    await run.dispose()
+    assert.equal(result.stopReason, 'aborted')
+    assert.deepEqual(await run.result, result)
+    assert.deepEqual(await snapshot(), before)
+    assert.equal((await native.subagents.capacityOf(parent.agent)).running, busy)
+    output('provider-stop', { provider, reason, childId: run.childId, stop: result.stopReason,
+      changed: false, cleanup: true, returnedSlots: 1, usageAvailable: !!result.usage })
+  } finally {
+    pending.delete(prefix + '-cancel')
+    await run.dispose()
+  }
 }
 
 async function boundedDelegation(engine, action, mode = 'normal') {
@@ -193,8 +233,16 @@ async function boundedDelegation(engine, action, mode = 'normal') {
   let callbackCount = 0
   const context = await nativeContext(join(root, randomUUID()), async function* (input) {
     toolSets.push(input.tools?.map(t => t.name) ?? [])
-    if (mode === 'cancel') {
+    if (mode === 'cancel' || mode === 'timeout') {
       while (!input.signal.aborted) await delay(4)
+      yield* textResponse('CC-LATE-OUTPUT')
+      return
+    }
+    if (mode === 'stale') {
+      await store.transaction(instance, async tx => {
+        const current = await tx.get('assignment', ticketId)
+        await tx.replace('assignment', ticketId, { ...current, generation: 'replacement' })
+      })
       yield* textResponse('CC-LATE-OUTPUT')
       return
     }
@@ -207,7 +255,7 @@ async function boundedDelegation(engine, action, mode = 'normal') {
   })
   const caller = await context.agents.create({ sessionId: SessionId('worker-' + randomUUID()), meta: { cwd },
     agentOptions: { provider: 'mock', model: 'fixture-parent' } })
-  const runtime = new ProductSubagents(context, store, instance, 'first-host', { pi: permissions, deadlineMs: 8000 })
+  const runtime = new ProductSubagents(context, store, instance, 'first-host', { pi: permissions, deadlineMs: mode === 'timeout' ? 1000 : 8000 })
   runtime.setHandlers({ settledIn: async () => { callbackCount++ } })
   runtime.configureBudgets({
     async reserve(request) {
@@ -229,6 +277,7 @@ async function boundedDelegation(engine, action, mode = 'normal') {
       assert.equal(args.path, file)
       touched.push(name)
       if (name === 'write_file') await writeFile(join(cwd, file), args.text)
+      if (mode === 'lost-receipt' || mode === 'read-failure') throw new Error('Lost fixture operation response.')
       if (mode === 'revoke') allowed = false
       return readFile(join(cwd, file), 'utf8')
     } })
@@ -248,7 +297,7 @@ async function boundedDelegation(engine, action, mode = 'normal') {
     let view
     for (let k = 0; k < 600; k++) {
       view = await runtime.view(ticketId, id)
-      if (view.settled) break
+      if (view.settled || view.state === 'unknown' && mode === 'lost-receipt' && view.phase === 'cleanup') break
       if (mode === 'cancel' && toolSets.length && !view.cancelReason) {
         await store.transaction(instance, tx => runtime.requestCancel(tx, { ticketId, id, reason: 'human' }))
         await runtime.stopChildren([id])
@@ -259,17 +308,21 @@ async function boundedDelegation(engine, action, mode = 'normal') {
     const content = await readFile(join(cwd, file), 'utf8')
     const changed = content === 'CC-WRITTEN\n'
     output('product-delegation', { engine, mode, ticketId, assignmentId, generation, parent: caller.agent.id,
-      sessionId: view.sessionId, state: view.state, phase: view.phase, version: view.engineVersion ?? pin, tools: view.tools,
+      id, mandateId, sessionId: view.sessionId, state: view.state, phase: view.phase, version: view.engineVersion ?? pin, tools: view.tools,
       touched, changed, calls: view.usage?.calls, tokens: view.usage?.totalTokens, charges: charges.size, callbackCount,
-      cleaned: !!view.cleanupConfirmedAt })
+      measured: view.usage?.reportedCalls, stop: view.cancelReason, cleaned: !!view.cleanupConfirmedAt })
     assert.equal(view.parentSessionId, caller.agent.id)
     assert.equal(view.assignmentId, assignmentId)
     assert.equal(view.generation, generation)
     assert.equal(view.cwd, cwd)
-    assert.ok(view.settled)
-    assert.ok(view.cleanupConfirmedAt)
-    assert.equal(view.state, mode === 'cancel' ? 'cancelled' : mode === 'normal' ? 'completed' : 'failed')
-    assert.equal(callbackCount, mode === 'cancel' ? 0 : 1)
+    const unreconciled = mode === 'lost-receipt'
+    const expectedCallbacks = ['cancel', 'stale', 'lost-receipt'].includes(mode) ? 0 : 1
+    assert.equal(view.settled, !unreconciled)
+    assert.equal(!!view.cleanupConfirmedAt, !unreconciled)
+    const terminal = { normal: 'completed', cancel: 'cancelled', timeout: 'cancelled', 'lost-receipt': 'unknown' }
+    assert.equal(view.state, terminal[mode] ?? 'failed')
+    if (mode === 'timeout') assert.equal(view.cancelReason, 'deadline')
+    assert.equal(callbackCount, expectedCallbacks)
     assert.ok([...charges.values()].every(value => value !== 'held'))
     if (mode === 'normal') {
       assert.deepEqual(touched, [action])
@@ -277,21 +330,144 @@ async function boundedDelegation(engine, action, mode = 'normal') {
       assert.equal(view.result.text, 'CC-REVIEW-OK')
       assert.equal(view.usage.totalTokens, 9)
       assert.equal(view.usage.calls, 2)
+      assert.equal(view.usage.reportedCalls, 1)
       assert.equal(charges.size, 2)
     } else {
-      assert.equal(changed, false)
+      assert.equal(changed, unreconciled)
       assert.equal(toolSets.length, 1)
-      if (mode !== 'revoke') assert.equal(touched.length, 0)
+      assert.deepEqual(touched, ['read-failure', 'lost-receipt', 'revoke'].includes(mode) ? [action] : [])
     }
     const restored = new ProductSubagents(context, store, instance, 'next-host', { pi: permissions })
     await restored.recover()
-    assert.deepEqual(await restored.view(ticketId, id), view)
+    const after = await restored.view(ticketId, id)
+    if (unreconciled) {
+      assert.equal(after.state, 'unknown')
+      assert.equal(after.sessionId, view.sessionId)
+      assert.equal((await store.transaction(instance, tx => restored.reservations(tx, ticketId))).length, 1)
+      assert.deepEqual(touched, ['write_file'])
+    } else assert.deepEqual(after, view)
     await restored.shutdown()
-    assert.equal(callbackCount, mode === 'cancel' ? 0 : 1)
+    assert.equal(callbackCount, expectedCallbacks)
   } finally {
     await runtime.shutdown()
     await caller.dispose()
     await context.fiber.dispose()
+  }
+}
+
+async function originalMain(engineId, write) {
+  const [{ Engine }, { NativeSessions }, { LocalEnvironment }, { ProductUsage }] =
+    await reviewSources('engine', 'native-sessions', 'local-environment', 'product-usage')
+  const { memoryStorage } = await import('../superagent/test/fixtures/memory-storage.mjs')
+  const { lastUserText, completedToolCount } = await import('../superagent/test/input-support.mjs')
+  const instanceId = 'original-main'
+  const actorId = 'controlled-user'
+  const attempt = randomUUID()
+  const expected = write ? 'CC-WRITTEN' : 'CC-ORIGINAL'
+  const scope = write ? 'read-write' : 'read'
+  await writeFile(join(cwd, file), 'CC-ORIGINAL\n')
+  const environment = await LocalEnvironment.open({ id: 'approved-project', root: cwd, instanceId,
+    allowedActorIds: [actorId], permissions: write ? ['read', 'write'] : ['read'], commands: {} })
+  const storage = memoryStorage()
+  const seen = []
+  const relays = []
+  const context = await nativeContext(join(root, attempt), function* (options) {
+    const input = lastUserText(options)
+    const count = completedToolCount(options)
+    if (options.model === 'router') { yield* routerResponse(options); return }
+    if (options.model === 'main') {
+      if (!count && !input.startsWith('[Work update]')) yield* toolResponse('delegate_work', {
+        goal: write ? 'Write review.txt and read it back.' : 'Inspect review.txt.',
+        constraints: 'Use the approved project only.', acceptanceCriteria: 'Check the file independently.' })
+      else yield* textResponse('Main acknowledged the work.')
+      return
+    }
+    if (input === task) {
+      seen.push(options.tools.map(tool => tool.name).sort())
+      if (write && !count) yield* toolResponse('write_file', { path: file, text: 'CC-WRITTEN\n' }, 'child-write')
+      else if (count === Number(write)) yield* toolResponse('read_file', { path: file }, 'child-read')
+      else {
+        assert.ok(JSON.stringify(options.messages.at(-1)).includes(expected))
+        yield* textResponse('CC-REVIEW-OK', { inputTokens: 7, outputTokens: 2, totalTokens: 9 })
+      }
+      return
+    }
+    if (input.startsWith('Subagent ')) {
+      if (!count) {
+        relays.push({ parent: options.sessionId, input })
+        yield* toolResponse('read_file', { path: file }, 'parent-read')
+      } else if (count === 1) {
+        assert.ok(JSON.stringify(options.messages.at(-1)).includes(expected))
+        yield* toolResponse('report_ready', { result: 'The review file is verified.', evidence: 'The original Worker read ' + expected,
+          ...(write ? { artifacts: file } : {}) }, 'parent-report')
+      } else yield* textResponse('Verified.')
+      return
+    }
+    if (!count) yield* toolResponse('delegate_subagent', { task, engine: engineId })
+    else yield* textResponse('Child started.')
+  })
+  const route = model => ({ provider: 'mock', model })
+  const sessions = new NativeSessions(context, { main: route('main'), router: route('router'), worker: route('worker') })
+  const engine = new Engine(storage, instanceId, { sourceInstanceId: 'product-desktop', actorId, allowedActorIds: [actorId],
+    authoringActorIds: [actorId] }, { scanIntervalMs: 10, retryDelayMs: 10 }, sessions, [environment], {}, {}, { pi: scope })
+  try {
+    const status = executionEngineStatus(context, undefined, scope).engines.find(row => row.engine === 'pi')
+    assert.equal(status.delegation.status, 'available')
+    assert.equal(status.worker.status, 'blocked')
+    await assert.rejects(engine.createWorkerProfile({ instanceId, commandId: 'reject-pi', profile: {
+      id: 'candidate', name: 'Candidate', engine: 'pi', model: { mode: 'follow-worker' }, instructions: '', skills: [], mcp: [],
+    } }), { code: 'UNAVAILABLE' })
+    assert.equal((await engine.listWorkerProfiles(instanceId)).length, 0)
+    assert.equal(seen.length, 0)
+    await engine.openMain({ instanceId })
+    engine.effects.start()
+    await engine.sendMainMessage({ instanceId, commandId: 'dispatch', text: write ? 'Write and verify review.txt.' : 'Inspect review.txt.' })
+    let work
+    for (let k = 0; k < 450; k++) {
+      work = (await engine.getMainConversation({ instanceId })).works[0]
+      if (work?.outcome) break
+      await delay(25)
+    }
+    const ticketId = work?.receipt?.ticketId
+    const children = ticketId ? await engine.listSubagents(ticketId) : []
+    const child = children[0]
+    const ticket = ticketId ? await engine.conversation(ticketId) : undefined
+    const childUsage = (await new ProductUsage(storage, instanceId, sessions).read()).roles.subagent
+    const observed = await snapshot()
+    output('original-main', { engine: engineId, ticketId, assignmentId: child?.assignmentId, generation: child?.generation,
+      mandateId: child?.mandateId, parent: child?.parentSessionId, sessionId: child?.sessionId, messageId: child?.messageId,
+      engineVersion: child?.engineVersion ?? pin, id: child?.id, scope, status: child?.state, work: work?.outcome?.status,
+      mainReceipt: work?.receipt?.status, returned: relays.length, verified: observed.content === expected + '\n',
+      childCalls: seen.length, reportedCalls: childUsage?.reportedCalls, tokens: childUsage?.totalTokens,
+      missingUsage: childUsage?.cost.missingUsageCalls, stopped: !!child?.cleanupConfirmedAt,
+      independentPi: status.worker.status, piProfileLaunches: 0 })
+    assert.equal(work?.outcome?.status, 'success')
+    assert.equal(children.length, 1)
+    assert.equal(child.engine ?? 'dsh', engineId)
+    assert.equal(child.cwd, cwd)
+    assert.equal(child.state, 'completed')
+    assert.equal(child.result.text, 'CC-REVIEW-OK')
+    assert.equal(child.generation, ticket.assignments[0].generation)
+    assert.equal(child.assignmentId, ticket.assignments[0].id)
+    assert.equal(child.parentSessionId, ticket.assignments[0].sessionId)
+    assert.equal(ticket.reports.length, 1)
+    assert.ok(ticket.reports[0].toolFacts.some(fact => fact.tool === 'read_file' && fact.outcome === 'success'))
+    assert.equal(relays.length, 1)
+    assert.equal(relays[0].parent, child.parentSessionId)
+    assert.ok(relays[0].input.includes(child.id))
+    assert.equal(childUsage.calls, 2 + Number(write))
+    assert.equal(childUsage.reportedCalls, 1)
+    assert.equal(childUsage.totalTokens, 9)
+    assert.equal(childUsage.cost.missingUsageCalls, 1 + Number(write))
+    assert.equal(observed.content, expected + '\n')
+    assert.equal(seen.length, childUsage.calls)
+    if (engineId === 'pi') for (const names of seen) assert.deepEqual(names, write ? ['read_file', 'write_file'] : ['read_file'])
+  } finally {
+    await engine.effects.stop()
+    await engine.shutdown()
+    await sessions.close()
+    await context.fiber.dispose()
+    await environment.close()
   }
 }
 
@@ -358,8 +534,9 @@ try {
       assert.throws(() => requireNativeDelegation(provider), { code: 'UNAVAILABLE' })
       const before = [...modelChecks]
       await assert.rejects(launch(provider, task, { maxDepth: 1 }), { code: 'UNSUPPORTED_CAPABILITY' })
+      await assert.rejects(launch(provider, task, { signal: AbortSignal.abort() }))
       assert.deepEqual([...modelChecks], before)
-      output('preflight', { provider, modelCalls: 0, denied: 'UNSUPPORTED_CAPABILITY' })
+      output('preflight', { provider, modelCalls: 0, denied: 'UNSUPPORTED_CAPABILITY', preCancelled: 'rejected' })
     })
   }
   await check('dsh-sdk', async () => {
@@ -397,6 +574,26 @@ try {
     assert.deepEqual(await snapshot(), before)
     output('codex-workspace', { changed: false, independent: true })
   })
+  await check('provider-unavailable', async () => {
+    const before = [...modelChecks]
+    await assert.rejects(launch('cc-provider-not-installed', task))
+    assert.deepEqual([...modelChecks], before)
+    output('provider-unavailable', { modelCalls: 0, fallback: false })
+  })
+  for (const [provider, reason] of [['dsh-sdk', 'timeout'], ['claude-code', 'cancel'], ['claude-code', 'parent'], ['claude-code', 'timeout']]) {
+    await check(provider + '-' + reason, () => interruptedProvider(provider, reason))
+  }
+  await check('codex-unavailable', async () => {
+    const before = await snapshot()
+    const run = await launch('codex', task + ' CC-MODEL-MISSING')
+    const result = await run.result
+    await run.dispose()
+    assert.equal(result.stopReason, 'error')
+    assert.ok(modelChecks.get('codex-unavailable') > 0)
+    assert.deepEqual(await snapshot(), before)
+    output('codex-unavailable', { childId: run.childId, stop: result.stopReason, diagnostic: !!result.diagnostic,
+      changed: false, cleanup: true, usageAvailable: !!result.usage })
+  })
   await check('pi-read', () => piLoop(false))
   await check('pi-write', () => piLoop(true))
   for (const engine of ['dsh', 'pi']) {
@@ -404,8 +601,15 @@ try {
       await check(engine + '-product-' + action, () => boundedDelegation(engine, action))
     }
   }
-  for (const mode of ['denied', 'revoke', 'cancel']) {
+  for (const engine of ['dsh', 'pi']) for (const mode of ['cancel', 'timeout']) {
+    await check(engine + '-product-' + mode, () => boundedDelegation(engine, 'read_file', mode))
+  }
+  for (const mode of ['denied', 'revoke', 'read-failure', 'stale']) {
     await check('pi-product-' + mode, () => boundedDelegation('pi', 'read_file', mode))
+  }
+  await check('pi-product-lost-receipt', () => boundedDelegation('pi', 'write_file', 'lost-receipt'))
+  for (const engine of ['dsh', 'pi']) for (const write of [false, true]) {
+    await check(engine + '-main-' + (write ? 'write' : 'read'), () => originalMain(engine, write))
   }
   output('isolated-engines', { failed: failures, modelChecks: Object.fromEntries(modelChecks),
     networking: 'loopback-only', platform: process.platform, node: process.version, arch: process.arch })

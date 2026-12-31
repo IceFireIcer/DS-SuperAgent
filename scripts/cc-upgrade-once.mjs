@@ -196,8 +196,8 @@ async function exercise() {
   const same = (left, right, label) => check(isDeepStrictEqual(left, right), label)
   let lastPage
   const progress = label => process.stderr.write(phase + ' ' + label + '\n')
-  const until = async (label, probe) => {
-    const deadline = Date.now() + 48_000
+  const until = async (label, probe, timeout = 48_000) => {
+    const deadline = Date.now() + timeout
     while (Date.now() < deadline) {
       const value = await probe()
       if (value) return value
@@ -343,7 +343,8 @@ async function exercise() {
     progress('legacy preset, future schedule, original actor, Session, history, file and single sent result ' + saved.original[2][2]
       + ', retained calls=' + usage.total.calls + ' tokens=' + usage.total.totalTokens)
     if (phase === 'upgrade') {
-      await until('active recovered to same Session', async () => ready(await history(), running))
+      // The interrupted v1.8.2 relay still owns its ordered lane for up to 61 seconds.
+      await until('active recovered to same Session', async () => ready(await history(), running), 100_000)
       check(by(lastPage, running).control.assignment.generation !== saved.generation, 'successor generation')
       await api('work-question-read', saved.question, proxy)
       const work = by(await history(), alpha)

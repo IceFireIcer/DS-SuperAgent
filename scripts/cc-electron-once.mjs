@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -5,6 +6,7 @@ import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { openChoiceMenu, openSettingsPart } from '../app/scripts/packed-settings.mjs'
@@ -17,7 +19,7 @@ if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_OS !== 'Linux' |
 }
 const appPath = fileURLToPath(new URL('../app', import.meta.url))
 const executablePath = createRequire(new URL('../app/package.json', import.meta.url))('electron')
-const { _electron } = createRequire(new URL('../superagent/package.json', import.meta.url))('playwright')
+const { chromium } = createRequire(new URL('../superagent/package.json', import.meta.url))('playwright')
 const root = await mkdtemp(join(tmpdir(), 'cc-board-'))
 const workspace = join(root, 'workspace')
 const profile = join(root, 'home', 'superagent', 'profiles', 'ds-superagent')
@@ -77,6 +79,8 @@ const fixture = createServer(async (request, response) => {
 })
 
 let app
+let browser
+let mainInspector
 let page
 let step = 'initialize'
 const check = (ok, message) => { if (!ok) throw new Error(message) }
@@ -105,9 +109,28 @@ async function choose(trigger, value) {
   await menu.waitFor({ state: 'hidden' })
   await until('choice', async () => await trigger.getAttribute('data-value') === value)
 }
+async function windowState(operation, value) {
+  const socket = new WebSocket(mainInspector)
+  const signal = AbortSignal.timeout(15_000)
+  try {
+    await once(socket, 'open', { signal })
+    const expression = '(() => { const { BrowserWindow } = process.getBuiltinModule("module").createRequire(process.execPath)("electron");'
+      + 'const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith("http://127.0.0.1:"));'
+      + 'return (' + operation + ')(win,' + JSON.stringify(value) + ') })()'
+    socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }))
+    for (;;) {
+      const [response] = await once(socket, 'message', { signal })
+      const packet = JSON.parse(response.data)
+      if (packet.id !== 1) continue
+      check(!packet.error && !packet.result.exceptionDetails, 'Electron main window evaluation')
+      return packet.result.result.value
+    }
+  } finally {
+    socket.close()
+  }
+}
 async function presentation(language, zoom) {
-  const win = await app.browserWindow(page)
-  await win.evaluate((window, factor) => {
+  await windowState((window, factor) => {
     window.unmaximize()
     window.setContentSize(Math.round(1000 * factor), Math.round(800 * factor))
     window.webContents.setZoomFactor(factor)
@@ -119,7 +142,7 @@ async function presentation(language, zoom) {
   await choose(field, language)
   await press('.bt-superagent-settings .bt-settings-close')
   await page.locator('.bt-superagent-settings').waitFor({ state: 'hidden' })
-  const actual = await win.evaluate(window => window.webContents.getZoomFactor())
+  const actual = await windowState(window => window.webContents.getZoomFactor())
   check(Math.abs(actual - zoom) < 0.001, 'real zoom')
   console.log('Electron CSS 1000 language ' + language + ' zoom ' + actual)
 }
@@ -138,12 +161,29 @@ async function start() {
   Object.assign(env, { DS_SUPERAGENT_HOME: join(root, 'home'), DS_SUPERAGENT_SHELL_DATA: shellData,
     DSH_HOME: join(root, 'personal-dsh'), DS_SUPERAGENT_WORKSPACE: workspace, DSH_TELEMETRY_DISABLED: '1',
     DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + fixture.address().port + '/v1', DEEPSEEK_API_KEY: 'mock-key' })
-  app = await _electron.launch({ executablePath, args: [appPath], cwd: appPath, env, timeout: 90_000 })
-  page = await until('original desktop window', () => app.windows().find(win => win.url().startsWith('http://127.0.0.1:')), 100_000)
+  app = spawn(executablePath, [appPath, '--remote-debugging-port=0', '--inspect=127.0.0.1:0'], {
+    cwd: appPath, env, stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  let port
+  createInterface({ input: app.stderr, crlfDelay: Infinity }).on('line', line => {
+    const endpoint = /^(DevTools|Debugger) listening on (ws:\/\/127\.0\.0\.1:(\d+)\/\S+)/u.exec(line)
+    if (endpoint?.[1] === 'DevTools') port = endpoint[3]
+    if (endpoint?.[1] === 'Debugger') mainInspector = endpoint[2]
+    const issue = /ERR_[A-Z_]+|MODULE_NOT_FOUND|(?:Syntax|Reference|Type)Error|No usable sandbox|lib[\w.-]+\.so[\d.]*: cannot open/iu.exec(line)
+    if (issue) console.log('Electron startup diagnostic', issue[0])
+  })
+  const desktopRunning = () => check(app.exitCode === null && !app.signalCode, 'Desktop exited ' + (app.exitCode ?? app.signalCode))
+  await until('Electron debugging ports', () => { desktopRunning(); return port && mainInspector }, 40_000)
+  mark('attached to desktop')
+  browser = await chromium.connectOverCDP('http://127.0.0.1:' + port)
+  page = await until('original desktop window', () => {
+    desktopRunning()
+    return browser.contexts()[0]?.pages().find(item => item.url().startsWith('http://127.0.0.1:'))
+  }, 100_000)
   page.setDefaultTimeout(25_000)
   await page.locator('.bt-main-composer[data-main-input-ready] #main-message').waitFor({ timeout: 65_000 })
   check(await page.evaluate(() => Boolean(window.dsSuperagentApp?.productClient)), 'desktop bridge')
-  console.log('Electron ' + await app.evaluate(() => process.versions.electron))
+  console.log('Electron ' + await windowState(() => process.versions.electron))
 }
 
 async function verify() {
@@ -330,12 +370,16 @@ try {
   console.error('FAILED Electron ' + step, safe, error.stack?.match(/cc-electron-once[.]mjs:\d+:\d+/u)?.[0], JSON.stringify({ ui, stats }))
   process.exitCode = 1
 } finally {
-  if (app) {
-    const child = app.process()
-    const timer = setTimeout(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL') }, 25_000)
-    await app.close().catch(() => {})
-    clearTimeout(timer)
+  if (app && app.exitCode === null && !app.signalCode) {
+    const exit = once(app, 'exit')
+    if (browser?.isConnected()) {
+      void browser.newBrowserCDPSession().then(session => session.send('Browser.close')).catch(() => {})
+      await Promise.race([exit, sleep(15_000, null, { ref: false })])
+    }
+    if (app.exitCode === null && !app.signalCode) app.kill('SIGKILL')
+    await exit
   }
+  await browser?.close().catch(() => {})
   fixture.closeAllConnections()
   fixture.close()
   await rm(root, { recursive: true, force: true, maxRetries: 4 })
