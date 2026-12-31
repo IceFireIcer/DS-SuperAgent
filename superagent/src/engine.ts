@@ -50,7 +50,7 @@ import { ProductCredentialImports, type CredentialImportAdapter } from './produc
 import type { WorkerMcpBinding } from './worker-mcp-tool.js'
 import { ProductMcpConfiguration } from './product-mcp-configuration.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
-import type { OperationPolicy } from './operation-policy.js'
+import { OperationPolicy } from './operation-policy.js'
 import { CapabilityLibrary, withCapabilityInstructions, type PluginInventory } from './capability-library.js'
 import type { WorkerMcpConfig } from './worker-mcp-tool.js'
 import { BrowserResources, type BrowserAdapter, type BrowserImportPreview } from './browser-resources.js'
@@ -460,7 +460,8 @@ export class Engine {
       async (tx, event) => await this.imSourceAuthority?.(tx, event) ?? false)
     this.environments = [...environments]
     this.workerNodes = new WorkerNodes(storage, instanceId, source.actorId, this.environments, tx => this.assertHostAdmissionIn(tx))
-    this.outbox = new Outbox(storage, instanceId, this.deliveries, this.sourceEvents, this.deliveryState, this.inputs, deliveryOptions.channel, this.workerNodes)
+    const jointAccess = { nodes: this.workerNodes, environments: this.environments, operations: new OperationPolicy(storage, instanceId) }
+    this.outbox = new Outbox(storage, instanceId, this.deliveries, this.sourceEvents, this.deliveryState, this.inputs, deliveryOptions.channel, jointAccess)
     this.attentions = new Attentions(storage, instanceId, this.sourceEvents, this.inputs, this.effects, this.deliveries, Date.now)
     this.workObservations = sessions ? new WorkObservations(storage, instanceId, sessions, this.attentions) : undefined
     this.context = new ContextReader(storage, instanceId, this.sourceEvents, this.attentions, this.deliveries,
@@ -519,7 +520,7 @@ export class Engine {
       : hostOptions.initialWorkDirectoryId ?? undefined
     if (sessions?.mainRoute && this.execution) {
       const delegation = (mode: 'normal' | 'health') => new WorkDelegation({ storage, instanceId, source, sessions, effects: this.effects,
-        workerNodes: this.workerNodes,
+        jointAccess,
         workspaces: () => this.workspaces,
         environmentId: this.initialWorkDirectoryId ?? 'unconfigured',
         defaultEnvironmentId: async transaction => (await this.instanceDirectoryIn(transaction))?.environmentId,
@@ -1427,7 +1428,14 @@ export class Engine {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Worker nodes require the authorized desktop actor.')
     }
     await this.assertProductAdmission()
-    return this.workerNodes.dispatch(endpoint, request)
+    const receipt = await this.workerNodes.dispatch(endpoint, request)
+    if (endpoint === 'worker-node-register' || request.action === 'remove') this.stopRetiredWorkerNodes()
+    return receipt
+  }
+
+  stopRetiredWorkerNodes() {
+    // Registration changes commit first. An unreachable device cannot delay withdrawal of the grant.
+    void this.execution?.stopRetiredNodes().catch(() => { /* Reconcile persisted retirements on startup. */ })
   }
 
   async worktreeCommand(endpoint: WorktreeEndpoint, request: Record<string, unknown>) {
@@ -2035,7 +2043,7 @@ export class Engine {
         const ticketId = typeof payload.ticketId === 'string' ? payload.ticketId : update?.ticketId
         const workBriefId = typeof payload.workBriefId === 'string' ? payload.workBriefId : update?.workBriefId
         if (ticketId && (payload.type === 'report-ready' || payload.purpose === 'result' || update?.status === 'success')
-          && await jointDeliveryBlockedIn(tx, ticketId, false, this.workerNodes)) return true
+          && await jointDeliveryBlockedIn(tx, ticketId)) return true
         if (ticketId && (payload.type === 'request-accepted' || payload.type === 'report-ready' || payload.purpose === 'result'
           || stream === 'relay') && (await dependencyState(tx, ticketId)).blocked) {
           const ticket = await tx.get<Work['ticket']>('ticket', ticketId)

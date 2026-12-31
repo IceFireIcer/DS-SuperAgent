@@ -1003,9 +1003,10 @@ export class NativeSessions {
                 await request.revalidate?.()
                 await verify(true)
                 await inputs?.validate()
+                request.signal?.throwIfAborted()
                 assertCurrent()
               } catch (error) {
-                await budgets?.cancel(id)
+                await routing.cancelBeforeDispatch(id)
                 throw error
               }
               if (id) pending = { id, started: Date.now(), offset: events.length }

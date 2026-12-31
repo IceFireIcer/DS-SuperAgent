@@ -128,6 +128,10 @@ jobs:
             tests: remote-device-process remote-recovery remote-stop remote-execution remote-command runtime-health runtime-health-evidence work-blockers product-execution supervision-diagnostics
           - group: Original Main, direction and Job receipts
             tests: same-turn-inputs work-direction jobs main-controls main-async-input main-followup input-recovery work-path-grants main-continuity main-session-reader
+          - group: Original board, report history and decisions
+            tests: work-timeline work-history work-board work-graph decision-center
+          - group: Role capability grants and provider activation
+            tests: capability-settings capability-library capability-lifecycle router-capabilities worker-mcp-credential
           - group: Dependencies, Worker messages and independent delivery
             tests: main-parallel-delegation worker-messages work-dependencies work-checkpoints resource-coordination work-templates
           - group: Product execution costs, questions and interrupted reports

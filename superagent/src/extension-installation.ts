@@ -111,7 +111,7 @@ export class ExtensionInstallations {
       if (previous && (previous.fingerprint !== fingerprint || previous.requestId !== id)) throw new CoreError('IDENTITY_CONFLICT', 'The extension command ID was reused with different input.')
       const request = await this.requestIn(tx, id)
       let state = await tx.get<Installation>('capability-command', stateKey(id))
-      if (previous) return { request, state: state!, fresh: false }
+      if (previous) return { request, state: state!, fresh: false, action: 'verify' as const }
       if (request.revision !== expectedRevision) throw new CoreError('CAPABILITY_REVISION_CONFLICT', 'The extension review changed. Reload it before continuing.')
       if (action !== 'verify' && request.decision !== 'approved') throw new CoreError('GRANT_DENIED', 'Review the extension request before installation or enablement.')
       targetOf(request)
@@ -123,11 +123,11 @@ export class ExtensionInstallations {
       if (!state) throw unavailable('Install the approved extension before verifying or enabling it.')
       if (state.fingerprint !== snapshot(request)) throw new CoreError('CAPABILITY_REVISION_CONFLICT', 'The installed request belongs to a different reviewed candidate or permission scope.')
       await tx.insert('capability-command', commandKey, { fingerprint, requestId: id } satisfies Command)
-      return { request, state, fresh }
+      return { request, state, fresh, action }
     })
     const pending = this.active.get(id)
     if (pending) { await pending; return this.read(id) }
-    const operation = this.perform(action, reservation.state, reservation.request, reservation.fresh)
+    const operation = this.perform(reservation.action, reservation.state, reservation.request, reservation.fresh)
     this.active.set(id, operation)
     try { await operation; return this.read(id) }
     finally { if (this.active.get(id) === operation) this.active.delete(id) }
@@ -138,11 +138,15 @@ export class ExtensionInstallations {
       installation: await tx.get<Installation>('capability-command', stateKey(id)) }))
   }
 
-  private async save(state: Installation, patch: Partial<Installation>, bundle?: Bundle, active = false) {
+  private async save(state: Installation, patch: Partial<Installation>, bundle?: Bundle, active = false, reviewRevision?: number) {
     return this.storage.transaction(this.instanceId, async tx => {
       await this.assertHost(tx)
       const current = await tx.get<Installation>('capability-command', stateKey(state.requestId))
       if (current?.id !== state.id) throw new CoreError('CAPABILITY_REVISION_CONFLICT', 'The extension installation has another owner.')
+      const request = reviewRevision === undefined ? await this.requestIn(tx, state.requestId) : await this.authorizedIn(tx, state)
+      if (reviewRevision !== undefined && (request.revision !== reviewRevision || current.phase !== state.phase)) {
+        throw new CoreError('CAPABILITY_REVISION_CONFLICT', 'The extension review changed before enablement.')
+      }
       const next = { ...current, ...patch, updatedAt: Date.now() }
       if (!patch.missingMethods) {
         delete next.blockedOperation
@@ -150,7 +154,6 @@ export class ExtensionInstallations {
       }
       if (!patch.errorCode) delete next.errorCode
       await tx.replace('capability-command', stateKey(state.requestId), next)
-      const request = await this.requestIn(tx, state.requestId)
       if (snapshot(request) !== state.fingerprint) return next
       const installed = matchesCandidate(bundle, request.candidate)
       if (bundle || next.phase !== 'unknown') request.stages.installation = installed ? 'complete' : 'blocked'
@@ -201,7 +204,8 @@ export class ExtensionInstallations {
           return
         }
         await this.storage.transaction(this.instanceId, async tx => {
-          await this.authorizedIn(tx, state)
+          const approved = await this.authorizedIn(tx, state)
+          if (approved.revision !== request.revision) throw new CoreError('CAPABILITY_REVISION_CONFLICT', 'The extension review changed before installation.')
           const current = await tx.get<Installation>('capability-command', stateKey(state.requestId))
           if (current?.id !== state.id || current.phase !== 'preparing') throw new CoreError('CAPABILITY_REVISION_CONFLICT', 'Another operation owns this extension installation.')
           await tx.replace('capability-command', stateKey(state.requestId), { ...current, phase: 'installing', updatedAt: Date.now() })
@@ -219,10 +223,8 @@ export class ExtensionInstallations {
           ...(change?.error ? { errorCode: change.error.code } : {}) }, bundle)
         return
       }
-      state = await this.save(state, { phase: 'installed', ...(change ? { application: change.application } : {}) }, bundle)
       if (action === 'enable' && !bundle.enabled) {
-        await this.storage.transaction(this.instanceId, tx => this.authorizedIn(tx, state))
-        state = await this.save(state, { phase: 'enabling' }, bundle)
+        state = await this.save(state, { phase: 'enabling' }, bundle, false, request.revision)
         change = await manager.setBundleEnabled(target.expected.name, true)
         bundle = (await manager.listBundles({ names: [target.expected.name] }))[0]
         if (!matchesCandidate(bundle, request.candidate)) {
@@ -237,6 +239,7 @@ export class ExtensionInstallations {
       await this.save(state, { phase: active ? 'enabled' : 'installed', ...(change ? { application: change.application } : {}),
         ...(change?.error ? { errorCode: change.error.code } : {}) }, bundle, active)
     } catch (error) {
+      if (error instanceof CoreError && (error.code === 'CAPABILITY_REVISION_CONFLICT' || error.code === 'GRANT_DENIED')) throw error
       await this.save(state, { phase: state.phase === 'preparing' ? 'blocked' : 'unknown',
         errorCode: error instanceof CoreError ? error.code : 'PROVIDER_UNAVAILABLE' })
       if (error instanceof CoreError) throw error

@@ -180,6 +180,23 @@ for (const check of ['measured', 'unverified', 'failed']) {
     assert.equal(link.condition, 'verified')
     assert.equal(link.status, check === 'measured' ? 'satisfied' : check === 'failed' ? 'failed' : 'unverified')
     assert.equal(Boolean(branch.worker), check === 'measured')
+    const beforeRead = starts.length
+    const items = [{ conversationId: address.conversationId, mainId, workBriefId: saved.workBriefId,
+      workItemId: producer.id, ticketId: producer.ticketId }]
+    const timeline = await engine.workTimeline({ instanceId: address.instanceId, items, limit: 100 })
+    const measurements = timeline.items.filter(row => row.kind === 'validation')
+    assert.equal(measurements.length, check === 'unverified' ? 0 : 1)
+    if (measurements[0]) {
+      assert.equal(measurements[0].outcome, check === 'failed' ? 'failed' : 'passed')
+      assert.equal(measurements[0].directionVersion, 1)
+      assert.ok(measurements[0].checkpoint.id)
+      const snapshot = await engine.workHistory({ instanceId: address.instanceId, items, at: measurements[0].at })
+      const event = snapshot.timeline.items.find(row => row.kind === 'validation')
+      assert.equal(event.outcome, measurements[0].outcome)
+      assert.equal(event.evidenceId, measurements[0].checkpoint.id)
+      if (check === 'failed') assert.equal(snapshot.items[0].history.needsRevalidation, true)
+    }
+    assert.equal(starts.length, beforeRead)
     if (check === 'failed') {
       const control = await engine.workControl('work-control-read', { ...address, mainId,
         workBriefId: saved.workBriefId, workItemId: client.id, ticketId: client.ticketId })
@@ -269,7 +286,7 @@ test('Router proposes one revision over a whole dependent chain and preserves un
   const uses = ref => ({ dependsOn: [{ ref, artifact, condition: 'available' }] })
   const steps = [task('producer', { ref: 'api' }), task('client', { ref: 'client', ...uses('api') }),
     task('test', uses('client')), task('copy')]
-  const { engine, mainId, submit, reports, starts, proposals, files, environment } = await fixture(t,
+  const { engine, mainId, submit, reports, starts, proposals, files, environment, restart } = await fixture(t,
     { stack: steps }, { measured: ['client'] })
   const plan = await submit('stack')
   const origin = { ...address, mainId, workBriefId: plan.workBriefId }
@@ -337,6 +354,19 @@ test('Router proposes one revision over a whole dependent chain and preserves un
   assert.equal(checkpoints.find(point => point.id === revised.checkpoint.id).planRevision, 2)
   const history = await engine.workHistory({ instanceId: address.instanceId, items: [selection], at: revised.checkpoint.at })
   assert.ok(history.items[0].history.evidence.some(row => row.kind === 'work-checkpoint' && row.id === revised.checkpoint.id))
+  const restored = await restart()
+  const original = timeline.items.filter(row => row.checkpoint).map(row => [row.id, row.checkpoint.id])
+  const reopened = []
+  const startsBeforeRead = [...starts]
+  let after
+  do {
+    const page = await restored.workTimeline({ instanceId: address.instanceId, items: [selection], limit: 2, ...(after ? { after } : {}) })
+    reopened.push(...page.items.filter(row => row.checkpoint).map(row => [row.id, row.checkpoint.id]))
+    after = page.cursor
+  } while (after)
+  assert.deepEqual(reopened, original)
+  assert.equal(new Set(reopened.map(([id]) => id)).size, reopened.length)
+  assert.deepEqual(starts, startsBeforeRead)
 })
 
 test('opening a filtered leaf checks every upstream artifact beyond the visible page', { timeout: 20000 }, async t => {

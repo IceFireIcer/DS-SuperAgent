@@ -63,6 +63,9 @@ test('the mounted product profile creates from one immutable selected baseline t
   const chain = [task('schema'), { ...task('api'), dependsOn: depends('schema') },
     { ...task('tests'), dependsOn: depends('api') }, task('copy')]
   const resolvers = [], repairs = []
+  const integration = 'node -e "const fs=require(\'node:fs\');process.exit(!fs.existsSync(\'schema.txt\')'
+    + '&&fs.readFileSync(\'api.txt\',\'utf8\')===\'repaired api\'&&[\'tests\',\'copy\',\'repair\']'
+    + '.every(s=>fs.readFileSync(s+\'.txt\',\'utf8\')===s+\' output\')?0:1)"'
   native = await nativeContext(join(root, 'sessions'), function* (input) {
     // The mounted sandbox adds a user-context reminder after the original task on every model step.
     const request = { ...input, messages: input.messages.filter(message => message.role !== 'user'
@@ -93,15 +96,15 @@ test('the mounted product profile creates from one immutable selected baseline t
     const name = text.match(/Goal:\n(schema|api|tests|copy|repair)/u)?.[1]
     if (name) {
       const shared = name === 'api' || name === 'tests'
+      const repair = name === 'repair'
       if (!step) return yield* toolResponse('write_file', { path: name + '.txt', text: name + ' output' })
       if (shared && step === 1) return yield* toolResponse('write_file', { path: 'base.txt', text: name })
-      if (step === (shared ? 2 : 1)) {
-        const check = 'const fs=require(\'node:fs\');process.exit(!fs.existsSync(\'schema.txt\')&&[\'api\',\'tests\',\'copy\',\'repair\']'
-          + '.every(s=>fs.readFileSync(s+\'.txt\',\'utf8\')===s+\' output\')?0:1)'
-        return yield* toolResponse('run_shell', { command: name === 'repair' ? 'node -e "' + check + '"' : 'node -e "process.exit(0)"' })
+      if (repair && step === 1) return yield* toolResponse('write_file', { path: 'api.txt', text: 'repaired api' })
+      if (step === (shared || repair ? 2 : 1)) {
+        return yield* toolResponse('run_shell', { command: repair ? integration : 'node -e "process.exit(0)"' })
       }
-      if (step === (shared ? 3 : 2)) return yield* toolResponse('report_ready', { result: name + ' tested.',
-        evidence: 'Verified the actual files.', artifacts: name + '.txt' + (shared ? '\nbase.txt' : '') })
+      if (step === (shared || repair ? 3 : 2)) return yield* toolResponse('report_ready', { result: name + ' tested.',
+        evidence: 'Verified the actual files.', artifacts: name + '.txt' + (shared ? '\nbase.txt' : repair ? '\napi.txt' : '') })
       return yield* textResponse('Done.')
     }
     const ref = text.match(/Goal:\n(left|right)/u)?.[1]
@@ -293,11 +296,38 @@ test('the mounted product profile creates from one immutable selected baseline t
   const retained = await keep()
   assert.equal(retained.receipts.length, 1)
   assert.deepEqual((await keep()).receipts, retained.receipts)
-  await until(async () => (await call('history')).works.some(row => row.brief.goal === 'repair' && row.status === 'success'),
+  const repaired = await until(async () => (await call('history')).works.find(row => row.brief.goal === 'repair' && row.status === 'success'),
     () => JSON.stringify({ prompts: prompts.slice(-12), failures: failures.slice(-4) }))
+  assert.equal(retained.repair.workBriefId, repaired.brief.id)
+  assert.deepEqual((await keep()).repair, retained.repair)
   assert.equal(repairs.length, 1)
   await assert.rejects(text(repo, 'schema.txt'), { code: 'ENOENT' })
-  for (const name of ['api', 'tests', 'copy', 'repair']) assert.equal(await text(repo, name + '.txt'), name + ' output')
+  assert.equal(await text(repo, 'api.txt'), 'repaired api')
+  for (const name of ['tests', 'copy', 'repair']) assert.equal(await text(repo, name + '.txt'), name + ' output')
+  const verifyRepair = commandId => call('work-verify', { ...branch, commandId, previewId: impact.id, expectedVersion: impact.version,
+    kind: 'repair', phase: 'written', itemIds: [member('api'), member('tests')],
+    checks: [{ kind: 'integration', itemId: member('api'), command: integration }] })
+  await writeFile(join(repo, 'copy.txt'), 'incompatible copy')
+  const failed = await verifyRepair('repair-broken')
+  assert.equal(failed.passed, false)
+  assert.equal(failed.observations[0].exitCode, 1)
+  await writeFile(join(repo, 'copy.txt'), 'copy output')
+  const verified = await verifyRepair('repair-fixed')
+  assert.equal(verified.passed, true)
+  assert.equal(verified.observations[0].exitCode, 0)
+  assert.equal(verified.replaced, failed.id)
+  assert.equal(verified.repair.workBriefId, repaired.brief.id)
+  assert.equal(verified.repair.items[0].itemId, repaired.brief.workItemId)
+  assert.deepEqual(verified.roots.map(row => row.baselineId), [pinned.id])
+  assert.deepEqual(verified.roots[0].paths, ['api.txt', 'copy.txt', 'repair.txt', 'schema.txt', 'tests.txt'])
+  assert.notEqual(verified.roots[0].version, failed.roots[0].version)
+  assert.deepEqual(await verifyRepair('repair-fixed'), verified)
+  const latest = await call('work-integration-read', { ...branch, previewId: impact.id })
+  assert.equal(latest.repair.verificationId, verified.id)
+  await writeFile(join(repo, 'api.txt'), 'later user version')
+  await assert.rejects(verifyRepair('repair-fixed'), { code: 'VERIFICATION_STALE' })
+  assert.deepEqual((await keep()).receipts, retained.receipts)
+  assert.equal(await text(repo, 'api.txt'), 'later user version')
   assert.equal(git(repo, 'show', ':omitted'), 'private stage')
   assert.equal(git(repo, 'rev-list', '--count', '--all'), '2')
   await call('worktree-revoke', { commandId: 'revoke', baselineId: baseline.id })

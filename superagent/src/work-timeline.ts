@@ -11,6 +11,7 @@ import type { JobRecord } from './jobs.js'
 import { mainPrefix, messageKey, type MainBinding, type MainMessage, type MainSessionRollover } from './main-conversation.js'
 import { navigationScope } from './main-navigation.js'
 import { CoreError, identifier, triggerDeliveryTarget, type RecordKind } from './model.js'
+import { readResultMeasurements } from './result-review.js'
 import type { ExecutionSlot } from './slots.js'
 import type { AsyncTx } from './storage.js'
 import type { readWorkBoard } from './work-board.js'
@@ -406,6 +407,9 @@ async function directionAndValidation(tx: AsyncTx, timeline: Timeline, item: Tic
     cursor = page.cursor
   } while (cursor && checkpoints.length < 1000)
   if (cursor) timeline.partial = true
+  const measurements = await readResultMeasurements(tx, { instanceId: tx.instanceId, ...item }, checkpoints, {
+    remote: false, canReadTicket: options.canReadTicket,
+  })
   for (const checkpoint of checkpoints) {
     if (checkpoint.workItemId && checkpoint.workItemId !== workItemId || checkpoint.workBriefId && checkpoint.workBriefId !== brief.id) continue
     const { id, directionVersion, recovery, validationJobId, assignmentId } = checkpoint
@@ -434,7 +438,11 @@ async function directionAndValidation(tx: AsyncTx, timeline: Timeline, item: Tic
       // The checkpoint predates recovery. Its creation time is not a wait boundary.
       worker.interval('dependency', id, undefined, undefined, checkpoint === checkpoints[0] && ['assigned', 'blocked', 'pending'].includes(facts.status), evidence)
     }
-    if (!validationJobId) continue
+    if (!validationJobId) {
+      const outcome = measurements.get(id)
+      if (outcome && assignment) worker.point('validation', id + ':measurement', checkpoint.createdAt, { ...evidence, outcome })
+      continue
+    }
     const job = jobs.get(validationJobId)
     if (job && (job.assignmentId !== assignmentId || job.generation !== checkpoint.generation)) continue
     const outcome = job?.state === 'exited' && time(job.finishedAt) !== null && typeof job.exitCode === 'number'

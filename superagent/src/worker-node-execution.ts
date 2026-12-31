@@ -87,6 +87,7 @@ interface RunRecord extends WorkerNodeRun {
   result?: WorkerNodeSnapshot['result']
   lastContact?: number
   lastEvent?: string
+  lastEventId?: string
   failure?: string
 }
 
@@ -100,7 +101,14 @@ export async function currentNodeRunIn(tx: AsyncTx, ticketId: string) {
 
 type Reply = Pick<WorkerNodeReply, 'value' | 'error'>
 interface EventRecord { fingerprint: string; claim: string; reply?: Reply }
-interface Attempt { id?: string; at: number; lane: 'foreground' | 'background'; state: 'reserved' | 'dispatched' | 'settle' | 'cancel' }
+interface Attempt {
+  id?: string
+  at: number
+  lane: 'foreground' | 'background'
+  state: 'reserving' | 'reserved' | 'dispatched' | 'settle' | 'cancel'
+  reservationEvent?: string
+  dispatchEvent?: string
+}
 interface NodeTurn {
   assignment: Assignment
   effectId: string
@@ -161,13 +169,19 @@ export class WorkerNodeExecution {
     if (event.kind === 'reserve') {
       const req = event.request
       if (!turn || req.ticketId !== run.ticketId || req.sessionId !== run.sessionId || req.role !== 'worker'
-        || req.purpose !== 'execution' || req.provider !== node.model.provider || req.model !== node.model.model || previous) throw denied()
-      const lane = turn.request.usageScope?.lane ?? 'foreground'
+        || req.purpose !== 'execution' || req.provider !== node.model.provider || req.model !== node.model.model) throw denied()
+      if (previous && previous.reservationEvent !== event.id) throw denied()
+      if (previous?.state === 'reserved') return requestId
+      if (previous && previous.state !== 'reserving') throw denied()
+      const intent: Attempt = previous ?? { state: 'reserving', at: Date.now(), lane: turn.request.usageScope?.lane ?? 'foreground',
+        reservationEvent: event.id }
+      if (!previous) await this.storage.transaction(this.instanceId, tx => tx.insert('worker-node-event', attemptKey, intent))
+      // The budget and the node journal share the same request ID. A replacement resumes this exact reservation.
       const id = await this.budgets?.reserve({ requestId: key, sessionId: run.sessionId, ticketId: run.ticketId,
-        lane, role: 'worker', purpose: 'execution', provider: node.model.provider, model: node.model.model,
+        lane: intent.lane, role: 'worker', purpose: 'execution', provider: node.model.provider, model: node.model.model,
         inputTokens: req.inputTokens, outputTokens: req.outputTokens, durationMs: req.durationMs })
-      await this.storage.transaction(this.instanceId, tx => tx.insert<Attempt>('worker-node-event', attemptKey,
-        { state: 'reserved', at: Date.now(), lane, ...(id ? { id } : {}) }))
+      await this.storage.transaction(this.instanceId, tx => tx.replace('worker-node-event', attemptKey,
+        { ...intent, state: 'reserved', ...(id ? { id } : {}) }))
       return requestId
     }
     if (!previous) {
@@ -175,15 +189,21 @@ export class WorkerNodeExecution {
       throw unknown()
     }
     if (event.kind === 'before-model') {
+      if (previous.state === 'dispatched' && previous.dispatchEvent === event.id) return
       if (!turn || previous.state !== 'reserved') throw denied()
       await turn.request.onBeforeModel?.(node.model)
-      await this.storage.transaction(this.instanceId, tx => tx.replace('worker-node-event', attemptKey, { ...previous, state: 'dispatched' }))
+      await this.storage.transaction(this.instanceId, tx => tx.replace('worker-node-event', attemptKey,
+        { ...previous, state: 'dispatched', dispatchEvent: event.id }))
       return
     }
     if (previous.state === event.kind) return
     if (previous.state === 'cancel' || previous.state === 'settle') throw unknown()
-    if (event.kind === 'cancel') await this.budgets?.cancel(previous.id)
-    else {
+    if (event.kind === 'cancel') {
+      try { await this.budgets?.cancel(previous.state === 'reserving' ? key : previous.id) }
+      catch (error) {
+        if (previous.state !== 'reserving' || !(error instanceof CoreError) || error.code !== 'NOT_FOUND') throw error
+      }
+    } else {
       if (previous.state !== 'dispatched') throw unknown()
       validateUsage(event.usage)
       await this.budgets?.settle(previous.id, event.usage, event.durationMs)
@@ -236,7 +256,8 @@ export class WorkerNodeExecution {
     const receipt = await commandTransaction(this.storage, this.instanceId, async tx => {
       const previous = await tx.get<EventRecord>('worker-node-event', key)
       if (previous) {
-        if (previous.fingerprint !== fingerprint || !previous.reply && previous.claim !== claim && !isAccounting(event)) throw unknown()
+        const retryable = isAccounting(event) || event.kind === 'reserve' || event.kind === 'before-model' || event.kind === 'validate'
+        if (previous.fingerprint !== fingerprint || !previous.reply && previous.claim !== claim && !retryable) throw unknown()
         return previous
       }
       const record = { claim, fingerprint }
@@ -279,15 +300,17 @@ export class WorkerNodeExecution {
       const terminal = ['completed', 'stopped', 'failed'].includes(snapshot.state) && !snapshot.event
       if (terminal && !Number.isSafeInteger(snapshot.endedAt)) throw unknown()
       if (prior.physicalSessionId && prior.physicalSessionId !== snapshot.physicalSessionId || prior.pid && prior.pid !== snapshot.pid) throw unknown()
-      const { failure: _previousFailure, ...observed } = prior
+      const { failure: _previousFailure, lastEvent: _previousEvent, lastEventId: _previousId, ...observed } = prior
       const next: RunRecord = { ...observed, startedAt: snapshot.startedAt, hostEpoch: run.hostEpoch,
         physicalSessionId: snapshot.physicalSessionId, pid: snapshot.pid,
-        state: snapshot.state, lastContact: Date.now(), ...(snapshot.event ? { lastEvent: snapshot.event.kind } : {}),
+        state: snapshot.state, lastContact: Date.now(), ...(snapshot.event ? { lastEvent: snapshot.event.kind, lastEventId: snapshot.event.id } : {}),
         ...(terminal ? { endedAt: snapshot.endedAt!, ...(snapshot.result ? { result: snapshot.result } : {}) } : {}),
         ...(snapshot.error ? { failure: snapshot.error.code } : {}) }
       await tx.replace('worker-node-run', run.runId, next)
       if (terminal && (await currentNodeRunIn(tx, run.ticketId))?.runId === run.runId) {
         await tx.remove('worker-node-event', 'active:' + run.ticketId)
+        const key = 'settled:' + run.ticketId
+        if (!await tx.replace('worker-node-event', key, run.runId)) await tx.insert('worker-node-event', key, run.runId)
       }
       return next
     })
@@ -333,11 +356,48 @@ export class WorkerNodeExecution {
           await delay(80 * misses)
           continue
         }
-        if (turn?.request.signal?.aborted && !stopped) continue
+        if (!stop && turn?.request.signal?.aborted) continue
         throw error
       }
     }
     throw unknown()
+  }
+
+  async handoffSource(assignment: Assignment) {
+    const { ticketId } = assignment
+    const origin = await this.storage.transaction(this.instanceId, async tx => {
+      const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+      const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+      if (!trigger?.workerNode || trigger.target !== 'remote-only' || trigger.source.sourceInstanceId !== 'product-desktop'
+        || await currentNodeRunIn(tx, ticketId) || await operationBlockedIn(tx, ticketId)) throw denied()
+      const source = await nodeBindingIn(tx, assignment)
+      await this.nodes.assertCurrentIn(tx, source, true)
+      const runId = await tx.get<string>('worker-node-event', 'settled:' + ticketId)
+      const settled = runId && await tx.get<RunRecord>('worker-node-run', runId)
+      if (!settled || settled.ticketId !== ticketId || settled.assignmentId !== assignment.id || settled.generation !== assignment.generation
+        || settled.sessionId !== assignment.sessionId || settled.nodeId !== source.nodeId || !settled.result?.persisted
+        || settled.state !== 'completed' || !settled.endedAt) throw unknown()
+      return { source, settled, target: trigger.workerNode }
+    })
+    const proof = await this.nodes.request(origin.source, 'poll', { ...origin.settled, hostEpoch: this.hostEpoch })
+    if (proof.state !== 'completed' || proof.event || proof.pid !== origin.settled.pid || proof.endedAt !== origin.settled.endedAt
+      || !proof.result?.persisted || proof.physicalSessionId !== origin.settled.physicalSessionId) throw unknown()
+    return { source: origin.source, runId: origin.settled.runId, target: origin.target }
+  }
+
+  async handoffTarget(origin: Awaited<ReturnType<WorkerNodeExecution['handoffSource']>>, target: string) {
+    const selected = await this.nodes.select({ ...origin.target, actorId: origin.source.actorId, model: origin.source.model,
+      environmentId: target, requiredPermissions: origin.source.permissions,
+      ...(origin.source.projectId ? { projectId: origin.source.projectId } : {}) })
+    if (selected.status !== 'selected') throw denied()
+    return { source: origin.source, runId: origin.runId, target: selected.node }
+  }
+
+  async checkHandoffIn(tx: AsyncTx, assignment: Assignment, proof: Awaited<ReturnType<WorkerNodeExecution['handoffTarget']>>) {
+    if (await currentNodeRunIn(tx, assignment.ticketId) || !isDeepStrictEqual(await nodeBindingIn(tx, assignment), proof.source)
+      || await tx.get<string>('worker-node-event', 'settled:' + assignment.ticketId) !== proof.runId) throw unknown()
+    await this.nodes.assertCurrentIn(tx, proof.source, true)
+    await this.nodes.assertCurrentIn(tx, proof.target)
   }
 
   async stop(assignment: Assignment) {

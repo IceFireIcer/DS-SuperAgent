@@ -67,6 +67,7 @@ test('custom providers are added, discovered, saved and removed through the DSH 
     baseURL: 'https://relay.example/v1', api: 'openai-completions', key: 'sk-relay-test',
     models: [{ id: 'relay-large', name: 'Relay Large' }] })
   assert.equal(added.providers.find(entry => entry.id === 'my-gateway').name, 'My Gateway')
+  assert.match(added.providers.find(entry => entry.id === 'my-gateway').destination, /^[a-f0-9]{64}$/u)
   assert.equal(user.providers['my-gateway'].apiKeyEnv, 'MY_GATEWAY_API_KEY')
   assert.equal(keys.get('MY_GATEWAY_API_KEY'), 'sk-relay-test')
   assert.equal(mutations[0].operations[0].path.join('.'), 'providers.my-gateway')

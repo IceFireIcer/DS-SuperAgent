@@ -1889,12 +1889,14 @@ export async function createProductHost(context: Context, config: ProductHostCon
           if (!current) throw new CoreError('NOT_FOUND', 'The remote Environment is not paired in this Host.')
           current.environment.beginRevocation()
           await storage.transaction(instanceId, async tx => {
+            await revokeWorkerNodesIn(tx, environmentId, current.pairedAt)
             const value = { fingerprint, status: 'pending', operation: 'revoke', environmentId,
               credentialReference: current.credentialReference }
             if (!await tx.replace('product-remote-environment-command', commandKey, value)) {
               await tx.insert('product-remote-environment-command', commandKey, value)
             }
           })
+          engine!.stopRetiredWorkerNodes()
           let deviceConfirmed = true
           let reason: string | undefined
           if (prior?.status === 'pending') {
@@ -1908,7 +1910,6 @@ export async function createProductHost(context: Context, config: ProductHostCon
             }
           }
           await storage.transaction(instanceId, async tx => {
-            await revokeWorkerNodesIn(tx, environmentId, current.pairedAt)
             await tx.remove('product-remote-environment', environmentId)
             const value = { fingerprint, status: 'completed', operation: 'revoke', deviceConfirmed,
               ...(reason ? { reason } : {}), environmentId,

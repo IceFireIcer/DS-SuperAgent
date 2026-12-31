@@ -24,7 +24,7 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { resolveProductAttachments } from './product-attachments.js'
 import type { ExecutionTarget } from './execution-target.js'
 import type { EnvironmentKind, EnvironmentLocation } from './environment.js'
-import type { WorkerNodes } from './worker-nodes.js'
+import type { JointAccess } from './work-integration.js'
 import { handoffDirectoryIn, handoffPairingIn, loadEnvironmentHandoff, type HandoffBlocker, type VisibleEnvironmentHandoffView } from './environment-handoff.js'
 import type { HandoffCopyView } from './work-copy.js'
 import type { ExecutionSelectionView } from './execution-target.js'
@@ -175,7 +175,7 @@ export interface MainWorkNotification {
 
 type MainResultReply = { text: string } | { sessionId: string; messageId: string; digest: string }
 
-async function isCurrentMainReport(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false, nodes?: WorkerNodes) {
+async function isCurrentMainReport(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false, access?: JointAccess) {
   const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
   const report = await tx.get<ReadyReport>('report', ticketId)
   const assignment = await tx.get<Assignment>('assignment', ticketId)
@@ -187,13 +187,13 @@ async function isCurrentMainReport(tx: AsyncTx, ticketId: string, reportId: stri
     && !!assignment.sessionId && report.sessionId === assignment.sessionId
     && intent?.ticketId === ticketId && intent.state === 'ready' && intent.reason === 'ready-report'
     && !(await dependencyState(tx, ticketId)).blocked
-    && !await jointDeliveryBlockedIn(tx, ticketId, true, nodes)
+    && !await jointDeliveryBlockedIn(tx, ticketId, true, access)
 }
 
 /** Resolve only a completed Main reply for this exact current work result. */
-export async function mainResultReply(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false, nodes?: WorkerNodes): Promise<MainResultReply | undefined> {
+export async function mainResultReply(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false, access?: JointAccess): Promise<MainResultReply | undefined> {
   const link = await tx.get<{ workBriefId: string; workItemId?: string; ticketId?: string }>('work-ticket', ticketId)
-  if (!link || link.ticketId !== undefined && link.ticketId !== ticketId || !await isCurrentMainReport(tx, ticketId, reportId, allowEnded, nodes)) return undefined
+  if (!link || link.ticketId !== undefined && link.ticketId !== ticketId || !await isCurrentMainReport(tx, ticketId, reportId, allowEnded, access)) return undefined
   const brief = await tx.get<MainWorkBrief>('work-brief', link.workBriefId)
   const itemId = link.workItemId ?? link.workBriefId
   const update = await tx.get<MainWorkUpdate>('work-update-head', itemId)
@@ -557,7 +557,7 @@ export interface MainWorkHandoffProjection {
 }
 
 export interface WorkDelegationOptions {
-  workerNodes?: WorkerNodes
+  jointAccess?: JointAccess
   storage: Storage
   instanceId: string
   source: DesktopSource
@@ -1826,7 +1826,7 @@ export class WorkDelegation {
     const { ticketId } = notification.receipt
     const { reportId } = notification.outcome
     if (!ticketId || !reportId) return false
-    const check = (tx: AsyncTx) => isCurrentMainReport(tx, ticketId, reportId, false, this.options.workerNodes)
+    const check = (tx: AsyncTx) => isCurrentMainReport(tx, ticketId, reportId, false, this.options.jointAccess)
     if (transaction) return check(transaction)
     return this.options.storage.transaction(this.options.instanceId, check)
   }
@@ -1975,7 +1975,7 @@ export class WorkDelegation {
       const id = this.updateId(brief.id, item.id, receipt, outcome, followUps)
       if (await tx.get('work-update', id)) return
       if (!outcome && !followUps.length && await tx.get('work-update-head', item.id)) return
-      if (outcome?.status === 'success' && (!outcome.reportId || !await isCurrentMainReport(tx, outcome.ticketId, outcome.reportId, false, this.options.workerNodes))) return
+      if (outcome?.status === 'success' && (!outcome.reportId || !await isCurrentMainReport(tx, outcome.ticketId, outcome.reportId, false, this.options.jointAccess))) return
       const latestFollowUp = followUps.at(-1)
       const followUpHandback = latestFollowUp?.status === 'handed-back'
       const status = outcome?.status ?? (followUpHandback ? 'waiting' : receipt.status)
@@ -2027,7 +2027,7 @@ export class WorkDelegation {
         const forward = await tx.get<Link>('work-item-ticket', itemId)
         if (forward?.workBriefId !== workBriefId || forward.workItemId !== itemId || forward.ticketId !== ticketId) return undefined
       }
-      if (update.status === 'success' && (!outcome?.reportId || !await isCurrentMainReport(tx, ticketId, outcome.reportId, true, this.options.workerNodes))) return undefined
+      if (update.status === 'success' && (!outcome?.reportId || !await isCurrentMainReport(tx, ticketId, outcome.reportId, true, this.options.jointAccess))) return undefined
     }
     return { brief, workUpdate: { workBriefId, updateId, ...(workItemId ? { workItemId } : {}) } }
   }

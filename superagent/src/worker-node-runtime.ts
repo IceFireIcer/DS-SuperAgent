@@ -364,7 +364,8 @@ export class NativeWorkerNode implements WorkerNodeRuntime {
       }
       const completed = await this.sessions.run(nativeRequest)
       const { status, stepCount, turnStartSeq, turnEndSeq } = completed
-      result = { status, stepCount, ...(turnStartSeq !== undefined ? { turnStartSeq } : {}),
+      if (!await this.sessions.flush(physicalSessionId)) throw new CoreError('PERSISTENCE_REQUIRED', 'Persist the node Session before confirming completion.')
+      result = { status, stepCount, persisted: true, ...(turnStartSeq !== undefined ? { turnStartSeq } : {}),
         ...(turnEndSeq !== undefined ? { turnEndSeq } : {}) }
     } catch (reason) {
       const failure = signal.aborted ? signal.reason : reason

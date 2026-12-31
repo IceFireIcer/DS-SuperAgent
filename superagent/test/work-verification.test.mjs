@@ -93,6 +93,9 @@ test('Main results require fresh source-backed checks and explicit independent r
   let contents = '# Contract\nversion=1'
   let fingerprint = 'one'
   const calls = []
+  let reads = 0
+  const started = Promise.withResolvers()
+  const resume = Promise.withResolvers()
   const config = { id: 'project', instanceId: address.instanceId, root: process.cwd(), allowedActorIds: ['alice'],
     permissions: ['read', 'write', 'command'], commands: Object.fromEntries(['build', 'test', 'lint'].map(name =>
       [name, { argv: ['in-memory', name], timeoutMs: 1000 }])) }
@@ -107,9 +110,16 @@ test('Main results require fresh source-backed checks and explicit independent r
     async prepare() {
       return { cwd: process.cwd(), sanitize: value => value, artifact,
         async invoke(tool, args) {
-          if (tool === 'read_file') return { text: contents }
+          if (tool === 'read_file') {
+            reads++
+            return { text: contents }
+          }
           assert.equal(tool, 'run_command')
           calls.push(args.name)
+          if (args.name === 'build' && calls.length === 2) {
+            started.resolve()
+            await resume.promise
+          }
           return { exitCode: 0, stdout: 'ok', stderr: '', cancelled: false }
         } }
     } }
@@ -145,7 +155,14 @@ test('Main results require fresh source-backed checks and explicit independent r
     checks: checks.map(row => ({ itemId, ...row })) })
   const checks = [{ kind: 'build', command: 'build' }, { kind: 'test', command: 'test' }, { kind: 'static', command: 'lint' }]
   await assert.rejects(run('partial', 'refactor', checks.slice(0, 1)), { code: 'VERIFICATION_REQUIRED' })
-  const first = await run('first', 'refactor', checks)
+  const initial = run('first', 'refactor', checks)
+  await Promise.race([started.promise, initial])
+  try {
+    await assert.rejects(run('first', 'refactor', checks), { code: 'OPERATION_IN_PROGRESS' })
+    await assert.rejects(run('first', 'code', checks), { code: 'IDENTITY_CONFLICT' })
+  } finally { resume.resolve() }
+  const first = await initial
+  assert.deepEqual(await run('first', 'refactor', checks), first)
   assert.equal(first.passed, true)
   assert.ok(first.reviewer.sessionId && first.reviewer.sessionId !== first.reviewer.routerSessionId)
   assert.deepEqual(calls, ['test', 'build', 'test', 'lint'])
@@ -158,6 +175,27 @@ test('Main results require fresh source-backed checks and explicit independent r
     { kind: 'content', path: 'contract.md', expected: 'version=1' }])
   assert.equal(document.passed, true)
   assert.equal((await run('query', 'query', [{ kind: 'source', path: 'contract.md', expected: 'version=2' }])).passed, false)
+  const policy = new OperationPolicy(store, address.instanceId)
+  await policy.dispatch('operation-policy-save', { instanceId: address.instanceId, commandId: 'ask-before-read',
+    id: 'review-access', expectedRevision: 0, level: 'work', targetId: itemId, capability: 'work-verification',
+    resource: config.id, action: 'source', decision: 'confirm' })
+  const inspect = commandId => run(commandId, 'query', [{ kind: 'source', path: 'contract.md', expected: 'version=1' }])
+  const before = reads
+  await assert.rejects(inspect('review-source'), { code: 'OPERATION_APPROVAL_REQUIRED' })
+  assert.equal(reads, before)
+  const { approvals } = await policy.dispatch('operation-approval-list', { instanceId: address.instanceId })
+  const pending = approvals.find(row => row.request.action === 'source' && row.status === 'pending')
+  assert.equal(pending.request.workItemId, itemId)
+  assert.equal(pending.request.resource, config.id)
+  await policy.dispatch('operation-approval-decide', { instanceId: address.instanceId, commandId: 'approve-read',
+    approvalId: pending.id, approved: true })
+  const approved = await inspect('review-source')
+  assert.equal(approved.passed, true)
+  assert.deepEqual(await inspect('review-source'), approved)
+  await assert.rejects(inspect('another-request'), { code: 'OPERATION_APPROVAL_REQUIRED' })
+  assert.equal(reads, before + 1)
+  await policy.dispatch('operation-policy-delete', { instanceId: address.instanceId, commandId: 'clear-review',
+    id: 'review-access', expectedRevision: 1 })
   config.permissions = ['command']
   await assert.rejects(run('lost', 'refactor', checks), { code: 'SOURCE_NOT_AUTHORIZED' })
   config.permissions = ['read', 'write', 'command']

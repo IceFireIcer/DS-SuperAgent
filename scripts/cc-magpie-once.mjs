@@ -45,6 +45,7 @@ const bin = join(root, 'magpie')
 const home = join(root, 'home')
 const workspaceRoot = join(root, 'workspace')
 for (const path of [home, workspaceRoot, join(root, 'data'), join(home, 'config'), join(home, 'cache'), join(home, 'state')]) await mkdir(path)
+await writeFile(join(workspaceRoot, 'scope.txt'), 'Shared project')
 const run = promisify(execFile)
 const env = { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: join(home, 'config'), XDG_CACHE_HOME: join(home, 'cache'),
   XDG_STATE_HOME: join(home, 'state'), MAGPIE_NO_ACCOUNTS: '1', MAGPIE_NO_STATS: '1', LANG: 'C.UTF-8' }
@@ -147,10 +148,10 @@ try {
   }
   await cli('group', 'add', 'CC fallback', 'id=cc-pool', 'models=cc-first/fixture-a,cc-second/fixture-b', 'routing=order', 'stays=off')
   await withInput(['gateway-key', 'add', 'CC Gateway', '--key', '-'], gatewayKey)
-  await withInput(['gateway-key', 'add', 'CC Memory', '--key', '-'], memoryKey)
+  await withInput(['gateway-key', 'add', 'cc-memory', '--key', '-'], memoryKey)
   const keys = await cli('gateway-key', 'list')
   const idFor = name => keys.split(/\r?\n/u).find(line => line.includes(name))?.trim().split(/\s+/u)[0]
-  const gatewayId = idFor('CC Gateway'), memoryId = idFor('CC Memory')
+  const gatewayId = idFor('CC Gateway'), memoryId = idFor('cc-memory')
   assert.ok(gatewayId && memoryId && gatewayId !== memoryId)
   await cli('gateway-key', 'models', gatewayId, 'cc-first/fixture-a', 'group/cc-pool')
   await cli('gateway-key', 'models', memoryId, 'none')
@@ -200,12 +201,15 @@ try {
   native = await nativeContext(join(root, 'sessions'), function* (request) {
     mockCalls++
     if (request.model === 'router') return yield* routerResponse(request)
-    const completed = request.messages.some(row => row.role === 'tool')
+    const completed = request.messages.filter(row => row.role === 'tool').length
+    if (request.model === 'worker' && !completed) return yield* toolResponse('read_file', { path: 'scope.txt' }, 'check-project')
+    if (request.model === 'worker' && completed === 1) return yield* toolResponse('report_ready', { result: 'Verified.',
+      evidence: 'Read scope.txt on the selected project.' }, 'report-project')
     if (completed) return yield* textResponse('Recorded.')
     if (request.model === 'main') return yield* toolResponse('delegate_work', {
       items: [{ goal: 'Check the shared record', constraints: 'Use the selected project.', acceptanceCriteria: 'Confirm the scope.' }],
     })
-    return yield* toolResponse('report_ready', { result: 'Verified.', evidence: 'Used the selected project scope.' })
+    return yield* textResponse('Recorded.')
   })
   const references = new Map()
   native.provide('credentials', {
@@ -233,12 +237,20 @@ try {
     projectKey, version, method: 'magpie-keyword', billing: 'self-hosted-unmetered', password: async () => memoryKey }
   const config = { databasePath: join(root, 'data', 'product.sqlite'), instanceId, actorId: 'owner', workspaceRoot,
     main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' }, externalMemory: [service] }
-  host = await createProductHost(native, config)
+  host = await createProductHost(native, { ...config, externalMemory: [] })
   const call = (endpoint, payload = {}) => {
     stage = endpoint
     events.push(endpoint)
     return host.dispatch(endpoint, { instanceId, ...payload })
   }
+  await host.dispatch('open')
+  const { projects, workspaces } = await call('workspace-list')
+  const project = projects.find(item => item.root === workspaceRoot) ?? projects[0]
+  const workspace = workspaces.find(item => item.projectIds.includes(project.id))
+  const projectScope = { workspaceId: workspace.id, projectId: project.id }
+  service.projectId = project.id
+  await host.close()
+  host = await createProductHost(native, config)
   await host.dispatch('open')
   const model = 'cc-first/fixture-a'
   await call('provider-add', { provider: 'magpie-test', custom: true, api: 'openai-completions', baseURL: publicOrigin + '/v1', key: gatewayKey,
@@ -269,16 +281,16 @@ try {
   const denyModel = await fetch(publicOrigin + '/v1/chat/completions', { method: 'POST', headers: headers(memoryKey),
     body: JSON.stringify({ model, messages: [{ role: 'user', content: 'No model grant' }] }) })
   assert.equal(denyModel.status, 403)
+  const identity = await (await fetch(publicOrigin + '/v1/magpie/limit', { headers: headers(memoryKey) })).json()
+  assert.equal(identity.key, service.account)
   const services = await call('memory-external-services')
   assert.equal(services[0].method, 'magpie-keyword')
   const selected = { serviceId: service.id, account: service.account, destination: service.endpoint }
   const verified = await call('memory-external-verify', selected)
   assert.equal(verified.verified, true)
   assert.equal(verified.deletable, false)
-  const { projects, workspaces } = await call('workspace-list')
-  const project = projects.find(item => item.root === workspaceRoot) ?? projects[0]
-  const workspace = workspaces.find(item => item.projectIds.includes(project.id))
-  const projectScope = { workspaceId: workspace.id, projectId: project.id }
+  output('memory-auth', { protocol: 'Streamable HTTP MCP', service: 'magpie-memory', projectScope: true, gatewayOnly: denyMemory.status,
+    memoryOnly: denyModel.status, operations: verified.operations, physicalDelete: verified.deletable })
   await call('send', { commandId: 'project-work', text: 'Check a project.', target: 'local-only',
     environmentId: project.environmentIds[0], ...projectScope })
   await waitUntil(async () => (await call('history')).works?.some(item => item.status === 'success'))
@@ -302,16 +314,32 @@ try {
       main: true, conversationIds: [conversationId], workItemIds: [] }))
   }
   const { keyword: _, ...fields } = query
+  await assert.rejects(grant({ ...fields, conversationId: 'main', operation: 'write', entryId: privateNote.id, revision: privateNote.revision }), { code: 'MEMORY_DENIED' })
   await assert.rejects(grant({ ...fields, operation: 'write', entryId: privateNote.id, revision: privateNote.revision }), { code: 'MEMORY_DENIED' })
   await assert.rejects(grant({ ...fields, operation: 'write', entryId: privateWork.id, revision: privateWork.revision }), { code: 'MEMORY_DENIED' })
+  const exportRequest = note => ({ ...fields, conversationId: 'main', operation: 'write', entryId: note.id, revision: note.revision })
+  await assert.rejects(grant({ ...exportRequest(shared[0]), maxBytes: 140 }), { code: 'MEMORY_DENIED' })
+  await assert.rejects(grant({ ...query, projectId: 'project-other' }), { code: 'MEMORY_DENIED' })
   for (const note of shared) {
-    await execute({ ...fields, operation: 'write', entryId: note.id, revision: note.revision })
+    const saved = await execute(exportRequest(note))
+    const lastSave = received.findLast(row => row.params?.name === 'memory_save')
+    assert.equal(saved.transferred, Buffer.byteLength(lastSave.params.arguments.text))
   }
+  const correction = await call('memory-correct', { commandId: 'correct-shared', id: shared[0].id,
+    expectedRevision: shared[0].revision, text: 'Fuchsia revised fact' })
+  await assert.rejects(grant(exportRequest(correction)), { code: 'MEMORY_DENIED' })
+  const republished = await call('memory-share', { commandId: 'reshare', id: correction.id,
+    expectedRevision: correction.revision, main: true, conversationIds: [conversationId], workItemIds: [] })
+  await execute(exportRequest(republished))
+  output('memory-export', { approvedWrites: 11, privateRejected: true, revisionRequiresApproval: true, encodedBudgetChecked: true })
   const first = await execute(query)
   assert.equal(first.items.length, 8)
   assert.ok(first.cursor)
   const second = await execute({ ...query, after: first.cursor })
   assert.equal(second.items.length, 2)
+  const combined = [...first.items, ...second.items]
+  assert.equal(new Set(combined.map(row => row.source)).size, 10)
+  assert.equal(combined.find(row => row.source === 'local:' + correction.id).content, 'Fuchsia revised fact')
   const reference = { ...selected, ...projectScope, conversationId, transfer: true, maxBytes: 65536, maxAttempts: 1,
     operation: 'read', fromGrantId: second.grantId, source: second.items[0].source, revision: second.items[0].revision }
   const reread = await execute(reference)
@@ -319,8 +347,12 @@ try {
   const deletion = await execute({ ...reference, operation: 'delete', fromGrantId: reread.grantId })
   assert.equal(deletion.remoteDeletion, 'unsupported')
   assert.equal(deletion.localInvalidated, true)
+  const receipt = await call('memory-external-receipt', { grantId: deletion.grantId })
+  assert.equal(receipt.remoteDeletion, 'unsupported')
+  assert.equal(receipt.attempts, 0)
   await assert.rejects(grant(reference), { code: 'MEMORY_DENIED' })
   const page = await execute(query)
+  assert.equal(page.items.some(item => item.source === reference.source), false)
   const waiting = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
   holdReply = waiting
   const pending = execute({ ...query, after: page.cursor })
@@ -328,23 +360,54 @@ try {
   await call('memory-external-revoke', { grantId: page.grantId })
   waiting.release.resolve()
   await assert.rejects(pending, { code: 'MEMORY_DENIED' })
+  await assert.rejects(grant({ ...query, after: page.cursor }), { code: 'MEMORY_DENIED' })
+  const visible = await execute(query)
+  const withdrawn = visible.items[0]
+  await call('memory-share', { commandId: 'unshare', id: withdrawn.source.slice(6),
+    expectedRevision: withdrawn.revision, main: false, conversationIds: [], workItemIds: [] })
+  await assert.rejects(grant({ ...reference, fromGrantId: visible.grantId, source: withdrawn.source,
+    revision: withdrawn.revision }), { code: 'MEMORY_DENIED' })
+  const afterRevocation = await execute(query)
+  assert.equal(afterRevocation.items.length, 8)
+  assert.equal(afterRevocation.cursor, undefined)
+  assert.ok(afterRevocation.items.every(row => row.source !== withdrawn.source && row.source !== reference.source))
+  output('memory-revoke', { oldCursorDenied: true, oldReferenceDenied: true, unsharedFiltered: true, lateResultDenied: true,
+    authorizedRows: 8, receipt: receipt.remoteDeletion })
   const text = JSON.stringify(received)
   assert.equal(text.includes(privateText), false)
   assert.equal(text.includes(workPrivate), false)
   const disclosures = received.filter(row => row.params?.name === 'memory_save').map(row =>
     JSON.parse(Buffer.from(row.params.arguments.text.slice('DS-SA-MEMORY-v1 '.length), 'base64url').toString('utf8')))
-  assert.deepEqual(disclosures.map(row => row.content), Array.from({ length: 10 }, (_, i) => 'Fuchsia shared fact ' + i))
-  assert.ok(disclosures.every((row, i) => row.source === 'local:' + shared[i].id && row.revision === shared[i].revision))
+  const approved = [...shared, republished]
+  assert.deepEqual(disclosures.map(row => row.content), [...Array.from({ length: 10 }, (_, i) => 'Fuchsia shared fact ' + i), 'Fuchsia revised fact'])
+  assert.ok(disclosures.every((row, i) => row.source === 'local:' + approved[i].id && row.revision === approved[i].revision))
   assert.ok(received.filter(row => row.params?.name === 'memory_search').every(row => !row.params.arguments.query))
   assert.equal(mockCalls, retrievalStart.mock)
   assert.equal(upstreamCalls.length, retrievalStart.upstream)
   const callsBeforeOffline = upstreamCalls.length
+  const rpc = async (name, args) => {
+    const response = await fetch(service.endpoint, { method: 'POST', headers: { ...headers(memoryKey), 'X-Magpie-Memory-Project-Key': projectKey },
+      body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method: 'tools/call', params: { name, arguments: args } }) })
+    assert.equal(response.status, 200)
+    const result = await response.json()
+    assert.ok(!result.error && !result.result.isError)
+    return result.result.content[0].text
+  }
+  const serverMemory = await rpc('memory_search', { scope: 'project', limit: 50 })
+  const memRows = serverMemory.split(/\r?\n/u).filter(line => line.includes('DS-SA-MEMORY-v1'))
+  assert.equal(memRows.length, 11)
+  assert.deepEqual(memRows.map(line => JSON.parse(Buffer.from(line.split('DS-SA-MEMORY-v1 ')[1], 'base64url').toString('utf8')).content).sort(),
+    disclosures.map(row => row.content).sort())
+  const remoteId = /^\[([a-zA-Z0-9_-]+)\]/u.exec(memRows[0])[1]
+  assert.ok((await rpc('memory_forget', { id: remoteId })).startsWith('Forgotten: [' + remoteId + ']'))
+  assert.equal((await rpc('memory_search', { scope: 'project', limit: 50 })).includes('[' + remoteId + ']'), false)
+  output('server-facts', { receivedRows: memRows.length, privateSends: 0, archiveConfirmed: true, reversibleSummarySends: 0 })
   await cli('gateway-key', 'memory', memoryId, 'off')
   await assert.rejects(execute(query), { code: 'UNAVAILABLE' })
   assert.equal(upstreamCalls.length, callsBeforeOffline)
   const local = await call('memory-side-query', { target: { kind: 'main', conversationId }, query: 'fuchsia' })
-  assert.equal(local.length, 10)
-  output('memory-controls', { account: service.account, project: projectKey, protocol: 'MCP-2024-11-05', records: 10,
+  assert.equal(local.length, 9)
+  output('memory-controls', { account: 'separate-test-identity', project: projectKey, protocol: 'MCP-2024-11-05', records: 10,
     pages: [first.items.length, second.items.length], privateOutbound: 0, retrievalModelCalls: 0,
     revokedLateResult: 'denied', physicalDeletion: 'unsupported', localInvalidation: true, localFallback: true })
   output('complete', { source: 'published-binary', checksumVerified: true, noPublicNetwork: true })

@@ -54,7 +54,7 @@ async function mount(t, options = {}) {
   const config = { instanceId, actorId, databasePath: join(directory, 'data', 'host.sqlite'), workspaceRoot,
     main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
   let host = await createProductHost(native, config)
-  const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId, ...payload })
+  const call = (endpoint, payload = {}) => host.dispatch(endpoint, endpoint === 'open' ? {} : { instanceId, ...payload })
   const restart = async () => { await host.close(); host = await createProductHost(native, config) }
   const devices = []
   const pair = async (environmentId, capacity, settings = {}) => {
@@ -86,7 +86,10 @@ async function mount(t, options = {}) {
       await sleep(60)
     }
     const nodes = (await call('worker-node-list')).nodes
-    assert.fail(JSON.stringify({ status: work?.status, selection: work?.executionSelection?.reason, target: work?.brief.target,
+    assert.fail(JSON.stringify({ goal, status: work?.status, selection: work?.executionSelection?.reason, target: work?.brief.target,
+      assignment: work?.control?.assignment?.state, report: work?.progress?.report?.directionVersion, delivery: work?.followUps?.at(-1)?.status,
+      requests: devices.map(device => device.toolRequests.map(row => row.name)),
+      problems: devices.flatMap(device => device.modelRequests.flatMap(row => row.errors ?? [])),
       reason: work?.control?.intent?.reason, result: work?.outcome?.reason, registration: nodes.map(row => [row.status, row.reason,
         row.work.map(run => run.state)]), calls: devices.map(device => device.modelRequests.length), hostWorkerCalls,
       mainResults: mainResults.map(result => JSON.stringify(result)?.match(/[A-Z_]{5,}/gu)) }))
@@ -183,12 +186,14 @@ test('the original Main appends to a running node, accepts its answer and stops 
     assert.deepEqual(await call('work-follow-up', follow), received)
     assert.equal(received.directionVersion, 2)
     peer.release()
-    const result = await waitFor(goal, work => work.status === 'success')
+    const result = await waitFor(goal, work => work.status === 'success' && work.progress?.report?.directionVersion === 2
+      && work.followUps?.some(row => row.inputId === received.inputId && row.delivery?.outcome === 'ready'))
     assert.equal(await readFile(join(peer.root, 'correction.txt'), 'utf8'), 'corrected result')
     assert.equal(result.control.assignment.generation, before.control.assignment.generation)
-    assert.equal(result.outcome.directionVersion ?? result.control.ticketVersion, 2)
+    assert.equal(result.progress.report.directionVersion, 2)
     assert.equal(peer.modelRequests[1].texts.includes('CC corrected input'), true)
-    const consumed = result.followUps.find(row => row.inputId === received.inputId || row.delivery?.reportId === result.outcome.reportId)
+    const consumed = result.followUps.find(row => row.inputId === received.inputId)
+    assert.equal(consumed.delivery.reportId, result.progress.report.id)
     assert.equal(consumed.delivery.firstRequest.mode, 'same-turn')
     assert.equal(consumed.delivery.firstRequest.generation, before.control.assignment.generation)
     assert.equal(consumed.delivery.outcome, 'ready')
@@ -302,7 +307,8 @@ test('the center delivers each independent node result once and releases one ver
     await release(checked)
     await release(checked)
     await waitUntil(() => joint.notices.length === 1, 'One approved combination must reach the original Main once.')
-    const delivered = await joint.waitFor(goals[2], work => work.status === 'success')
+    const delivered = await joint.waitFor(goals[2], work => work.status === 'success'
+      && work.progress?.deliveries?.some(receipt => receipt.state === 'sent'))
     assert.equal(delivered.receipt.ticketId, plan.find(row => row.ref === 'join').ticketId)
     assert.ok(joint.notices[0].includes(plan.find(row => row.ref === 'join').ticketId))
     assert.equal(joint.notices.some(text => text.includes(plan.find(row => row.ref === 'alpha').ticketId)), false)

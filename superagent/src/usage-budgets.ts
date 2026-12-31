@@ -608,11 +608,12 @@ export class UsageBudgets {
   }
 
   /** Only for a confirmed unsent attempt. An interrupted stream still costs one call. */
-  async cancel(id: string | undefined) {
-    if (id !== undefined) await this.finish(id)
+  async cancel(id: string | undefined, release?: (tx: AsyncTx) => Promise<void>) {
+    if (id !== undefined) await this.finish(id, undefined, release)
   }
 
-  private async finish(id: string, actual?: { usage: SessionTokenUsage | undefined; elapsedMs: number; cost: ProductUsageCall['cost']; sessionSeq?: number }) {
+  private async finish(id: string, actual?: { usage: SessionTokenUsage | undefined; elapsedMs: number; cost: ProductUsageCall['cost']; sessionSeq?: number },
+    release?: (tx: AsyncTx) => Promise<void>) {
     identifier(id, 'requestId')
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const key = `reservation:${id}`
@@ -622,6 +623,7 @@ export class UsageBudgets {
         throw new CoreError('NOT_FOUND', 'The model reservation does not exist.')
       }
       const receipt: Receipt = { fingerprint: entry.fingerprint, state: actual ? 'settled' : 'cancelled', at: this.now() }
+      if (release) await release(tx)
       if (actual) {
         if (actual.sessionSeq !== undefined) {
           const source = `session:${JSON.stringify([entry.request.sessionId, actual.sessionSeq])}`

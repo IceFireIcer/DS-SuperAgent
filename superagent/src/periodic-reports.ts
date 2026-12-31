@@ -114,6 +114,12 @@ async function reportGoalIn(tx: AsyncTx, target: ReportTarget, actorId: string) 
   return goal
 }
 
+function goalReportEnd(goal: ProductGoal | undefined) {
+  // A delayed wake can record expiry much later than the authorized cutoff.
+  if (goal?.status === 'stopped') return Math.min(goal.updatedAt, goal.stopAt)
+  return goal?.completedAt
+}
+
 function costs(usage: ProductUsageReport | undefined, briefIds: Set<string>): ReportCost {
   const rows = usage?.byWork.filter(row => briefIds.has(row.id)) ?? []
   const result: ReportCost = { status: 'missing', calls: 0, amounts: {}, missingPrice: 0, missingUsage: 0 }
@@ -280,11 +286,11 @@ export class PeriodicReports {
       const rule = await this.readIn(tx, id)
       if (rule.status !== 'active' || rule.nextAt === undefined) return
       const goal = await reportGoalIn(tx, rule.target, this.actorId)
-      const end = goal?.completedAt
+      const end = goalReportEnd(goal)
       const final = end !== undefined && end <= now && end <= rule.nextAt
       const to = final ? Math.max(end, rule.from + 1) : rule.nextAt
       if (!final && to > now) return
-      return { rule, to, final, revision: goal?.revision ?? 1 }
+      return { rule, to, final, end, revision: goal?.revision ?? 1 }
     })
     if (!planned) return false
     const { rule: original, to, final, revision } = planned
@@ -302,7 +308,7 @@ export class PeriodicReports {
       if ((await tx.get<{ enabled: boolean }>('product-schedule-source', 'product-schedule-source'))?.enabled === false
         || await isExecutionPaused(tx, { projectId: owner.projectId, background: true })) return false
       const goal = await reportGoalIn(tx, rule.target, this.actorId)
-      if ((goal?.revision ?? 1) !== revision || final && goal?.status !== 'completed') return false
+      if ((goal?.revision ?? 1) !== revision || goalReportEnd(goal) !== planned.end) return false
       const state = await automationStateIn(tx, owner, this.actorId)
       if (!state || state.mainId !== owner.mainId || goal?.owner && goal.owner.mainId !== state.mainId) throw denied()
       const receiptId = rule.id + ':' + String(to).padStart(16, '0') + ':' + hash([rule.target, rule.from, to, revision, owner.mainId, rule.external ?? null])
@@ -326,7 +332,7 @@ export class PeriodicReports {
       const { reason: _reason, ...base } = rule
       await tx.replace('product-report', id, { ...base, owner, from: to, ...(final
         ? { status: 'settled', nextAt: undefined } : { nextAt: next }) })
-      return !final && !!next && next <= now
+      return !final && !!next && Math.min(next, planned.end ?? next) <= now
     })
   }
 }

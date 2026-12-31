@@ -18,8 +18,7 @@ import { mainResultReply, type MainWorkBrief } from './work-delegation.js'
 import { operationBlockedIn } from './operation-receipts.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { dependencyState } from './work-dependencies.js'
-import { jointDeliveryBlockedIn } from './work-integration.js'
-import type { WorkerNodes } from './worker-nodes.js'
+import { jointDeliveryBlockedIn, type JointAccess } from './work-integration.js'
 
 interface MainReplyRecord extends FeishuSourceReply {
   handoffId: string
@@ -62,7 +61,7 @@ export class Outbox {
     private readonly deliveryState: DeliveryState,
     private readonly inputs: WorkInputs,
     channel?: DeliveryChannel,
-    private readonly workerNodes?: WorkerNodes,
+    private readonly jointAccess?: JointAccess,
   ) {
     this.channel = channel ?? localDeliveryChannel
   }
@@ -170,7 +169,7 @@ export class Outbox {
   private async dispatchBlocked(tx: AsyncTx, delivery: Delivery, trigger: Work['trigger']) {
     const { ticketId } = delivery
     if (delivery.purpose === 'result' && (await dependencyState(tx, ticketId)).blocked) return true
-    if (delivery.purpose === 'result' && await jointDeliveryBlockedIn(tx, ticketId, true, this.workerNodes)) return true
+    if (delivery.purpose === 'result' && await jointDeliveryBlockedIn(tx, ticketId, true, this.jointAccess)) return true
     if (await isExecutionPaused(tx, { ticketId }) || await operationBlockedIn(tx, ticketId)) return true
     const sources = new Set([trigger.source.sourceInstanceId, delivery.destination.sourceInstanceId])
     for (const id of sources) {
@@ -320,7 +319,7 @@ export class Outbox {
         }
         const allowEnded = ticket.state === 'ended' && effect.attempts > 1
           && delivery.effectId === effect.id && delivery.effectGeneration === effect.generation
-        const reply = await mainResultReply(transaction, delivery.ticketId, report.id, allowEnded, this.workerNodes)
+        const reply = await mainResultReply(transaction, delivery.ticketId, report.id, allowEnded, this.jointAccess)
         if (!reply || ('text' in reply ? delivery.text !== reply.text
           : createHash('sha256').update(delivery.text).digest('hex') !== reply.digest)
           || delivery.basis.directionVersion !== report.directionVersion) {

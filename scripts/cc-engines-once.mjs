@@ -56,6 +56,8 @@ const file = 'review.txt'
 const cwd = join(root, 'case')
 const modelChecks = new Map()
 const pending = new Map()
+const releaseLateResponse = Promise.withResolvers()
+const lateResponse = Promise.withResolvers()
 for (const name of ['case', 'profile', 'parent', 'codex', 'codex-other', 'claude', 'sdk']) await mkdir(join(root, name))
 process.env.DSH_HOME = join(root, 'profile')
 const { nativeContext, routerResponse, textResponse, toolResponse } = await import('../superagent/dev/native-mock.mjs')
@@ -117,6 +119,10 @@ const server = createServer(async (request, response) => {
   const target = engine + '-' + key
   const count = (modelChecks.get(target) ?? 0) + 1
   modelChecks.set(target, count)
+  if (process.argv[3] === '--provider-crash') {
+    process.send({ kind: 'request', engine, count })
+    return
+  }
   if (key === 'unavailable') {
     response.writeHead(400, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ error: { message: 'Controlled model is unavailable.', type: 'invalid_request_error', code: 'model_not_found' } }))
@@ -124,6 +130,13 @@ const server = createServer(async (request, response) => {
   }
   if (key === 'cancel') {
     pending.get(target)?.()
+    if (engine === 'codex') {
+      await releaseLateResponse.promise
+      const closed = response.destroyed || response.writableEnded
+      if (!closed) codexReply(response, 'resp_' + id, 'CC-LATE-REPLY')
+      lateResponse.resolve(closed ? 'transport-closed' : 'late-reply-sent')
+      return
+    }
     await delay(9000)
     if (response.destroyed) return
   }
@@ -219,6 +232,68 @@ async function interruptedProvider(provider, reason) {
   }
 }
 
+async function installServices(context, directory) {
+  await context.plugin(Fs, { cwd: directory })
+  await context.plugin(Subprocess)
+  await context.plugin(WorkingDirectory, {})
+  await context.plugin(Subagents, {})
+}
+
+async function providerCrash(provider) {
+  const directory = await mkdtemp(join(root, 'external-host-'))
+  const child = fork(fileURLToPath(import.meta.url), ['--isolated', '--provider-crash', provider],
+    { cwd: directory, env: { ...process.env, HOME: directory }, detached: true, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+  const started = Promise.withResolvers()
+  const accepted = Promise.withResolvers()
+  const death = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
+  child.on('message', event => {
+    if (event.kind === 'request') started.resolve(event)
+    if (event.kind === 'accepted') accepted.resolve(event)
+  })
+  child.once('error', started.reject)
+  const source = join(directory, 'case')
+  let receipt
+  try {
+    const [request, original] = await Promise.race([
+      Promise.all([started.promise, accepted.promise]),
+      death.then(() => assert.fail('Host exited before acceptance.')),
+      delay(25_000, null, { ref: false }).then(() => assert.fail('External provider did not begin.')),
+    ])
+    assert.equal(request.engine, provider === 'codex' ? 'codex' : 'claude')
+    assert.equal(request.count, 1)
+    assert.equal(original.provider, provider)
+    receipt = original
+  } finally {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      // Only this detached fixture Host and its provider process group have this id.
+      process.kill(-child.pid, 'SIGKILL')
+      assert.equal((await death).signal, 'SIGKILL')
+    }
+  }
+  const restored = await nativeContext(join(directory, 'parent'), () => assert.fail('Cannot reopen a one-shot child.'))
+  let owner
+  try {
+    await installServices(restored, source)
+    const plugin = await imported('@deepseek-ai/dsh-subagent-' + provider)
+    await restored.plugin(plugin.default ?? plugin, provider === 'codex' ? codex : claude)
+    owner = await restored.agents.resume({ resumeSessionId: SessionId(receipt.parentId) })
+    const members = () => owner.agent.session.snapshotEvents().filter(event => event.type === 'subagent/catalog')
+    const initial = members()
+    assert.equal(initial.length, 1)
+    assert.ok(JSON.stringify(initial[0].data).includes(receipt.childId))
+    assert.ok(JSON.stringify(initial[0].data).includes('external'))
+    const before = [...modelChecks]
+    await assert.rejects(restored.subagents.sendMessage(owner.agent, SessionId(receipt.childId),
+      [{ type: 'text', text: 'CC-DISALLOWED-FOLLOWUP' }], { signal: AbortSignal.timeout(3000) }))
+    assert.deepEqual(members(), initial)
+    assert.deepEqual([...modelChecks], before)
+    assert.equal(restored.subagents.capacityOf(owner.agent).running, 0)
+    assert.equal(await readFile(join(source, file), 'utf8'), 'CC-ORIGINAL\n')
+    output('provider-host-exit', { provider, parentId: owner.agent.id, childId: receipt.childId, signal: 'SIGKILL',
+      membership: 'external', result: 'unknown', cleanup: 'unknown', relaunches: 0, followup: 'rejected', changed: false })
+  } finally { await owner?.dispose(); await restored.fiber.dispose() }
+}
+
 async function piCrashChild(mode) {
   const { SqliteStorage } = await import('../superagent/dist/storage.js')
   const [{ Subagents: ProductSubagents }, { UsageBudgets }] = await reviewSources('subagents', 'usage-budgets')
@@ -238,6 +313,7 @@ async function piCrashChild(mode) {
   const caller = await context.agents.create({ sessionId: SessionId('original-worker'), meta: { cwd },
     agentOptions: { provider: 'mock', model: 'worker' } })
   const runtime = new ProductSubagents(context, ledger, instanceId, 'first-process', { pi: 'read-write' })
+  runtime.setHandlers({ settledIn: async (_tx, record) => { process.send({ kind: 'failed', code: 'EARLY_' + record.state.toUpperCase() }) } })
   const budgets = new UsageBudgets(ledger, instanceId)
   await budgets.dispatch('usage-budget-save', { instanceId, commandId: 'child-cost', expectedRevision: 0,
     level: 'purpose', targetId: 'delegation', period: 'lifetime', limits: { calls: 3 } })
@@ -262,7 +338,9 @@ async function piCrashChild(mode) {
     tools: [tool], model: { provider: 'mock', model: 'worker' }, configurationRevision: 1,
     authorize: async () => {}, guard: async () => {}, checkDestination: async () => {}, recordUse: async () => {} }
   const record = await ledger.transaction(instanceId, async tx => {
-    await tx.insert('ticket', ticketId, { id: ticketId, state: 'open', mandateId })
+    const triggerId = 'controlled-trigger'
+    await tx.insert('trigger', triggerId, { id: triggerId, source: { kind: 'user' } })
+    await tx.insert('ticket', ticketId, { id: ticketId, state: 'open', mandateId, triggerId })
     await tx.insert('assignment', ticketId, { ticketId, id: assignmentId, generation, state: 'running',
       sessionId: caller.agent.id, environment: { id: 'fixture' } })
     return runtime.start(tx, { engine: 'pi', id: 'original-child', ticketId, assignmentId, generation, mandateId,
@@ -290,7 +368,7 @@ async function piProcessCrash(mode) {
     child.on('message', event => {
       if (event.kind === 'accepted') accepted = event.record
       if (event.kind === 'model') calls++
-      if (event.kind === 'failed') reject(new Error(event.code))
+      if (event.kind === 'failed') reject(Object.assign(new Error('Pi stopped before the checkpoint.'), { code: event.code }))
       if (event.kind === 'ready') resolve()
     })
   })
@@ -480,6 +558,37 @@ async function boundedDelegation(engine, action, mode = 'normal') {
   }
 }
 
+async function productEngineAdmission() {
+  const { createProductHost } = await import('../superagent/dist/index.js')
+  const directory = await mkdtemp(join(root, 'product-admission-'))
+  const context = await nativeContext(join(directory, 'sessions'), () => assert.fail('No model request expected.'))
+  const instanceId = 'engine-admission'
+  const route = model => ({ model, provider: 'mock' })
+  let host
+  try {
+    host = await createProductHost(context, { databasePath: join(directory, 'work.sqlite'), instanceId, actorId: 'owner',
+      main: route('main'), router: route('router'), worker: route('worker'), subagents: { pi: 'read' } })
+    const status = await host.dispatch('worker-engine-status', { instanceId })
+    await assert.rejects(host.dispatch('worker-engine-status', { instanceId }, { id: 'remote' }), { code: 'SOURCE_NOT_AUTHORIZED' })
+    const external = status.engines.filter(engine => engine.engine !== 'dsh')
+    assert.equal(external.length, 4)
+    assert.deepEqual(status.engines.filter(engine => engine.worker.status === 'available').map(row => row.engine), ['dsh'])
+    const pi = external.find(entry => entry.engine === 'pi')
+    assert.equal(pi.delegation.status, 'available')
+    assert.deepEqual(pi.tools, ['read_file'])
+    const profile = { id: 'review', name: 'Review', instructions: 'Review the file only.', model: { mode: 'follow-worker' }, skills: [], mcp: [] }
+    for (const { engine } of external) {
+      await assert.rejects(host.dispatch('worker-profile-create', { instanceId, commandId: 'request-' + engine,
+        profile: { ...profile, engine } }), { code: 'UNAVAILABLE' })
+    }
+    assert.equal((await host.dispatch('worker-profile-list', { instanceId })).length, 0)
+    await host.dispatch('worker-profile-create', { instanceId, commandId: 'request-dsh', profile: { ...profile, engine: 'dsh' } })
+    assert.equal((await host.dispatch('worker-profile-list', { instanceId })).length, 1)
+    output('product-engine-admission', { instanceId, worker: 'dsh', blocked: external.map(item => item.engine),
+      piScope: pi.scope, tools: pi.tools, launches: status.assessment.launches, remote: 'rejected' })
+  } finally { await host?.close(); await context.fiber.dispose() }
+}
+
 async function originalMain(engineId, write) {
   const [{ Engine }, { NativeSessions }, { LocalEnvironment }, { ProductUsage }] =
     await reviewSources('engine', 'native-sessions', 'local-environment', 'product-usage')
@@ -635,10 +744,7 @@ async function piLoop(write) {
 }
 
 try {
-  await native.plugin(Fs, { cwd })
-  await native.plugin(Subprocess)
-  await native.plugin(WorkingDirectory, {})
-  await native.plugin(Subagents, {})
+  await installServices(native, cwd)
   for (const [id, options] of providers) {
     const plugin = await imported('@deepseek-ai/dsh-subagent-' + id)
     await native.plugin(plugin.default ?? plugin, options)
@@ -654,6 +760,14 @@ try {
     agentOptions: { provider: 'mock', model: 'fixture-parent' } })
   output('admission', executionEngineStatus(native))
   await writeFile(join(cwd, file), 'CC-ORIGINAL\n')
+  if (process.argv[3] === '--provider-crash') {
+    const provider = process.argv[4]
+    const run = await launch(provider, task, { delivery: 'parent' })
+    assert.ok(await native.sessions.flush(parent.agent.session))
+    process.send({ kind: 'accepted', parentId: parent.agent.id, provider, childId: run.childId })
+    await run.result
+    assert.fail('The external run ended before its Host was killed.')
+  }
   await check('native', async () => outcome('native', await launch('spawn', task, { maxDepth: 1 })))
   for (const provider of ['dsh-sdk', 'claude-code', 'codex']) {
     await check('preflight-' + provider, async () => {
@@ -693,12 +807,16 @@ try {
     pending.set('codex-cancel', notify)
     const [accepted, cancelled] = await Promise.all([launch('codex', task), launch('codex-other', task + ' CC-CANCEL-ME')])
     assert.notEqual(accepted.childId, cancelled.childId)
-    await Promise.race([started, delay(9000)])
+    await Promise.race([started, delay(16000, null, { ref: false }).then(() => assert.fail('No second Codex request.'))])
     const responses = await Promise.allSettled([outcome('codex-A', accepted), outcome('codex-B', cancelled, true)])
+    releaseLateResponse.resolve()
+    const late = await lateResponse.promise
     assert.ok(responses.every(item => item.status === 'fulfilled'))
+    assert.deepEqual(await cancelled.result, responses[1].value)
+    assert.equal(responses[1].value.output.some(part => part.text?.includes('CC-LATE-REPLY')), false)
     assert.ok(modelChecks.get('codex-base') > 0 && modelChecks.get('codex-cancel') > 0)
     assert.deepEqual(await snapshot(), before)
-    output('codex-workspace', { changed: false, independent: true })
+    output('codex-workspace', { changed: false, independent: true, late, lateDelivery: false })
   })
   await check('provider-unavailable', async () => {
     const before = [...modelChecks]
@@ -706,6 +824,20 @@ try {
     assert.deepEqual([...modelChecks], before)
     output('provider-unavailable', { modelCalls: 0, fallback: false })
   })
+  await check('claude-start-failure', async () => {
+    const before = [...modelChecks]
+    const busy = native.subagents.capacityOf(parent.agent).running
+    const run = await launch('claude-code', task, { cwd: join(root, 'unavailable-claude-project') }).catch(() => undefined)
+    if (run) {
+      const result = await run.result
+      await run.dispose()
+      assert.equal(result.stopReason, 'error')
+    }
+    assert.equal(native.subagents.capacityOf(parent.agent).running, busy)
+    assert.deepEqual([...modelChecks], before)
+    output('claude-start-failure', { stop: run ? 'error' : 'rejected', modelCalls: 0, slotsLost: 0 })
+  })
+  for (const id of ['claude-code', 'codex']) await check('host-exit-' + id, () => providerCrash(id))
   for (const [provider, reason] of [['dsh-sdk', 'timeout'], ['claude-code', 'cancel'], ['claude-code', 'parent'], ['claude-code', 'timeout']]) {
     await check(provider + '-' + reason, () => interruptedProvider(provider, reason))
   }
@@ -722,6 +854,7 @@ try {
   })
   await check('pi-read', () => piLoop(false))
   await check('pi-write', () => piLoop(true))
+  await check('product-engine-admission', productEngineAdmission)
   for (const engine of ['dsh', 'pi']) {
     for (const action of ['read_file', 'write_file']) {
       await check(engine + '-product-' + action, () => boundedDelegation(engine, action))

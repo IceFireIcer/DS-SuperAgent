@@ -142,6 +142,32 @@ test('goal checks use evidence, retain one handoff across wake and restart, paus
   await assert.rejects(f.call('goal-control', { goalId: goal.id, action: 'resume', commandId: 'late', expectedRevision: 3 }), { code: 'GOAL_TERMINAL' })
 })
 
+test('the last authorized background call can settle its verified result once after resume', async t => {
+  const f = await fixture(t)
+  const goal = await f.create({ criteria: [step('a')], budget: { period: 'lifetime', maxCalls: 2, foregroundReserve: 1 } })
+  await f.tick(goal.nextAt)
+  const current = await f.read(goal.id)
+  const reservation = await f.budgets.reserve({ provider: 'mock', model: 'main', inputTokens: 10, outputTokens: 10,
+    durationMs: 1, lane: 'background', purpose: 'conversation', goalId: goal.id, requestId: 'last-call' })
+  await f.call('goal-control', { goalId: goal.id, action: 'pause', commandId: 'pause', expectedRevision: 1 })
+  await f.budgets.settle(reservation, undefined, 1)
+  await f.tx(tx => complete(tx, current, 'a'))
+  await f.tick(current.nextAt)
+  assert.equal((await f.read(goal.id)).rounds[0].receipts, undefined)
+  f.restart()
+  await f.call('goal-control', { goalId: goal.id, action: 'resume', commandId: 'resume', expectedRevision: 2 })
+  await f.tick(current.nextAt + minute)
+  const settled = await f.read(goal.id)
+  assert.equal(settled.status, 'completed')
+  assert.equal(settled.budgetState.backgroundRemaining.calls, 0)
+  assert.equal(settled.budgetState.remaining.calls, 1)
+  assert.equal(settled.rounds[0].status, 'consumed')
+  assert.deepEqual(settled.rounds[0].receipts, [{ jobId: 'job', resultVersion: 'job-a', notifiedAt: goal.nextAt,
+    workConsumedAt: goal.nextAt, businessConsumedAt: current.nextAt + minute }])
+  await f.tick(current.nextAt + 2 * minute)
+  assert.deepEqual((await f.read(goal.id)).rounds, settled.rounds)
+})
+
 test('budget pressure, stale revisions, unverified reports and manual stop do not authorize duplicate work', async t => {
   const f = await fixture(t)
   const goal = await f.create({ budget: { period: 'day', maxCalls: 2, foregroundReserve: 1 } })
@@ -174,6 +200,39 @@ test('budget pressure, stale revisions, unverified reports and manual stop do no
   const stopped = await f.read(goal.id)
   assert.equal(stopped.status, 'stopped')
   assert.equal(stopped.rounds.length, 1)
+})
+
+test('manual stop and expiry during a pause settle goal reports at the original cutoff after downtime', async t => {
+  const f = await fixture(t)
+  const day = 86_400_000
+  const stopped = await f.create()
+  const expiring = await f.create({ commandId: 'expiring', stopAt: f.start + day + 2 * minute })
+  const subscribe = goal => f.call('report-create', { commandId: 'daily-' + goal.id, target: goal.target,
+    title: 'Compatibility review', timezone: 'UTC', when: { kind: 'daily', time: '13:00' } })
+  const stoppedReport = await subscribe(stopped)
+  const expiredReport = await subscribe(expiring)
+  await f.tick(stopped.nextAt)
+  await f.call('goal-control', { goalId: stopped.id, action: 'stop', commandId: 'stop', expectedRevision: 1 })
+  await f.call('goal-control', { goalId: expiring.id, action: 'pause', commandId: 'pause', expectedRevision: 1 })
+  f.restart()
+  await f.tick(expiring.stopAt + minute)
+  const read = report => f.call('report-read', { reportId: report.id })
+  const stoppedReceipt = await read(stoppedReport)
+  const expiredReceipts = await read(expiredReport)
+  assert.equal(stoppedReceipt.status, 'settled')
+  assert.deepEqual(stoppedReceipt.receipts.map(row => [row.to, row.final]), [[stopped.nextAt, true]])
+  assert.equal(expiredReceipts.status, 'settled')
+  assert.deepEqual(expiredReceipts.receipts.map(row => [row.to, row.final]), [[expiredReport.nextAt, false], [expiring.stopAt, true]])
+  f.restart()
+  await f.tick(f.start + 5 * day)
+  for (const goal of [stopped, expiring]) {
+    const current = await f.read(goal.id)
+    assert.equal(current.status, 'stopped')
+    assert.equal(current.nextAt, undefined)
+    assert.equal(current.rounds.length, 1)
+  }
+  assert.deepEqual(await read(stoppedReport), stoppedReceipt)
+  assert.deepEqual(await read(expiredReport), expiredReceipts)
 })
 
 test('periodic Main reports reconcile missing local days and weeks across DST without another execution', async t => {

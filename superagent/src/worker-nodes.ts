@@ -50,6 +50,8 @@ interface Run {
   physicalSessionId?: string
   pid?: number
   failure?: string
+  lastEvent?: string
+  lastEventId?: string
 }
 
 export interface WorkerNodeSelection {
@@ -369,20 +371,63 @@ export class WorkerNodes {
     })
   }
 
+  async controlIn(tx: AsyncTx, ticketId: string, nodeId: string) {
+    const node = await tx.get<WorkerNodeBinding>('worker-node-event', 'binding:' + ticketId)
+    const current = await tx.get<Registration>('worker-node', nodeId)
+    const denied = { start: false, check: false, revision: current?.revision }
+    if (!node || node.nodeId !== nodeId || node.actorId !== this.actorId || node.instanceId !== tx.instanceId
+      || !current || current.status === 'revoked' || current.actorId !== this.actorId) return denied
+    try {
+      const pair = await this.pairIn(tx, node.environmentId, await projectIn(tx, node.projectId))
+      if (!pair || !matches(pair, node)) return denied
+      if (current.status !== 'active' || current.approvedRevision > node.revision) return { ...denied, check: true }
+      await this.assertCurrentIn(tx, node, true)
+      return { start: true, check: true, revision: current.revision }
+    } catch { return denied }
+  }
+
+  async retiredIn(tx: AsyncTx, node: WorkerNodeBinding) {
+    const current = await tx.get<Registration>('worker-node', node.nodeId)
+    if (!current || current.actorId !== this.actorId || current.instanceId !== this.instanceId) return false
+    return current.status === 'removed' || current.status === 'revoked' || node.revision < current.approvedRevision
+  }
+
+  // A removed registration can only settle the exact run recorded before removal. This still requires
+  // the original device pairing, project access and a matching accounting event for an empty reply.
+  private async cleanupIn(tx: AsyncTx, node: WorkerNodeBinding, operation: WorkerNodeOperation, request: WorkerNodeRequest) {
+    if (operation === 'start' || node.instanceId !== tx.instanceId || node.actorId !== this.actorId) return
+    const current = await tx.get<Registration>('worker-node', node.nodeId)
+    if (!current || current.status === 'revoked' || current.actorId !== this.actorId || current.instanceId !== this.instanceId) return
+    if (operation !== 'reply' && current.status !== 'removed' && node.revision >= current.approvedRevision) return
+    const active = await tx.get<string>('worker-node-event', 'active:' + request.ticketId)
+    const run = active && await tx.get<Run>('worker-node-run', active)
+    if (!run || active !== request.runId || run.runId !== request.runId || run.ticketId !== request.ticketId
+      || run.sessionId !== request.sessionId || run.assignmentId !== request.assignmentId || run.generation !== request.generation
+      || run.nodeId !== node.nodeId || run.endedAt !== undefined) return
+    if (operation === 'reply' && (!('eventId' in request) || request.value !== undefined || request.error !== undefined
+      || run.lastEventId !== request.eventId || !['settle', 'cancel'].includes(run.lastEvent ?? ''))) return
+    const original = await tx.get<WorkerNodeBinding>('worker-node-event', 'binding:' + run.ticketId)
+    if (!original || canonicalJson(original) !== canonicalJson(node)) return
+    const pair = await this.pairIn(tx, node.environmentId, await projectIn(tx, node.projectId))
+    if (pair && matches(pair, node)) return pair.environment
+  }
+
   async request(node: WorkerNodeBinding, operation: WorkerNodeOperation, request: WorkerNodeRequest,
     signal?: AbortSignal): Promise<WorkerNodeSnapshot> {
     if (!sameWorkerNode(node, request)) throw changed()
     const check = async (tx: AsyncTx) => {
-      if (operation === 'start' || operation === 'reply') await this.admission?.(tx)
-      const environment = await this.assertCurrentIn(tx, node, operation !== 'start')
+      const cleanup = await this.cleanupIn(tx, node, operation, request)
+      const dispatch = !cleanup && (operation === 'start' || operation === 'reply')
+      if (dispatch) await this.admission?.(tx)
+      const environment = cleanup ?? await this.assertCurrentIn(tx, node, operation !== 'start')
       const pair = await this.pairIn(tx, node.environmentId)
       if (!pair || pair.environment !== environment || !environment.requestWorker) throw changed()
-      return pair
+      return { ...pair, dispatch }
     }
     const current = await this.storage.transaction(this.instanceId, check)
     // Poll and stop use the device's authenticated grant and exact run binding directly. A changed
     // model route must not prevent reading an outstanding receipt or asking the old run to stop.
-    if (operation === 'start' || operation === 'reply') {
+    if (current.dispatch) {
       const probe = await this.probe(current, signal)
       if (!verified(node, probe)) throw new CoreError(probe.error ?? 'ENVIRONMENT_CHANGED', 'The Worker runtime could not be verified on the original node.')
       const refreshed = await this.storage.transaction(this.instanceId, check)

@@ -76,6 +76,7 @@ export interface WorkerNodeSnapshot extends WorkerNodeRun {
     stepCount: number
     turnStartSeq?: number
     turnEndSeq?: number
+    persisted?: boolean
     forkedSessionId?: string
   }
   error?: { code: string; message: string }

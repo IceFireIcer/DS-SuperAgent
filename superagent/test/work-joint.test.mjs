@@ -12,6 +12,8 @@ import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import Worktrees from '@deepseek-ai/dsh-experimental-worktree'
 import { createProductHost } from '../dist/index.js'
+import { digest } from '../dist/operation-approval.js'
+import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { completedToolCount, lastUserText } from './input-support.mjs'
 
@@ -240,10 +242,10 @@ test('joint release waits for the real two-repository check, recovers partial wr
   const push = () => call('work-integration-publish', { ...publication, commandId: 'push-a2', action: 'push', remote: 'reviewed', branch: 'dev' })
   const confirm = async action => {
     const { approvals } = await call('operation-approval-list')
-    const pending = approvals.filter(row => row.status === 'pending' && row.request.action === action)
+    const pending = approvals.filter(row => row.status === 'pending' && !row.stale && row.request.action === action)
     assert.equal(pending.length, 1)
     assert.equal(pending[0].request.risk, 'high')
-    return call('operation-approval-decide', { commandId: 'approve-' + action, approvalId: pending[0].id, approved: true })
+    return call('operation-approval-decide', { commandId: 'approve-' + pending[0].id, approvalId: pending[0].id, approved: true })
   }
   await assert.rejects(commit(), { code: 'OPERATION_APPROVAL_REQUIRED' })
   assert.equal(git(backend, 'rev-list', '--count', '--all'), '1')
@@ -257,7 +259,32 @@ test('joint release waits for the real two-repository check, recovers partial wr
   await assert.rejects(push(), { code: 'OPERATION_APPROVAL_REQUIRED' })
   assert.equal(git(destination, 'rev-list', '--count', '--all'), '0')
   await confirm('push')
+  const other = join(root, 'other.git')
+  git(root, 'init', '-q', '--bare', '--initial-branch=dev', other)
+  git(backend, 'remote', 'set-url', '--push', 'reviewed', other)
+  await assert.rejects(push(), { code: 'OPERATION_APPROVAL_REQUIRED' })
+  git(backend, 'remote', 'set-url', '--add', '--push', 'reviewed', destination)
+  await assert.rejects(push(), { code: 'OPERATION_NOT_AUTHORIZED' })
+  assert.equal(git(other, 'rev-list', '--count', '--all'), '0')
+  assert.equal(git(destination, 'rev-list', '--count', '--all'), '0')
+  git(backend, 'config', '--unset-all', 'remote.reviewed.pushurl')
+  await assert.rejects(push(), { code: 'OPERATION_APPROVAL_REQUIRED' })
+  await confirm('push')
   const pushed = await push()
+  // Simulate an interrupted older host between recording the Git result and settling the policy operation.
+  await host.close()
+  host = undefined
+  const storage = await SqliteStorage.open(join(state, 'work.sqlite'))
+  try {
+    await storage.transaction('personal', async tx => {
+      const key = 'receipt:' + digest(pushed.operationId)
+      const { externalReceipt, ...operation } = await tx.get('operation-receipt', key)
+      assert.equal(externalReceipt.digest, digest(pushed))
+      await tx.replace('operation-receipt', key, { ...operation, state: 'unknown' })
+    })
+  } finally { await storage.close() }
+  git(backend, 'remote', 'remove', 'reviewed')
+  await restart()
   assert.deepEqual(await push(), pushed)
   assert.notEqual(pushed.operationId, committed.operationId)
   assert.equal(git(destination, 'rev-parse', 'refs/heads/dev'), committed.commit)

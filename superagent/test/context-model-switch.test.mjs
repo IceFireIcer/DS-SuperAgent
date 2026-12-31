@@ -375,12 +375,13 @@ test('a provider switch while waiting for a tool call prevents execution and ano
 
 test('two Mains in one project revoke a shared memory before a changed endpoint can receive its old reference or summary', async t => {
   let sharedId
-  const { sessions, calls, storage, grant } = await fixture(t, options => {
+  const { sessions, calls, storage, grant, state } = await fixture(t, options => {
     if (sharedId && options.model === 'wide' && lastUserText(options).includes('Read the original blue contract') && !completedToolCount(options)) {
       return toolResponse('read_memory', { id: sharedId, maxBytes: 256 }, 'read-original')
     }
     return textResponse('Checked the current scope.')
   })
+  state.window = 8192
   const environment = await LocalEnvironment.open({ id: 'shared-project', instanceId, root: process.cwd(),
     allowedActorIds: [source.actorId], permissions: ['read', 'write'], commands: {} })
   const workspaces = new ProductWorkspaces(storage, instanceId, { environments: [environment] })

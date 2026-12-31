@@ -634,7 +634,7 @@ test('Engine delegates to two native Sessions and only the original Workers rece
   assert.equal(received.length, 2)
 })
 
-test('a child result committed before its parent turn ends keeps its original continuation pending', async t => {
+test('a child result committed before its parent turn ends keeps its original continuation pending', { timeout: 15000 }, async t => {
   const store = memoryStorage()
   const sessionStore = memoryStorage()
   let ticketId
@@ -653,7 +653,9 @@ test('a child result committed before its parent turn ends keeps its original co
     if (text.startsWith('Subagent ')) {
       relayEntered.resolve()
       await release.promise
-      if (!count) yield* toolResponse('report_ready', { result: 'Verified child and parent result.', evidence: 'The parent checked its one child record.' })
+      if (!count) yield* toolResponse('read_file', { path: 'result.txt' }, 'parent-read')
+      else if (count === 1) yield* toolResponse('report_ready', { result: 'Verified child and parent result.',
+        evidence: 'The parent checked its one child record.' }, 'parent-report')
       else yield* textResponse('Ready.')
       return
     }

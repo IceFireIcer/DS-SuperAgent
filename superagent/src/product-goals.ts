@@ -229,6 +229,7 @@ export class ProductGoals {
       if (action === 'resume' && this.now() >= goal.stopAt) throw new CoreError('GOAL_EXPIRED', 'The goal authorization expired.')
       next = { ...goal, controlRevision: goal.controlRevision + 1,
         status: action === 'resume' ? 'active' : action === 'stop' ? 'stopped' : 'paused', updatedAt: this.now(),
+        nextAt: action === 'stop' ? undefined : goal.nextAt,
         reason: action === 'resume' ? 'RESUMED' : action === 'stop' ? 'HUMAN_STOPPED' : 'HUMAN_PAUSED' }
     }
     await tx.replace('product-goal', goal.id, next)
@@ -338,15 +339,17 @@ export class ProductGoals {
 
   private async advance(goalId: string, now: number) {
     const initial = await this.storage.transaction(this.instanceId, tx => this.current(tx, goalId))
-    if (initial.status !== 'active' || initial.nextAt === undefined || initial.nextAt > now && initial.stopAt > now) return
+    if (initial.status === 'completed' || initial.status === 'stopped') return
     if (initial.stopAt <= now) {
       await commandTransaction(this.storage, this.instanceId, async tx => {
         const current = await this.current(tx, goalId)
-        if (current.status === 'active' && current.stopAt <= now) await tx.replace('product-goal', current.id,
-          { ...current, status: 'stopped', reason: 'GOAL_EXPIRED', updatedAt: now })
+        if ((current.status === 'active' || current.status === 'paused') && current.stopAt <= now) {
+          await tx.replace('product-goal', current.id, { ...current, status: 'stopped', reason: 'GOAL_EXPIRED', updatedAt: now, nextAt: undefined })
+        }
       })
       return
     }
+    if (initial.status !== 'active' || initial.nextAt === undefined || initial.nextAt > now) return
     const owner = await this.options.ensure(initial.target, async tx => {
       const current = await this.current(tx, goalId)
       return current.status === 'active' && current.revision === initial.revision && now < current.stopAt
@@ -359,19 +362,24 @@ export class ProductGoals {
       if (source?.enabled === false) return
       await this.options.authorizeIn(tx, owner)
       if (now >= goal.stopAt) {
-        await tx.replace('product-goal', goal.id, { ...goal, status: 'stopped', reason: 'GOAL_EXPIRED', updatedAt: now })
+        await tx.replace('product-goal', goal.id, { ...goal, status: 'stopped', reason: 'GOAL_EXPIRED', updatedAt: now, nextAt: undefined })
+        return
+      }
+      const budget = await goalBudgetIn(tx, goal.budgetId, goal.id, now)
+      const paused = await isExecutionPaused(tx, { background: true, projectId: goal.target.projectId })
+      if (paused || !budget) {
+        await tx.replace('product-goal', goal.id, { ...goal, reason: paused ? 'EXECUTION_PAUSED' : 'BUDGET_EXHAUSTED', updatedAt: now })
         return
       }
       const progress: CriterionProgress[] = []
       for (const criterion of goal.criteria) progress.push(await this.criterionIn(tx, goal, criterion))
       const completed = progress.every(row => row.state === 'passed')
       const failure = goal.pauseOnFailure && progress.some(row => row.state === 'failed')
-      const budget = await goalBudgetIn(tx, goal.budgetId, goal.id, now)
-      const exhausted = !budget || (budget.backgroundRemaining.calls ?? 0) <= 0
-      const paused = await isExecutionPaused(tx, { background: true, projectId: goal.target.projectId })
-      if (!exhausted && !paused) await this.consumeIn(tx, goal, progress)
+      // The last authorized call may have spent the remaining budget. Settling it needs no new call.
+      await this.consumeIn(tx, goal, progress)
+      const exhausted = (budget.backgroundRemaining.calls ?? 0) <= 0
       const reason = completed ? 'GOAL_COMPLETED' : failure ? 'CHECK_FAILED' : exhausted ? 'BUDGET_EXHAUSTED'
-        : paused ? 'EXECUTION_PAUSED' : progress.some(row => row.state === 'in-flight') ? 'WORK_IN_FLIGHT'
+        : progress.some(row => row.state === 'in-flight') ? 'WORK_IN_FLIGHT'
           : progress.some(row => row.state === 'unavailable') ? 'EVIDENCE_UNAVAILABLE' : undefined
       let updated: ProductGoal = { ...goal, owner, progress, status: completed ? 'completed' : failure ? 'paused' : 'active',
         updatedAt: now, ...(reason ? { reason } : {}), ...(completed ? { completedAt: now, nextAt: undefined } : {}) }

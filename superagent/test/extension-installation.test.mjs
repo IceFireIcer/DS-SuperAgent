@@ -182,3 +182,38 @@ test('losing only the enable API retains the verified installation across restar
   assert.equal(calls.filter(row => row.action === 'install').length, 1)
   assert.equal(calls.filter(row => row.action === 'enable').length, 0)
 })
+
+test('replaying an old enable after external disable only checks the installation and live rows', async () => {
+  const { library, manager, review, reopen, calls } = fixture()
+  const installed = await library.dispatch('capability-request-install', command(await review(), 'install'))
+  const input = command(installed.request, 'enable')
+  await library.dispatch('capability-request-enable', input)
+  await manager.setBundleEnabled(candidate.name, false)
+  const current = reopen()
+  const checked = await current.dispatch('capability-request-enable', input)
+  assert.equal(checked.installation.id, installed.installation.id)
+  assert.equal(checked.request.stages.enablement, 'pending')
+  assert.equal((await manager.listBundles())[0].enabled, false)
+  assert.deepEqual(calls.filter(call => call.action === 'enable').map(call => call.enabled), [true, false])
+  await assert.rejects(current.dispatch('capability-request-enable', { ...input, commandId: 'stale' }),
+    { code: 'CAPABILITY_REVISION_CONFLICT' })
+  await current.dispatch('capability-request-enable', command(checked.request, 'fresh'))
+  assert.equal((await manager.listBundles())[0].enabled, true)
+  assert.deepEqual(calls.filter(call => call.action === 'enable').map(call => call.enabled), [true, false, true])
+})
+
+test('a changed review during provider discovery prevents an earlier enable even after reapproval', async () => {
+  const { library, manager, review, calls } = fixture()
+  const installed = await library.dispatch('capability-request-install', command(await review(), 'install'))
+  const list = manager.listBundles
+  manager.listBundles = async () => {
+    manager.listBundles = list
+    const withdrawn = await library.dispatch('capability-request-review', { ...command(installed.request, 'withdraw'), approved: false })
+    await library.dispatch('capability-request-review', { ...command(withdrawn, 'restore'), approved: true })
+    return list()
+  }
+  await assert.rejects(library.dispatch('capability-request-enable', command(installed.request, 'enable')),
+    { code: 'CAPABILITY_REVISION_CONFLICT' })
+  assert.equal((await manager.listBundles())[0].enabled, false)
+  assert.equal(calls.filter(call => call.action === 'enable').length, 0)
+})

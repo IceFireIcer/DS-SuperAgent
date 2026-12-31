@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import { commandTransaction } from './commands.js'
 import { estimateContextTokens } from './context-window.js'
 import { CoreError, identifier } from './model.js'
 import { digest } from './operation-approval.js'
@@ -313,6 +314,26 @@ export class WorkerModelRouting {
       await this.budgets?.cancel(reservation)
       throw error
     }
+  }
+
+  async cancelBeforeDispatch(reservation: string | undefined) {
+    const attempt = this.state.attempts.at(-1)
+    if (attempt?.result !== 'pending' || reservation !== undefined && reservation !== attempt.id) {
+      throw unavailable('The reserved model attempt changed before cancellation.')
+    }
+    const release = async (tx: AsyncTx) => {
+      const record = await tx.get<RoutingRecord>(kind, this.key)
+      const last = record?.attempts.at(-1)
+      if (!record || last?.id !== attempt.id || last.result !== 'pending') return
+      record.attempts.pop()
+      record.remaining++
+      await tx.replace(kind, this.key, record)
+    }
+    // Only a confirmed unsent request may restore both the retry slot and its budget.
+    if (reservation !== undefined && this.budgets) await this.budgets.cancel(reservation, release)
+    else await commandTransaction(this.settings.storage, this.settings.instanceId, release)
+    this.state.attempts.pop()
+    this.state.remaining++
   }
 
   async *observe(stream: AsyncIterable<StreamChunk>) {

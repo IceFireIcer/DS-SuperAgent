@@ -1,5 +1,6 @@
 import { canonicalJson } from './commands.js'
-import { sameEnvironment, type EnvironmentLocation } from './environment.js'
+import { environmentLocation, sameEnvironment, type EnvironmentLocation, type ExecutionEnvironment } from './environment.js'
+import type { OperationPolicy, OperationRequest } from './operation-policy.js'
 import type { WorkerNodes, WorkerNodeBinding } from './worker-nodes.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { checkpointBlocker, targetStatus } from './checkpoint-recovery.js'
@@ -14,6 +15,32 @@ import type { ReadyReport } from './execution.js'
 import { digest, git, readContent, repository } from './worktree-files.js'
 import type { WorktreeBaseline } from './worktree.js'
 
+export interface JointAccess {
+  nodes: WorkerNodes | undefined
+  environments: readonly ExecutionEnvironment[]
+  operations: OperationPolicy | undefined
+}
+
+export interface VerificationGrant {
+  request: OperationRequest
+  configured: boolean
+  policyRevision: string
+}
+
+export async function environmentEvidence(environment: ExecutionEnvironment, identity: { instanceId: string; actorId: string },
+  command = false) {
+  const { config } = environment
+  environment.authorize(identity)
+  const probe = await environment.probe?.(identity)
+  if (config.instanceId !== identity.instanceId || !config.allowedActorIds.includes(identity.actorId)
+    || !probe?.online || probe.root !== config.root || !config.permissions.includes('read') || !probe.capabilities.includes('read')
+    || command && (!config.permissions.includes('command') || !probe.capabilities.includes('command'))) {
+    throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Recheck the current environment and its access grants.')
+  }
+  return digest([environmentLocation(environment), config.allowedActorIds, config.permissions, config.commands,
+    config.commandNames ?? null, config.allowShell ?? false, config.setup ?? null, probe.version, probe.fingerprint, probe.capabilities])
+}
+
 export interface JointPlan {
   workBriefId: string
   joinId: string
@@ -23,7 +50,7 @@ export interface JointPlan {
     approvalId: string
     version: string
     audience: string
-    roots: { baselineId: string; version: string; paths: string[] }[]
+    roots: { baselineId: string; version: string; paths: string[]; environment: string }[]
     nodes?: NodeResultRoot[]
   }
 }
@@ -35,6 +62,7 @@ export interface NodeResultRoot {
   assignmentId: string
   generation: string
   location: EnvironmentLocation
+  environment: string
   files: { path: string; bytes: number; sha256: string }[]
 }
 
@@ -120,7 +148,7 @@ export async function targetVersion(root: string, paths: string[]) {
 }
 
 // A reference to a different delegation never turns that producer into a member of this delivery.
-export async function jointDeliveryBlockedIn(tx: AsyncTx, ticketId: string, inspectFiles = false, nodes?: WorkerNodes) {
+export async function jointDeliveryBlockedIn(tx: AsyncTx, ticketId: string, inspectFiles = false, access?: JointAccess) {
   const link = await tx.get<{ workBriefId: string; workItemId: string }>('work-ticket', ticketId)
   if (!link) return false
   const plan = await tx.get<JointPlan>('work-joint', link.workBriefId)
@@ -134,8 +162,17 @@ export async function jointDeliveryBlockedIn(tx: AsyncTx, ticketId: string, insp
   const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
   if (!brief?.delivery || !trigger || digest(triggerDeliveryTarget(trigger)) !== release.audience
     || await jointVersionIn(tx, brief, plan) !== release.version) return true
-  const review = await tx.get<{ passed: boolean; jointVersion?: string }>('work-verification', release.reviewId)
+  const review = await tx.get<{ passed: boolean; jointVersion?: string; grants?: VerificationGrant[] }>('work-verification', release.reviewId)
   if (!review?.passed || review.jointVersion !== release.version) return true
+  const identity = { instanceId: tx.instanceId, actorId: brief.authorization.actorId }
+  if (inspectFiles) {
+    if (!access?.operations || !review.grants?.length) return true
+    for (const grant of review.grants) {
+      const auth = await access.operations.authorizeIn(tx, grant.request)
+      if (auth.configured !== grant.configured || auth.policyRevision !== grant.policyRevision
+        || auth.configured && auth.decision === 'deny') return true
+    }
+  }
   if (brief.workerNode) {
     if (!release.nodes?.length || release.nodes.length !== plan.memberIds.length + 1
       || new Set(release.nodes.map(row => row.itemId)).size !== release.nodes.length || release.roots.length) return true
@@ -149,10 +186,9 @@ export async function jointDeliveryBlockedIn(tx: AsyncTx, ticketId: string, insp
           || canonicalJson(root.location) !== canonicalJson(assignment.environment)
           || canonicalJson(root.files) !== canonicalJson(result.report.artifacts.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 })))) return true
         if (inspectFiles) {
-          if (!nodes) return true
-          const environment = await nodeResultEnvironment(tx, brief, result, nodes)
-          const identity = { instanceId: tx.instanceId, actorId: brief.authorization.actorId }
-          if (!environment.inspectArtifact) return true
+          if (!access?.nodes) return true
+          const environment = await nodeResultEnvironment(tx, brief, result, access.nodes)
+          if (!environment.inspectArtifact || await environmentEvidence(environment, identity) !== root.environment) return true
           for (const file of root.files) {
             const actual = await environment.inspectArtifact(identity, file.path)
             if (actual.sha256 !== file.sha256 || actual.bytes !== file.bytes) return true
@@ -165,7 +201,12 @@ export async function jointDeliveryBlockedIn(tx: AsyncTx, ticketId: string, insp
     const baseline = await tx.get<WorktreeBaseline>('worktree-baseline', root.baselineId)
     if (baseline?.state !== 'active' || baseline.actorId !== brief.authorization.actorId
       || baseline.sourceInstanceId !== brief.authorization.sourceInstanceId) return true
-    if (inspectFiles && await targetVersion(baseline.source.root, root.paths).catch(() => undefined) !== root.version) return true
+    if (inspectFiles) {
+      const environment = access?.environments.find(row => row.kind === 'local' && row.config.id === baseline.environmentId
+        && row.config.root === baseline.source.root)
+      if (!environment || await environmentEvidence(environment, identity, true).catch(() => undefined) !== root.environment
+        || await targetVersion(baseline.source.root, root.paths).catch(() => undefined) !== root.version) return true
+    }
   }
   return false
 }

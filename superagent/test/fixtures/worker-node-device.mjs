@@ -29,6 +29,9 @@ async function serve({ directory, environmentId, instanceId, actorId, capacity =
   let gateReleased = false
   let releaseGate
   const turns = new Map()
+  // All joint checks need the same device-wide command resource. Let one branch finish its write and check first.
+  let commandReady = Promise.resolve()
+  const completedChecks = new Map()
   const observers = new Map()
   let observed = 0
   const observeRuntime = runtime => {
@@ -60,18 +63,26 @@ async function serve({ directory, environmentId, instanceId, actorId, capacity =
     const texts = request.messages.filter(message => message.role === 'user')
       .flatMap(message => message.content.filter(block => block.type === 'text').map(block => block.text))
     process.send({ kind: 'model', entry: { pid: process.pid, model: request.model, index, sessionId: request.sessionId,
-      text, texts, tools: request.tools.map(tool => tool.name) } })
+      text, texts, tools: request.tools.map(tool => tool.name),
+      errors: request.messages.filter(row => row.role === 'tool' && row.isError).slice(-1)
+        .flatMap(row => JSON.stringify(row.content).match(/[A-Z_]{5,}/gu) ?? []) } })
     if (!gateUsed && (gate === 'first-model' || gate === 'before-write' && completed === 1 || gate === 'after-write' && completed === 2)) {
       gateUsed = true
       process.send({ kind: 'gated', index, sessionId: request.sessionId, pid: process.pid })
       await waitForRelease(request.signal)
     }
-    let calls = [
+    let calls = scenario === 'handoff-target' ? [
+      ['read_file', { path: 'output.txt' }],
+      ['write_file', { path: 'final.txt', text: 'handoff result' }],
+      ['read_file', { path: 'final.txt' }],
+      ['report_ready', { result: 'Handoff complete.', evidence: 'Verified final.txt after reading output.txt.', artifacts: 'final.txt' }],
+    ] : [
       ['read_file', { path: 'input.txt' }],
       ['write_file', { path: 'output.txt', text: 'worker result' }],
       ['read_file', { path: 'output.txt' }],
       ['report_ready', { result: 'Worker result is ready.', evidence: 'Read output.txt and verified worker result.', artifacts: 'output.txt' }],
     ]
+    if (scenario === 'handoff-source') calls = calls.slice(0, 3)
     let step = completed
     if (scenario === 'interaction' || scenario === 'joint') {
       const allText = texts.join('\n')
@@ -96,11 +107,20 @@ async function serve({ directory, environmentId, instanceId, actorId, capacity =
         ['report_ready', { result: result + ' ready', evidence: 'Read the written ' + path + '.', artifacts: path }],
       ]
       if (scenario === 'joint') {
+        if (!step) {
+          const previous = commandReady
+          commandReady = new Promise(resolve => completedChecks.set(key, resolve))
+          await previous
+        }
         if (allText.includes('CC joint join')) calls = [
           ['read_file', { path: 'input.txt' }],
           ['report_ready', { result: 'Combination ready', evidence: 'Checked input.', artifacts: 'input.txt' }],
         ]
         calls.splice(calls.findIndex(([name]) => name === 'report_ready'), 0, ['run_command', { name: 'inspect' }])
+        if (step === calls.length) {
+          completedChecks.get(key)?.()
+          completedChecks.delete(key)
+        }
       }
     }
     const usage = { inputTokens: 11, outputTokens: 7, totalTokens: 18 }

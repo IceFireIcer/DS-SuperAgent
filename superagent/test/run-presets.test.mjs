@@ -36,7 +36,7 @@ async function fixture(t) {
   await budgets.dispatch('usage-budget-save', { instanceId, commandId: 'review', expectedRevision: 0, id: 'review',
     level: 'project', targetId: 'project-a', period: 'day', limits: { calls: 30, concurrency: 4 } })
   t.after(async () => { await engine.shutdown(); await sessions.close(); await native.fiber.dispose(); await storage.close() })
-  return { budgets, engine, observed, sessions, apply: (input, verify) => engine.applyRunPreset(instanceId, input, { verify }),
+  return { budgets, engine, observed, sessions, storage, native, apply: (input, verify) => engine.applyRunPreset(instanceId, input, { verify }),
     preview: draft => engine.previewRunPreset(instanceId, draft) }
 }
 
@@ -105,8 +105,15 @@ test('obsolete run preset fields use the current role sources and authorization 
   await assert.rejects(preview({ mode: 'autonomous', automation: true }), { code: 'INVALID_PRESET' })
 })
 
-test('the next Main, following Router and independent Worker use the saved routes and execution allowance', async t => {
-  const { apply, engine, observed, sessions, budgets, preview } = await fixture(t)
+test('the next Main, following Router and independent and locked Workers use the saved routes and execution allowance', async t => {
+  const { apply, engine, observed, sessions, budgets, preview, native, storage } = await fixture(t)
+  native.llm.resolveModelInfo = async (provider, id) => ({ provider, id, name: id, defaultMaxTokens: 1024,
+    context: { contextWindow: 65536 }, inputModalities: ['text'] })
+  const candidates = (await engine.workerModelCatalog(instanceId)).map(item => ({ ...item, id: item.model,
+    purposes: ['general'], priority: item.model === 'worker' ? 0 : 1, tools: true }))
+  const fixed = await engine.createWorkerProfile({ instanceId, commandId: 'lock', profile: { id: 'review', name: 'Review',
+    instructions: 'Check only the assigned input.', skills: [], mcp: [], engine: 'dsh',
+    model: { mode: 'pool', purpose: 'general', currency: 'USD', locked: 'main', candidates } } })
   const draft = { mode: 'low-cost', calls: 2, concurrency: 1, targets: { main: { provider: 'mock', model: 'router' } } }
   const prepared = await preview(draft)
   assert.deepEqual(prepared.targets.map(row => [row.role, row.model, row.source]), [
@@ -118,9 +125,13 @@ test('the next Main, following Router and independent Worker use the saved route
   await sessions.run({ role: 'router', sessionId: 'preset-router', text: 'Route the next accepted request.', tools: [] })
   const worker = sequence => sessions.run({ role: 'worker', sessionId: 'preset-worker-' + sequence, text: 'Check the file.', tools: [] })
   await worker(1)
-  await worker(2)
+  const retained = (await engine.listWorkerProfiles(instanceId)).find(row => row.id === fixed.id)
+  assert.deepEqual(retained, fixed)
+  await sessions.run({ role: 'worker', sessionId: 'preset-worker-2', text: 'Check the file.', tools: [], profile: prepared.roles.worker,
+    modelPool: { storage, instanceId, pool: retained.profile.model, profileId: retained.id, profileRevision: retained.revision,
+      operation: 'launch', assignmentId: 'locked-review', current: async () => {} } })
   await assert.rejects(worker(3), { code: 'USAGE_BUDGET_EXCEEDED' })
-  assert.deepEqual(observed.map(row => row.model), ['router', 'router', 'worker', 'worker'])
+  assert.deepEqual(observed.map(row => row.model), ['router', 'router', 'worker', 'main'])
   const rule = (await budgets.list()).budgets.find(row => row.id === saved.budget.id)
   assert.deepEqual(rule.limits, { calls: 2, concurrency: 1 })
   assert.equal(rule.used.calls, 2)

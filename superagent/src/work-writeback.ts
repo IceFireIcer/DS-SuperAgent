@@ -4,11 +4,12 @@ import type { ExecutionEnvironment } from './environment.js'
 import type { NativeSessions } from './native-sessions.js'
 import type { RoleConfigView } from './config.js'
 import { CoreError, identifier, type DesktopSource } from './model.js'
+import { operationFingerprint } from './operation-approval.js'
 import { OperationPolicy, type OperationRequest } from './operation-policy.js'
-import { listOperationsIn } from './operation-receipts.js'
+import { listOperationsIn, observeOperationIn, readOperationIn } from './operation-receipts.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkSplit } from './work-delegation.js'
-import type { MainSessionLink } from './main-conversation.js'
+import type { MainRunResult, MainSessionLink } from './main-conversation.js'
 import { currentResultIn, targetVersion, type JointPlan } from './work-integration.js'
 import { changed, checkBudget, content, digest, git, gitVersion, inherited, readContent, replaceContent,
   repository, safeRelative, same, version, type Content } from './worktree-files.js'
@@ -39,7 +40,7 @@ export interface IntegrationAccess {
   worktrees: ProductWorktrees
   authorize(tx: AsyncTx, brief: MainWorkBrief): Promise<void>
   roles(): Promise<RoleConfigView>
-  repair(commandId: string, brief: MainWorkBrief, conversationId: string, text: string): Promise<unknown>
+  repair(commandId: string, brief: MainWorkBrief, conversationId: string, text: string): Promise<MainRunResult>
 }
 
 export interface Contribution {
@@ -90,9 +91,19 @@ export interface UndoEffect {
   compensationReceipt?: string
   compensation: 'separate-approval' | 'verify-outcome' | 'unavailable' | 'compensated'
 }
+interface RepairDelegation extends MainRunResult {
+  workBriefId: string
+}
+export interface RepairEvidence {
+  workBriefId: string
+  messageId: string
+  items: { itemId: string; version: string }[]
+  files: { baselineId: string; path: string; sha256: string }[]
+}
 export interface PublishReceipt {
   operationId: string
   action: 'commit' | 'push'
+  destination?: string
   commit: string
   result: string
   at: number
@@ -134,6 +145,22 @@ export function itemSelection(input: unknown, options: string[]) {
   return [...input] as string[]
 }
 
+async function pushDestination(root: string, remote: string) {
+  const denied = new CoreError('OPERATION_NOT_AUTHORIZED', 'Choose a configured remote with one push destination.')
+  const urls = await git(root, ['remote', 'get-url', '--push', '--all', remote]).catch(() => { throw denied })
+  const destination = urls.toString('utf8').replace(/\r?\n$/u, '')
+  if (!destination || /[\r\n]/u.test(destination)) throw denied
+  return destination
+}
+
+async function settlePublication(tx: AsyncTx, operation: OperationRequest, receipt: PublishReceipt) {
+  const record = await readOperationIn(tx, receipt.operationId)
+  if (!record || record.source !== 'policy' || !record.attempts || record.fingerprint !== operationFingerprint(operation)) {
+    throw new CoreError('IDENTITY_CONFLICT', 'The Git result does not match the approved operation.')
+  }
+  await observeOperationIn(tx, record, { state: 'applied', externalReceipt: { kind: 'adapter', digest: digest(receipt) } })
+}
+
 async function publish(access: IntegrationAccess, data: Awaited<ReturnType<typeof previewIn>>, payload: Record<string, unknown>) {
   const { preview } = data
   identifier(payload.baselineId, 'baselineId')
@@ -158,17 +185,18 @@ async function publish(access: IntegrationAccess, data: Awaited<ReturnType<typeo
     return { committed, prior }
   })
   const command = digest(payload)
-  if (prior) {
-    if (prior.command !== command || operationId !== prior.operationId) throw new CoreError('IDENTITY_CONFLICT', 'The publication already has a receipt for a different command.')
-    return prior
+  if (prior && (prior.command !== command || operationId !== prior.operationId || prior.action !== action)) {
+    throw new CoreError('IDENTITY_CONFLICT', 'The publication already has a receipt for a different command.')
   }
-  let args: string[], expectedCommit: string
-  if (action === 'commit') {
+  const expectedCommit = action === 'commit' ? target.source.commit : committed?.commit
+  if (!expectedCommit) throw new CoreError('OPERATION_NOT_AUTHORIZED', 'Review and commit the selected files before requesting a push.')
+  let destination: string | undefined
+  let args: string[] = []
+  if (!prior && action === 'commit') {
     identifier(payload.message, 'commit message')
     if (payload.remote !== undefined || payload.branch !== undefined || committed) {
       throw new CoreError('INVALID_INPUT', 'Request one local commit with a message for the approved files.')
     }
-    expectedCommit = target.source.commit
     // Git --only preserves unrelated staged entries, while a staged change on an approved path needs its own decision.
     if ((await git(root, ['diff', '--cached', '--name-only', '-z', '--', ...paths])).length) {
       throw new CoreError('WORKTREE_INDEX_CONFLICT', 'Resolve the existing staged edits on the selected paths before committing.')
@@ -176,21 +204,26 @@ async function publish(access: IntegrationAccess, data: Awaited<ReturnType<typeo
     const tracked = new Set((await git(root, ['ls-files', '-z', '--', ...paths])).toString('utf8').split('\0'))
     if (!paths.every(path => tracked.has(path))) throw new CoreError('WORKTREE_UNSUPPORTED', 'Stage new files independently before creating a local commit.')
     args = ['commit', '--only', '-m', payload.message, '--', ...paths]
-  } else {
+  } else if (!prior) {
     identifier(payload.remote, 'configured remote'); identifier(payload.branch, 'remote branch')
-    if (!committed || payload.message !== undefined || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(payload.remote)
-      || payload.branch !== target.source.branch || payload.branch === 'HEAD' || payload.branch.startsWith('-')
-      || !(await git(root, ['remote'])).toString('utf8').trim().split(/\r?\n/u).includes(payload.remote)) {
+    if (payload.message !== undefined || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(payload.remote)
+      || payload.branch !== target.source.branch || payload.branch === 'HEAD' || payload.branch.startsWith('-')) {
       throw new CoreError('OPERATION_NOT_AUTHORIZED', 'Select a named remote and the separately committed branch for push approval.')
     }
-    expectedCommit = committed.commit
-    args = ['push', '--porcelain', payload.remote, expectedCommit + ':refs/heads/' + payload.branch]
+    destination = await pushDestination(root, payload.remote)
+    args = ['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', '--', destination, expectedCommit + ':refs/heads/' + payload.branch]
   }
+  const binding = destination ? { destination: digest(destination) } : prior?.destination ? { destination: prior.destination } : {}
   const operation: OperationRequest = { operationId,
     action, capability: 'git', resource: target.environmentId, risk: 'high', workItemId: changes[0]!.contributions[0]!.itemId,
-    params: { previewId: preview.id, version: preview.version, expectedCommit, paths,
+    params: { previewId: preview.id, version: preview.version, expectedCommit, paths, ...binding,
       message: payload.message ?? null, remote: payload.remote ?? null, branch: payload.branch ?? target.source.branch },
     ...(data.brief.workspace ? { workspaceId: data.brief.workspace.workspaceId, projectId: data.brief.workspace.projectId } : {}) }
+  if (prior) {
+    // Older hosts could persist a successful Git receipt before the policy transaction committed.
+    await commandTransaction(access.storage, access.instanceId, tx => settlePublication(tx, operation, prior))
+    return prior
+  }
   const validate = async (tx: AsyncTx) => {
     const current = await previewIn(tx, payload, access)
     await currentPlan(tx, access, current.brief, current.split, current.preview)
@@ -202,17 +235,22 @@ async function publish(access: IntegrationAccess, data: Awaited<ReturnType<typeo
       await assertUnoccupiedIn(tx, root, row.path)
       if (!same(await readContent(root, row.path), row.after)) throw changed()
     }
+    if (destination && await pushDestination(root, payload.remote as string) !== destination) throw changed()
   }
   const operations = new OperationPolicy(access.storage, access.instanceId)
   return operations.execute(operation, async () => {
     await access.storage.transaction(access.instanceId, validate)
-    const output = await git(root, args)
+    const output = await git(root, args).catch(error => {
+      if (action === 'push') throw new CoreError('WORK_COPY_GIT_FAILED', 'Check the remote push outcome before retrying.')
+      throw error
+    })
     const actual = await repository(root)
     if (action === 'commit' && actual.commit === expectedCommit || action === 'push' && actual.commit !== expectedCommit) throw changed()
-    const receipt: PublishReceipt = { operationId, action, commit: actual.commit, result: digest(output.toString('base64')), at: Date.now(), command }
+    const receipt: PublishReceipt = { operationId, action, ...binding, commit: actual.commit, result: digest(output.toString('base64')), at: Date.now(), command }
     await commandTransaction(access.storage, access.instanceId, async tx => {
       const current = await tx.get<typeof receipt>('work-integration', key)
-      if (current && current.operationId !== receipt.operationId) throw changed()
+      if (current && digest(current) !== digest(receipt)) throw changed()
+      await settlePublication(tx, operation, receipt)
       if (!current) await tx.insert('work-integration', key, receipt)
     })
     return receipt
@@ -293,7 +331,8 @@ export async function previewIn(tx: AsyncTx, payload: Record<string, unknown>, a
     if (receipt) receipts.set(change.id, receipt)
   }
   const recorded = preview.undo && await tx.get<string>('work-integration', 'undo-choice:' + preview.id)
-  return { preview, changes: recorded === 'retain-repair' ? retainedChanges(changes) : changes, receipts, brief, split }
+  const repair = recorded === 'retain-repair' ? await tx.get<RepairDelegation>('work-integration', 'repair:' + preview.id) : undefined
+  return { preview, changes: recorded === 'retain-repair' ? retainedChanges(changes) : changes, receipts, brief, split, repair, recorded }
 }
 
 function previewView({ preview, changes, receipts }: Pick<Awaited<ReturnType<typeof previewIn>>, 'preview' | 'changes' | 'receipts'>) {
@@ -611,6 +650,65 @@ export function undoImpact(items: MainWorkItem[], requested: string[]) {
   return { direct, transitive }
 }
 
+async function delegateRepair(access: IntegrationAccess, data: Preview, conversationId: string) {
+  if (data.repair) return data.repair
+  const { id, undo } = data.preview
+  const retained = [...undo!.direct, ...undo!.transitive]
+  const result = await access.repair('repair-' + id, data.brief, conversationId,
+    'Repair retained work items ' + retained.join(', ') + ' after undo ' + id + '. Recheck the resulting combination.')
+  return commandTransaction(access.storage, access.instanceId, async tx => {
+    const previous = await tx.get<RepairDelegation>('work-integration', 'repair:' + id)
+    if (previous) return previous
+    const key = digest([access.actor.sourceInstanceId, access.actor.actorId, 'main-work:' + result.messageId])
+    const link = await tx.get<{ workBriefId: string }>('work-brief-command', key)
+    const brief = link && await tx.get<MainWorkBrief>('work-brief', link.workBriefId)
+    if (!brief) throw new CoreError('WORKTREE_RESULT_PENDING', 'Ask Main to delegate the retained work before checking the repaired combination.')
+    if (brief.mainId !== data.brief.mainId || brief.mainMessageId !== result.messageId || brief.environmentId !== data.brief.environmentId
+      || digest(brief.authorization) !== digest(data.brief.authorization)) throw denied()
+    const repair: RepairDelegation = { ...result, workBriefId: brief.id }
+    await tx.insert('work-integration', 'repair:' + id, repair)
+    return repair
+  })
+}
+
+export async function repairEvidenceIn(tx: AsyncTx, access: IntegrationAccess, payload: Record<string, unknown>, data: Preview, ids: string[]) {
+  const { repair, preview: { undo } } = data
+  if (!repair || !undo || payload.phase !== 'written') throw new CoreError('VERIFICATION_REQUIRED', 'Choose a completed repair of retained work.')
+  const retained = [...undo.direct, ...undo.transitive]
+  if (ids.length !== retained.length || retained.some(id => !ids.includes(id))) throw denied()
+  const original = await previewIn(tx, { ...payload, previewId: undo.originalId, expectedVersion: undefined }, access)
+  await currentPlan(tx, access, original.brief, original.split, original.preview)
+  const targets = original.preview.targets.map(target => ({ ...target, paths: original.changes
+    .filter(row => row.baselineId === target.baselineId && original.receipts.get(row.id)?.state === 'written').map(row => row.path) }))
+  for (const row of data.changes) {
+    const target = targets.find(target => target.baselineId === row.baselineId)
+    if (!target || !target.paths.includes(row.path) || row.conflict) throw changed()
+    if (row.contributions.some(source => undo.requested.includes(source.itemId))
+      && (data.receipts.get(row.id)?.state !== 'written' || !same(await readContent(target.source.root, row.path), row.after))) throw changed()
+  }
+  const { brief, split } = await integrationBriefIn(tx, { ...payload, workBriefId: repair.workBriefId }, access)
+  if (brief.mainMessageId !== repair.messageId || !split.itemIds.length) throw denied()
+  const evidence: RepairEvidence = { workBriefId: brief.id, messageId: repair.messageId, items: [], files: [] }
+  for (const itemId of split.itemIds) {
+    const result = await currentResultIn(tx, brief, itemId)
+    if (!result?.report.artifacts.length) throw new CoreError('VERIFICATION_REQUIRED', 'Wait for a current report with measured repair files.')
+    const location = result.assignment.environment
+    const target = targets.find(row => row.environmentId === location?.id && row.source.root === location.root)
+    if (!target) throw denied()
+    evidence.items.push({ itemId, version: result.version })
+    for (const file of result.report.artifacts) {
+      const actual = await readContent(target.source.root, file.path)
+      if (actual?.sha256 !== file.sha256 || Buffer.byteLength(actual.data, 'base64') !== file.bytes) {
+        throw new CoreError('VERIFICATION_STALE', 'The repaired file changed. Request a current report before rechecking.')
+      }
+      if (!target.paths.includes(file.path)) target.paths.push(file.path)
+      evidence.files.push({ baselineId: target.baselineId, path: file.path, sha256: actual.sha256 })
+    }
+  }
+  for (const target of targets) target.paths.sort()
+  return { evidence, targets: targets.filter(row => row.paths.length) }
+}
+
 async function resolveConflict(access: IntegrationAccess, payload: Record<string, unknown>, data: Preview, row: Change) {
   const { sessions } = access
   if (!sessions || row.conflict !== 'workers' || !same(row.before, row.inherited)) return
@@ -667,7 +765,12 @@ export async function dispatchIntegration(access: IntegrationAccess, endpoint: I
   if (endpoint !== 'work-integration-read') identifier(payload.commandId, 'commandId')
   if (endpoint === 'work-integration-preview') return preview(access, payload)
   let data = await access.storage.transaction(access.instanceId, tx => previewIn(tx, payload, access))
-  if (endpoint === 'work-integration-read') return previewView(data)
+  if (endpoint === 'work-integration-read') {
+    if (!data.repair) return previewView(data)
+    const verificationId = await access.storage.transaction(access.instanceId, tx =>
+      tx.get<string>('work-verification', 'repair:' + data.preview.id))
+    return { ...previewView(data), repair: { ...data.repair, ...(verificationId ? { verificationId } : {}) } }
+  }
   if (endpoint === 'work-integration-undo-preview') return undoPreview(access, payload, data)
   if (payload.expectedVersion !== data.preview.version) throw changed()
   if (endpoint === 'work-integration-publish') return publish(access, data, payload)
@@ -694,6 +797,8 @@ export async function dispatchIntegration(access: IntegrationAccess, endpoint: I
   if (!eligible.length) return { status: 'waiting-main', reason: 'Review unresolved user edits or missing contributions.', previewId: data.preview.id }
   const selected = itemSelection(payload.selection ?? (mode === 'review' ? undefined : eligible.map(item => item.id)), eligible.map(item => item.id))
   const chosen = eligible.filter(change => selected.includes(change.id))
+  // A repaired file may legitimately differ from the undo snapshot. Replaying a completed choice only reads its receipts.
+  const replay = undo && data.recorded === payload.choice && eligible.every(row => data.receipts.get(row.id)?.state === 'written')
   if (!undo) {
     const prior = await access.storage.transaction(access.instanceId, async tx => {
       const id = await tx.get<string>('work-verification', 'preview:' + data.preview.id)
@@ -705,7 +810,7 @@ export async function dispatchIntegration(access: IntegrationAccess, endpoint: I
     }
     if (prior && mode !== 'review') await revalidateCandidate(access, payload, prior, chosen)
   } else {
-    await checkVersions(data)
+    if (!replay) await checkVersions(data)
     await commandTransaction(access.storage, access.instanceId, async tx => {
       const { brief, split } = await integrationBriefIn(tx, payload, access)
       await currentPlan(tx, access, brief, split, data.preview)
@@ -715,12 +820,11 @@ export async function dispatchIntegration(access: IntegrationAccess, endpoint: I
       if (!current) await tx.insert('work-integration', key, payload.choice)
     })
   }
-  const receipts = await applyChanges(access, payload, data, chosen, mode)
+  const receipts = replay ? chosen.map(row => data.receipts.get(row.id)!) : await applyChanges(access, payload, data, chosen, mode)
   const waiting = data.changes.filter(row => row.conflict).map(row => ({ path: row.path, reason: row.conflict }))
   const repair = undo && payload.choice === 'retain-repair' && [...undo.direct, ...undo.transitive].length && !waiting.length
     && eligible.every(row => selected.includes(row.id) || data.receipts.get(row.id)?.state === 'written')
-    ? await access.repair('repair-' + data.preview.id, data.brief, payload.conversationId as string,
-      'Repair retained work items ' + [...undo.direct, ...undo.transitive].join(', ') + ' after undo ' + data.preview.id + '. Recheck the resulting combination.')
+    ? await delegateRepair(access, data, payload.conversationId as string)
     : undefined
   return { previewId: data.preview.id, mode, receipts, waiting, ...(repair ? { repair } : {}), ...(undo ? { effects: undo.effects } : {}),
     status: waiting.length ? 'waiting-main' : 'awaiting-verification', commit: 'separate-approval', push: 'separate-approval' }

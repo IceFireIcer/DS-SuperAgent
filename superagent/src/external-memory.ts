@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Client } from 'pg'
-import { MagpieKeywordMemory, supportedMagpieMemory, type MagpieMemoryService, type KeywordOperation } from './magpie-memory.js'
+import { MagpieKeywordMemory, magpieExportBytes, supportedMagpieMemory, type MagpieMemoryService, type KeywordOperation } from './magpie-memory.js'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier } from './model.js'
 import type { ProductMemory } from './product-memory.js'
@@ -79,7 +79,7 @@ function describe(service: ExternalMemoryService) {
   const { id, account, method, billing } = service
   if (service.method === 'magpie-keyword') {
     return { id, account, method, billing, destination: service.endpoint, ssl: service.endpoint.startsWith('https:'),
-      version: service.version, projectKey: service.projectKey,
+      version: service.version, projectKey: service.projectKey, projectId: service.projectId,
       limits: { records: 48, encodedCharacters: 1900, physicalDelete: false, semanticSearch: false } }
   }
   return { id, account, destination: service.host + ':' + service.port + '/' + service.database, ssl: service.ssl, method, billing }
@@ -202,11 +202,13 @@ export class ExternalMemory {
     const request = validate(payload.request)
     const service = this.select(request)
     const { conversationId, workspaceId, projectId, workItemId } = request
+    if (service.method === 'magpie-keyword' && (projectId !== service.projectId || !workspaceId || workItemId !== undefined)) throw denied()
     const scope = { conversationId, ...(workspaceId !== undefined ? { workspaceId } : {}),
       ...(projectId !== undefined ? { projectId } : {}), ...(workItemId !== undefined ? { workItemId } : {}) }
     const fingerprint = digest([describe(service), request])
     const head = 'target:' + digest([conversationId, workItemId ?? null])
-    const invalidationKey = (scopeKey: string, source: string) => 'invalid:' + digest([describe(service), scopeKey, source])
+    const invalidationKey = (scopeKey: string, source: string) => 'invalid:' + digest([
+      describe(service), service.method === 'magpie-keyword' ? service.projectId : scopeKey, source])
     const prepare = async (tx: AsyncTx, grant?: Grant) => {
       const { scopeKey, version, read } = await this.memory.externalAccessIn(tx, scope)
       const binding = digest([describe(service), scopeKey, version])
@@ -242,7 +244,7 @@ export class ExternalMemory {
       if (request.operation === 'write') {
         if (service.method === 'magpie-keyword') {
           const entry = await tx.get<{ scope: { kind: string } }>('product-memory', request.entryId)
-          if (entry?.scope.kind !== 'shared' || scope.workItemId !== undefined) throw denied()
+          if (entry?.scope.kind !== 'shared') throw denied()
         }
         const content = await read(request.entryId, request.revision)
         if (!content || credentialLike(content) || Buffer.byteLength(content) > 32768) throw denied()
@@ -252,7 +254,8 @@ export class ExternalMemory {
         const invalidated = await tx.get<{ revision: number; grantId: string }>(grantKind, invalidationKey(scopeKey, String(args[1])))
         if (invalidated && invalidated.revision >= request.revision && invalidated.grantId !== grant?.id) throw denied()
       }
-      const bytes = args.reduce<number>((total, field) => total + Buffer.byteLength(String(field)), 0)
+      const bytes = service.method === 'magpie-keyword' && request.operation === 'write' ? magpieExportBytes(args)
+        : args.reduce<number>((total, field) => total + Buffer.byteLength(String(field)), 0)
       if (bytes > request.maxBytes) throw denied()
       return { version: digest([version, args]), binding, ancestors, reference, scopeKey, read, args, bytes }
     }
@@ -340,12 +343,13 @@ export class ExternalMemory {
         })
         return await this.storage.transaction(this.instanceId, async tx => {
           const { scopeKey, read, grant, reference } = await check(tx)
-          if (rows.length > 9 || request.operation !== 'query' && rows.length !== 1) throw denied()
+          const magpie = service.method === 'magpie-keyword'
+          if (rows.length > (magpie ? 48 : 9) || request.operation !== 'query' && rows.length !== 1) throw denied()
           const valid = new Map<string, Row>()
           const conflicts = new Set<string>()
           let partial = false
           let foreign = false
-          for (const row of rows.slice(0, 8)) {
+          for (const row of magpie ? rows : rows.slice(0, 8)) {
             if (row?.scope_key !== scopeKey) { foreign = true; continue }
             if (!Number.isSafeInteger(row.revision) || row.revision < 1 || typeof row.content !== 'string'
               || !row.content.trim() || Buffer.byteLength(row.content) > 32768 || credentialLike(row.content)) { partial = true; continue }
@@ -355,6 +359,8 @@ export class ExternalMemory {
             if (request.operation === 'read' && (row.source !== args[1] || row.revision !== args[2]
               || contentDigest(row.content) !== reference?.contentDigest)) throw denied()
             if (request.operation === 'query' && request.after && Buffer.compare(Buffer.from(row.source), Buffer.from(String(args[2]))) <= 0) throw denied()
+            if (magpie && (!row.source.startsWith('local:') || await read(row.source.slice(6), row.revision) !== row.content
+              || (await tx.get<{ scope: { kind: string } }>('product-memory', row.source.slice(6)))?.scope.kind !== 'shared')) continue
             const prior = valid.get(row.source)
             if (prior && (prior.content !== row.content || prior.revision !== row.revision)) conflicts.add(row.source)
             valid.set(row.source, row)
@@ -363,19 +369,19 @@ export class ExternalMemory {
           for (const row of valid.values()) {
             const invalidated = await tx.get<{ revision: number }>(grantKind, invalidationKey(scopeKey, row.source))
             if (conflicts.has(row.source) || invalidated && invalidated.revision >= row.revision
-              || row.source.startsWith('local:') && await read(row.source.slice(6), row.revision) !== row.content
-              || service.method === 'magpie-keyword' && (!row.source.startsWith('local:')
-                || (await tx.get<{ scope: { kind: string } }>('product-memory', row.source.slice(6)))?.scope.kind !== 'shared')) {
+              || !magpie && row.source.startsWith('local:') && await read(row.source.slice(6), row.revision) !== row.content) {
               partial = true
               continue
             }
             items.push({ source: row.source, revision: row.revision, content: row.content })
           }
           if (!items.length && (foreign || request.operation !== 'query')) throw denied()
+          const more = magpie ? items.length > 8 : rows.length === 9
+          if (more) items.splice(8)
           const references = items.map(({ source, revision, content }) => ({ source, revision, contentDigest: contentDigest(content) }))
           // Skip even withheld rows when paging so an entirely stale page cannot hide later live references.
-          const last = [...valid.keys()].at(-1)
-          const next = request.operation === 'query' && rows.length === 9 && last
+          const last = magpie ? items.at(-1)?.source : [...valid.keys()].at(-1)
+          const next = request.operation === 'query' && more && last
             ? { cursor: last, keywordDigest: digest(request.keyword) } : undefined
           const result = { references, ...next }
           const receipt = { ...grant.receipt!, completedAt: Date.now() }

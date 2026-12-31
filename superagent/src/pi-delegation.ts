@@ -90,8 +90,8 @@ export class PiDelegation {
     const operation: PiOperation = { id: digest([this.record.sessionId, id]), tool: name,
       parameterDigest: digest(args), startedAt: Date.now(), state: 'pending' }
     this.operations.push(operation)
-    await this.persist(this.usageCalls, this.operations, this.usage)
     try {
+      await this.persist(this.usageCalls, this.operations, this.usage)
       await this.check()
       // A failed write may have reached the workspace before the tool lost its acknowledgement.
       this.unsettled = name === 'write_file'

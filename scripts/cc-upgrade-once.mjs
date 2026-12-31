@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { stripVTControlCharacters } from 'node:util'
 
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_OS !== 'Linux' || process.platform !== 'linux'
   || !/^ID=ubuntu$/mu.test(readFileSync('/etc/os-release', 'utf8'))) throw new Error('Only run in Ubuntu GitHub Actions.')
@@ -31,6 +32,7 @@ async function serve() {
   const stats = { requests: { main: 0, worker: 0, router: 0, auxiliary: 0 }, requestedTools: {}, held: {},
     proxied: 0, errors: 0, jobCallbacks: 0, resumed: 0, corrected: 0 }
   const gate = Promise.withResolvers()
+  const approvals = new Map(['answer', 'contract', 'job'].map(name => [name, Promise.withResolvers()]))
   let upgraded = false
   http.createServer((request, response) => {
     stats.proxied++
@@ -47,6 +49,8 @@ async function serve() {
     if (request.url === '/counts') return json(stats)
     if (request.url === '/upgraded') { upgraded = true; return json(true) }
     if (request.url === '/release') { gate.resolve(); return json(true) }
+    const approval = approvals.get(request.url.slice('/approved/'.length))
+    if (request.url.startsWith('/approved/') && approval) { approval.resolve(); return json(true) }
     if (request.url.endsWith('/models')) return json({ data: [{ id: 'deepseek-flash', object: 'model' }] })
     if (!request.url.endsWith('/messages') || request.method !== 'POST') return response.writeHead(404).end()
     try {
@@ -55,14 +59,15 @@ async function serve() {
       const body = JSON.parse(raw)
       const tools = body.tools?.map(tool => tool.name) ?? []
       const role = tools.includes('delegate_work') ? 'main' : tools.includes('report_ready') ? 'worker'
-        : tools.some(name => /^(establish_work_plan|deliver_result|assign_worker|record_work_update)/u.test(name)) ? 'router' : 'auxiliary'
+        : tools.some(name => /^(establish_work_plan|deliver_result|assign_worker|record_work_update|acknowledge_attention_answer)/u.test(name)) ? 'router' : 'auxiliary'
       stats.requests[role]++
       const blocks = message => typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content ?? []
       const prompts = body.messages.map(message => message.role === 'user'
         ? blocks(message).filter(part => part.type === 'text').map(part => part.text).join('\n').trim() : '')
-      const index = prompts.findLastIndex((prompt, i) => prompt && !blocks(body.messages[i]).some(part => part.type === 'tool_result'))
+      const index = prompts.findLastIndex((prompt, i) => prompt && !/^(You are repeating the exact same tool call|Repeated tool call detected:)/u.test(prompt)
+        && (prompt.includes('CC new direction') || !blocks(body.messages[i]).some(part => part.type === 'tool_result')))
       const text = prompts[index] ?? ''
-      const taskLabel = text.match(/CC (?:stop|steer|correct|new direction|active|plan|job)|PREVIEW parallel delivery/u)?.[0]
+      const taskLabel = !text.includes('[Work update]') && text.match(/CC (?:stop|steer|correct|new direction|active|plan|job)|PREVIEW parallel delivery/u)?.[0]
       const completed = body.messages.slice(index + 1).flatMap(blocks).filter(part => part.type === 'tool_result').length
       const id = crypto.randomUUID()
       const invoke = (name, input) => ({ type: 'tool_use', id, name, input })
@@ -89,6 +94,8 @@ async function serve() {
         } else if (!completed && stats.requests.main === 1 && prompts.some(prompt => prompt.includes('PREVIEW parallel delivery'))) {
           block = await previewAcceptanceReply(body, 'PREVIEW parallel delivery', id)
         }
+      } else if (role === 'router' && tools.includes('acknowledge_attention_answer')) {
+        if (!completed) block = invoke('acknowledge_attention_answer', {})
       } else if (role === 'router') {
         const prompt = prompts.findLast(value => /Ready report:|Notification |Accepted original request:|requestedItems|Call record_work_update/u.test(value))
         block = await previewAcceptanceReply(body, prompt ?? text, id)
@@ -102,17 +109,27 @@ async function serve() {
           if (!upgraded) { hold('worker'); return }
           if (!completed) stats.resumed++
           block = [read('preview-beta.txt'), ready('preview-beta.txt')][completed]
+        } else if (upgraded && history.includes('Goal:\nPREVIEW wait for A approval.') && history.includes('Approve A')) {
+          const path = 'preview-alpha.txt'
+          if (completed === 3) await approvals.get('answer').promise
+          block = [invoke('write_file', { path, text: 'A approved and verified\n' }), read(path),
+            verify(path), verify(path), ready(path, true)][completed]
         } else if (history.includes('Goal:\nCC produce')) {
           const file = 'cc-contract.txt'
-          block = [invoke('write_file', { path: file, text: 'actual contract\n' }), read(file), verify(file), ready(file, true)][completed]
+          if (completed === 3) await approvals.get('contract').promise
+          block = [invoke('write_file', { path: file, text: 'actual contract\n' }), read(file),
+            verify(file), verify(file), ready(file, true)][completed]
         } else if (history.includes('Goal:\nCC consume')) {
           block = [read('cc-contract.txt'), ready('cc-contract.txt')][completed]
         } else if (history.includes('Goal:\nCC run a managed job')) {
           if (text.includes('Background job ') && text.includes('exit code 0')) {
             if (!completed) stats.jobCallbacks++
             block = [read('cc-job.txt'), ready('cc-job.txt')][completed]
-          } else if (!completed) block = invoke('start_shell', {
-            command: 'node -e "setTimeout(() => require(\'node:fs\').appendFileSync(\'cc-job.txt\', \'once\'), 1500)"' })
+          } else if (completed < 2) {
+            if (completed === 1) await approvals.get('job').promise
+            block = invoke('start_shell', {
+              command: 'node -e "setTimeout(() => require(\'node:fs\').appendFileSync(\'cc-job.txt\', \'once\'), 1500)"' })
+          }
         } else block = await previewAcceptanceReply(body, text, id)
       }
       if (block?.type === 'tool_use') stats.requestedTools[block.name] = (stats.requestedTools[block.name] ?? 0) + 1
@@ -261,6 +278,13 @@ async function exercise() {
         await api('operation-policy-save', { commandId: 'upgrade-' + action, expectedRevision: 0, level: 'global',
           capability: 'model-context', resource: route.destination, action, decision: 'allow', enabled: true })
       }
+      const directory = (await api('directory-options')).directories.find(row => row.root === '/workspace')
+      check(directory?.id, 'original isolated workspace')
+      saved.directory = directory.id
+      for (const action of ['read', 'write', 'shell']) {
+        await api('operation-policy-save', { commandId: 'upgrade-environment-' + action, expectedRevision: 0, level: 'global',
+          capability: 'environment', resource: directory.id, action, decision: action === 'shell' ? 'confirm' : 'allow', enabled: true })
+      }
       progress('operator confirmed the original model endpoint for legacy history, tools, results and recall')
     }
     const history = async (origin = direct) => (lastPage = await api('history', { conversationId, limit: 100 }, origin))
@@ -269,6 +293,22 @@ async function exercise() {
     const settled = (command, status = 'completed') => until(command + ' ' + status,
       async () => { const item = await receipt(command); return item?.status === status && item })
     const by = (page, goal) => page.works?.find(item => item.brief.goal === goal)
+    async function approveShell(label, goal) {
+      const pending = await until('one original shell approval for ' + label, async () => {
+        const work = by(await history(), goal)
+        if (!work?.control?.assignment) return
+        const { approvals } = await api('operation-approval-list')
+        return approvals.find(row => row.status === 'pending' && !row.stale && row.request.capability === 'environment'
+          && row.request.resource === saved.directory && row.request.action === 'shell' && row.request.risk === 'high'
+          && row.request.ticketId === work.receipt.ticketId && row.request.assignmentId === work.control.assignment.id
+          && row.request.generation === String(work.control.assignment.generation))
+      })
+      const result = await api('operation-approval-decide', { commandId: 'approve-' + label, approvalId: pending.id,
+        approved: true, reusable: false, policyRevision: pending.policyRevision, fingerprint: pending.fingerprint }, proxy)
+      check(result.approval.id === pending.id && result.approval.status === 'approved', 'exact approval ' + label)
+      await model('approved/' + label)
+      progress('confirmed one isolated shell operation for ' + label)
+    }
     const alpha = 'PREVIEW wait for A approval.'
     const beta = 'PREVIEW finish B independently.'
     const running = 'CC inspect preview-beta.txt'
@@ -377,6 +417,7 @@ async function exercise() {
         expectedDirectionVersion: work.control.ticketVersion, text: 'Approve A' }
       const first = await api('work-answer', answer, proxy)
       same(first.input.id, (await api('work-answer', answer)).input.id, 'same answer receipt')
+      await approveShell('answer', alpha)
       await until('A completes after answer', async () => ready(await history(), alpha))
       progress('successor resumed, one answer and result')
       const correcting = await send('correcting', 'CC correct')
@@ -402,6 +443,7 @@ async function exercise() {
       progress('queue replay, step 2 correction, steer and explicit stop')
       await send('dependency', 'CC plan')
       await settled('dependency')
+      await approveShell('contract', 'CC produce contract')
       await until('explicit dependencies', async () => {
         const page = await history()
         return ready(page, 'CC produce contract') && ready(page, 'CC consume contract')
@@ -409,6 +451,7 @@ async function exercise() {
       progress('dependent tickets both delivered')
       await send('background', 'CC job')
       await settled('background')
+      await approveShell('job', 'CC run a managed job and inspect cc-job.txt')
       await until('job returned to Worker', async () => ready(await history(), 'CC run a managed job and inspect cc-job.txt'))
     }
     if (phase === 'upgrade' || phase === 'restart') {
@@ -429,9 +472,11 @@ async function exercise() {
       if (saved.results) same(results, saved.results, 'no repeated delivery after restart')
       saved.results = results
       const counts = await model()
-      check(counts.jobCallbacks === 1 && counts.requestedTools.start_shell === 1 && counts.corrected === 1,
-        'one job launch, callback and correction')
-      progress('real files=4, managed job callback=1, six local recipients with one delivery attempt each')
+      const approvals = (await api('operation-approval-list')).approvals.filter(row => row.request.action === 'shell')
+      check(approvals.length === 3 && approvals.every(row => row.status === 'used' && !row.reusable), 'three consumed approvals')
+      check(counts.jobCallbacks === 1 && counts.requestedTools.start_shell === 2 && counts.corrected === 1,
+        'one blocked job request, one approved launch, one callback and one correction')
+      progress('real files=4, shell approvals used=3, managed job writes=1 callbacks=1, six local recipients with one delivery attempt each')
     }
     const stats = await model()
     check(stats.proxied > initial && !stats.errors, 'reverse proxy and mock')
@@ -462,7 +507,7 @@ async function run(phase, image, saved = {}) {
   do {
     const logs = docker(['logs', web])
     const output = logs.stdout + logs.stderr
-    login = output.replace(/\x1b\[[0-9;]*m/gu, '').match(/dsh web:\s+https?:\/\/[^\s/]+(\/\?token=[^\s)]+)/u)?.[1]
+    login = stripVTControlCharacters(output).match(/dsh web:\s+https?:\/\/[^\s/]+(\/\?token=[^\s)]+)/u)?.[1]
     if (login) {
       if (phase === 'upgrade' && !output.includes('previous Web profile retained')) throw new Error('No previous profile retained')
       break
