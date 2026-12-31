@@ -60,8 +60,9 @@ async function serve() {
       const blocks = message => typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content ?? []
       const prompts = body.messages.map(message => message.role === 'user'
         ? blocks(message).filter(part => part.type === 'text').map(part => part.text).join('\n').trim() : '')
-      const index = prompts.findLastIndex(Boolean)
+      const index = prompts.findLastIndex((prompt, i) => prompt && !blocks(body.messages[i]).some(part => part.type === 'tool_result'))
       const text = prompts[index] ?? ''
+      const taskLabel = text.match(/CC (?:stop|steer|correct|new direction|active|plan|job)|PREVIEW parallel delivery/u)?.[0]
       const completed = body.messages.slice(index + 1).flatMap(blocks).filter(part => part.type === 'tool_result').length
       const id = crypto.randomUUID()
       const invoke = (name, input) => ({ type: 'tool_use', id, name, input })
@@ -70,22 +71,24 @@ async function serve() {
       const hold = label => { stats.held[label] = (stats.held[label] ?? 0) + 1 }
       let block
       if (role === 'main') {
-        if (text === 'CC stop' || text === 'CC steer') { hold(text); return }
-        if (text === 'CC correct' && !completed) {
-          hold(text)
+        if (taskLabel === 'CC stop' || taskLabel === 'CC steer') { hold(taskLabel); return }
+        if (taskLabel === 'CC correct' && !completed) {
+          hold(taskLabel)
           await gate.promise
           block = invoke('read_work_evidence', { workItemId: 'unknown', kind: 'report' })
         } else if (text.includes('CC new direction')) {
           stats.corrected++
           block = { type: 'text', text: 'Correction received.' }
-        } else if (text === 'CC active' && !completed) {
+        } else if (taskLabel === 'CC active' && !completed) {
           block = invoke('delegate_work', { items: [task('CC inspect preview-beta.txt')] })
-        } else if (text === 'CC plan' && !completed) {
+        } else if (taskLabel === 'CC plan' && !completed) {
           block = invoke('delegate_work', { items: [task('CC produce contract', { ref: 'contract' }),
             task('CC consume contract', { dependsOn: [{ ref: 'contract', artifact: 'cc-contract.txt', condition: 'available' }] })] })
-        } else if (text === 'CC job' && !completed) {
+        } else if (taskLabel === 'CC job' && !completed) {
           block = invoke('delegate_work', { items: [task('CC run a managed job and inspect cc-job.txt')] })
-        } else if (text === 'PREVIEW parallel delivery') block = await previewAcceptanceReply(body, text, id)
+        } else if (!completed && stats.requests.main === 1 && prompts.some(prompt => prompt.includes('PREVIEW parallel delivery'))) {
+          block = await previewAcceptanceReply(body, 'PREVIEW parallel delivery', id)
+        }
       } else if (role === 'router') {
         const prompt = prompts.findLast(value => /Ready report:|Notification |Accepted original request:|requestedItems|Call record_work_update/u.test(value))
         block = await previewAcceptanceReply(body, prompt ?? text, id)

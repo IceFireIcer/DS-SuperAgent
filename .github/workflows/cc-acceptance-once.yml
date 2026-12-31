@@ -8,6 +8,25 @@ on:
 permissions:
   contents: read
 jobs:
+  desktop:
+    name: Electron Main, work and decision history
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - run: npm run build --prefix superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
+      - run: xvfb-run -a -s '-screen 0 1680x1050x24' node scripts/cc-electron-once.mjs
   upgrade:
     name: Published Linux volume upgrade and reverse proxy
     runs-on: ubuntu-24.04
@@ -63,7 +82,7 @@ jobs:
           - group: Concurrent Host epochs and PostgreSQL restart
             tests: host-lease host-process host-takeover host-takeover-process hosted-product-postgres
           - group: Paired Linux Worker runtimes
-            tests: worker-node-runtime worker-nodes worker-node-device
+            tests: worker-node-runtime worker-nodes worker-node-device worker-node-product
           - group: Remote device ranges, stop and recovery
             tests: remote-device-process remote-recovery remote-stop remote-execution remote-command runtime-health runtime-health-evidence work-blockers product-execution supervision-diagnostics
           - group: Original Main, direction and Job receipts
