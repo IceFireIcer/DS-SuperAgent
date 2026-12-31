@@ -35,6 +35,7 @@ import { workPlanOptions, validateWorkPlanOptions, type WorkPlanOptions } from '
 import type { TemplatePlan } from './work-templates.js'
 import { templateBudgetIn } from './usage-budgets.js'
 import { assertGoalItemsIn } from './goal-scope.js'
+import { planQuestionCurrentIn } from './work-plan-revisions.js'
 import { dependencyState, planFields, planInstructions, planReferences, resolvePlanReferences, validatePlan,
   type PlanRequirement, type WorkDependency } from './work-dependencies.js'
 
@@ -1811,6 +1812,10 @@ export class WorkDelegation {
   }
 
   private async isCurrent(notification: MainWorkNotification, transaction?: AsyncTx) {
+    if (notification.update.id.startsWith('plan-question:')) {
+      const check = (tx: AsyncTx) => planQuestionCurrentIn(tx, notification)
+      return transaction ? check(transaction) : this.options.storage.transaction(this.options.instanceId, check)
+    }
     if (notification.outcome?.status !== 'success') return true
     const { ticketId } = notification.receipt
     const { reportId } = notification.outcome
@@ -1993,7 +1998,9 @@ export class WorkDelegation {
       || receipt.ticketId !== ticketId || outcome && (outcome.workBriefId !== workBriefId || (outcome.workItemId ?? workBriefId) !== itemId
         || outcome.ticketId !== ticketId || outcome.status !== update.status)) return undefined
     // A sibling item can have an internally consistent receipt and the same Main reply text.
-    if (this.updateId(workBriefId, itemId, receipt, outcome, notice.followUps) !== updateId) return undefined
+    if (updateId.startsWith('plan-question:')) {
+      if (!await planQuestionCurrentIn(tx, notice)) return undefined
+    } else if (this.updateId(workBriefId, itemId, receipt, outcome, notice.followUps) !== updateId) return undefined
     const brief = await tx.get<MainWorkBrief>('work-brief', workBriefId)
     if (brief?.id !== workBriefId || brief.mainId !== mainId || brief.instanceId !== tx.instanceId) return undefined
     const split = await tx.get<MainWorkSplit>('work-split', workBriefId)

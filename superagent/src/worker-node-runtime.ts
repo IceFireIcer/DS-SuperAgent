@@ -25,7 +25,7 @@ interface NodeIndex {
 
 interface RunRecord {
   snapshot: WorkerNodeSnapshot
-  fingerprint: string
+  fingerprint?: string
   owner: string
   claim: string
   stopping?: boolean
@@ -89,6 +89,7 @@ export class NativeWorkerNode implements WorkerNodeRuntime {
   private readonly scope: string
   private readonly owner = randomUUID()
   private readonly live = new Map<string, ActiveTurn>()
+  private readonly unconfirmed = new Set<string>()
   private closed = false
 
   constructor(private readonly sessions: NativeSessions, private readonly storage: Storage,
@@ -138,13 +139,13 @@ export class NativeWorkerNode implements WorkerNodeRuntime {
       const index = await tx.get<NodeIndex>(kind, this.scope) ?? { hostEpoch: request.hostEpoch, active: [] }
       if (BigInt(request.hostEpoch) < BigInt(index.hostEpoch)) throw stale()
       const row = await tx.get<RunRecord>(kind, this.runKey(request.runId))
-      if (!row && action !== 'start') throw new CoreError('NOT_FOUND', 'No matching node run was accepted.')
+      if (!row && action !== 'start' && action !== 'stop') throw new CoreError('NOT_FOUND', 'No matching node run was accepted.')
       if (row && !isDeepStrictEqual({ ...workerNodeRun(row.snapshot), hostEpoch: request.hostEpoch }, workerNodeRun(request))) throw conflict()
       if (index.hostEpoch !== request.hostEpoch && (action === 'reply' || action === 'start' && row)) throw stale()
       const previous = index.hostEpoch
       index.hostEpoch = request.hostEpoch
       const result = await handle(tx, index, row)
-      if (action === 'start' || previous !== index.hostEpoch) {
+      if (action === 'start' || previous !== index.hostEpoch || action === 'stop' && !row) {
         if (!await tx.replace(kind, this.scope, index)) await tx.insert(kind, this.scope, index)
       }
       return result
@@ -153,7 +154,7 @@ export class NativeWorkerNode implements WorkerNodeRuntime {
 
   private view(row: RunRecord, epoch: string) {
     const view = { ...structuredClone(row.snapshot), hostEpoch: epoch }
-    if (view.state === 'running' && row.owner !== this.owner) {
+    if (view.state === 'running' && (row.owner !== this.owner || this.unconfirmed.has(view.runId))) {
       view.state = 'unknown'
       view.error = { code: 'UNKNOWN_OUTCOME', message: 'The original node process has not confirmed this turn ended.' }
     }
@@ -179,7 +180,7 @@ export class NativeWorkerNode implements WorkerNodeRuntime {
     const binding = digest([this.identity, run.ticketId, run.assignmentId, run.generation, this.endpoint, this.model])
     const accepted = await this.access(run, 'start', async (tx, index, existing) => {
       if (existing) {
-        if (existing.fingerprint !== fingerprint) throw conflict()
+        if (existing.fingerprint && existing.fingerprint !== fingerprint) throw conflict()
         return { snapshot: this.view(existing, hostEpoch), launch: existing.claim === claim }
       }
       const owner = await tx.get<string>(kind, sessionKey)
@@ -203,9 +204,10 @@ export class NativeWorkerNode implements WorkerNodeRuntime {
     if (accepted.launch) {
       const turn: ActiveTurn = { controller: new AbortController(), events: Promise.resolve(), done: Promise.resolve() }
       this.live.set(run.runId, turn)
-      turn.done = this.execute(turn, request, physicalSessionId).finally(() => this.live.delete(run.runId))
       // A failed final commit leaves the durable slot occupied. Never retry the model to recreate its receipt.
-      void turn.done.catch(() => {})
+      turn.done = this.execute(turn, request, physicalSessionId)
+        .catch(() => { this.unconfirmed.add(run.runId) })
+        .finally(() => this.live.delete(run.runId))
     }
     return accepted.snapshot
   }
@@ -216,11 +218,19 @@ export class NativeWorkerNode implements WorkerNodeRuntime {
 
   async stop(request: WorkerNodeRun) {
     const view = await this.access(request, 'stop', async (tx, index, row) => {
-      if (row!.snapshot.state === 'running' && !row!.stopping) {
-        row!.stopping = true
+      // A lost start acknowledgment and a delayed start packet are indistinguishable to the Host.
+      if (!row) {
+        const now = Date.now()
+        const snapshot: WorkerNodeSnapshot = { ...workerNodeRun(request), physicalSessionId: workerNodeSessionId(request),
+          state: 'stopped', startedAt: now, endedAt: now, pid: process.pid }
+        await tx.insert<RunRecord>(kind, this.runKey(request.runId), { snapshot, owner: this.owner, claim: randomUUID(), replies: {} })
+        return snapshot
+      }
+      if (row.snapshot.state === 'running' && !row.stopping) {
+        row.stopping = true
         await tx.replace(kind, this.runKey(request.runId), row)
       }
-      return this.view(row!, index.hostEpoch)
+      return this.view(row, index.hostEpoch)
     })
     this.live.get(request.runId)?.controller.abort(interrupted())
     return view
@@ -232,21 +242,24 @@ export class NativeWorkerNode implements WorkerNodeRuntime {
       || typeof request.error.code !== 'string' || !/^[A-Z][A-Z0-9_]{0,80}$/u.test(request.error.code))) throw invalid()
     const reply = digest([request.value ?? null, request.error ?? null])
     const view = await this.access(request, 'reply', async (tx, index, row) => {
-      const previous = Object.hasOwn(row!.replies, request.eventId) && row!.replies[request.eventId]
+      if (!row) throw conflict()
+      const previous = Object.hasOwn(row.replies, request.eventId) && row.replies[request.eventId]
       if (previous) {
         if (previous !== reply) throw conflict()
       } else {
-        const event = row!.snapshot.event
+        const event = row.snapshot.event
         if (!event || event.id !== request.eventId) throw conflict()
-        if ((row!.owner !== this.owner || row!.stopping) && !accounting(event)) throw interrupted()
+        if (row.owner !== this.owner && row.snapshot.state === 'running' || row.stopping && !accounting(event)) throw interrupted()
         if (event.kind === 'tool' && !request.error && typeof request.value !== 'string') throw invalid()
         if (event.kind === 'collect' && !request.error) checkInput(request.value)
         if (event.kind === 'reserve' && request.value != null && request.value !== event.request.requestId) throw conflict()
-        row!.replies[event.id] = reply
-        delete row!.snapshot.event
+        if (accounting(event) && request.error) throw new CoreError('UNKNOWN_OUTCOME', 'Reconcile the pending model charge before continuing.')
+        row.replies[event.id] = reply
+        delete row.snapshot.event
         await tx.replace(kind, this.runKey(request.runId), row)
+        if (row.snapshot.endedAt !== undefined) await this.release(tx, index, request.runId)
       }
-      return this.view(row!, index.hostEpoch)
+      return this.view(row, index.hostEpoch)
     })
     const waiter = this.live.get(request.runId)?.waiter
     if (waiter?.id === request.eventId) {
@@ -254,6 +267,11 @@ export class NativeWorkerNode implements WorkerNodeRuntime {
       else waiter.resolve(structuredClone(request.value))
     }
     return view
+  }
+
+  private async release(tx: AsyncTx, index: NodeIndex, runId: string) {
+    index.active = index.active.filter(item => item.runId !== runId)
+    await tx.replace(kind, this.scope, index)
   }
 
   private async owned(tx: AsyncTx, runId: string) {
@@ -365,10 +383,11 @@ export class NativeWorkerNode implements WorkerNodeRuntime {
       if (row.snapshot.state === 'completed' && result) row.snapshot.result = result
       if (row.snapshot.state === 'failed') row.snapshot.error = error ?? { code: 'TURN_TIMEOUT', message: 'The Worker node turn expired.' }
       await tx.replace(kind, key, row)
-      const index = await tx.get<NodeIndex>(kind, this.scope)
-      if (!index) throw conflict()
-      index.active = index.active.filter(item => item.runId !== runId)
-      await tx.replace(kind, this.scope, index)
+      if (!row.snapshot.event) {
+        const index = await tx.get<NodeIndex>(kind, this.scope)
+        if (!index) throw conflict()
+        await this.release(tx, index, runId)
+      }
     })
   }
 

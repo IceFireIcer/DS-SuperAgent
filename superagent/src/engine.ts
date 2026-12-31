@@ -5,6 +5,7 @@ import { linkIncidentTicket } from './proactive-incidents.js'
 import { resolveRouterCapabilities } from './router-capabilities.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { dependencyState, revisePlan, type PlanRevisionRequest } from './work-dependencies.js'
+import { dispatchPlanAction, type PlanActionEndpoint } from './work-plan-revisions.js'
 import type { UsageBudgets } from './usage-budgets.js'
 import { readWorkCheckpoints, recordWorkCheckpoint } from './work-checkpoints.js'
 import { ProductWorktrees, type WorktreeEndpoint } from './worktree.js'
@@ -3680,11 +3681,30 @@ export class Engine {
     return this.workDelegation.plan(binding.mainId, request.workBriefId)
   }
 
+  async planAction(endpoint: PlanActionEndpoint, request: Record<string, unknown>): Promise<unknown> {
+    const result = await dispatchPlanAction(endpoint, request, {
+      storage: this.storage, instanceId: this.instanceId, source: this.source, environments: this.environments,
+      effects: this.effects, sessions: this.sessions, roles: () => this.getRoleConfig(),
+      authorize: async (tx, conversationId, mainId) => {
+        await this.assertHostAdmissionIn(tx)
+        const { binding, index } = await this.conversationIndexIn(tx, conversationId)
+        if (!this.source.allowedActorIds.includes(this.source.actorId) || binding.mainId !== mainId
+          || !(await activeConversations(tx, await navigationScope(tx, this.source.actorId), [index])).length) {
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Open the original authorized Main conversation.')
+        }
+        if (endpoint !== 'work-plan-status' && this.processingPaused) throw new CoreError('EXECUTION_PAUSED', 'Resume planning first.')
+      },
+      attach: (tx, change) => this.inputs.attachMainFollowUp(tx, change),
+    })
+    if (endpoint !== 'work-plan-status') this.effects.wake()
+    return result
+  }
+
   async reviseMainWorkPlan(request: PlanRevisionRequest) {
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This plan is outside the current authorization.')
     }
-    return revisePlan(this.storage, request, { kind: 'authorized-main-actor', actorId: this.source.actorId,
+    const revised = await revisePlan(this.storage, request, { kind: 'authorized-main-actor', actorId: this.source.actorId,
       sourceInstanceId: this.source.sourceInstanceId }, async tx => {
       await this.assertHostAdmissionIn(tx)
       const { binding, index } = await this.conversationIndexIn(tx, request.conversationId ?? 'main')
@@ -3695,7 +3715,9 @@ export class Engine {
       if (this.processingPaused || await isExecutionPaused(tx, { workBriefId: request.workBriefId })) {
         throw new CoreError('EXECUTION_PAUSED', 'Resume the work before revising the plan.')
       }
-    })
+    }, (tx, change) => this.inputs.attachMainFollowUp(tx, change))
+    this.effects.wake()
+    return revised
   }
 
   async getMainWorkCard(request: MainAddress & { workItemId: string }): Promise<MainWorkCard> {

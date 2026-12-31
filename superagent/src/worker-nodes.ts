@@ -27,6 +27,7 @@ export interface WorkerNodeBinding extends WorkerNodeIdentity {
 
 interface Registration extends WorkerNodeBinding {
   label: string
+  lastContact: number
   status: 'active' | 'paused' | 'removed' | 'revoked'
   approvedRevision: number
   updatedAt: number
@@ -105,7 +106,7 @@ async function projectIn(tx: AsyncTx, projectId?: string) {
 }
 
 function binding(node: Registration): WorkerNodeBinding {
-  const { status: _status, label: _label, updatedAt: _at, approvedRevision: _approval, ...selected } = node
+  const { status: _status, label: _label, updatedAt: _at, lastContact: _contact, approvedRevision: _approval, ...selected } = node
   return selected
 }
 
@@ -113,6 +114,8 @@ function matches(pair: CheckedPair, node: WorkerNodeBinding) {
   return pair.pairingId === node.pairingId && pair.pairedAt === node.pairedAt && pair.environment.deviceId === node.deviceId
     && pair.environment.deviceIncarnation === node.deviceIncarnation && pair.environment.config.root === node.root
 }
+
+const contactKey = (id: string, deviceId: string, incarnation: string, pairedAt: number) => digest([id, deviceId, incarnation, pairedAt])
 
 function verified(node: WorkerNodeBinding, probe: Probe) {
   const { description, observed } = probe
@@ -170,7 +173,7 @@ export class WorkerNodes {
 
   private async confirmedAt(tx: AsyncTx, pair: CheckedPair, probe: Probe) {
     const { environment, pairedAt } = pair
-    const key = digest([environment.config.id, environment.deviceId, environment.deviceIncarnation, pairedAt])
+    const key = contactKey(environment.config.id, environment.deviceId!, environment.deviceIncarnation!, pairedAt)
     const prior = await tx.get<number>('runtime-device-health', key)
     const at = Math.max(prior ?? pairedAt, probe.observed ? probe.checkedAt : pairedAt)
     if (at !== prior && probe.observed) {
@@ -234,7 +237,11 @@ export class WorkerNodes {
       for (const node of await rows<Registration>(tx, 'worker-node')) {
         if (node.instanceId !== this.instanceId || node.actorId !== this.actorId || projectId && node.projectId !== projectId) continue
         const current = confirmed.get(node.environmentId)
-        const linked = current && matches(current.pair, node) ? current : undefined
+        let linked = current && matches(current.pair, node) ? current : undefined
+        if (linked && node.projectId && !projectId) {
+          const owner = await tx.get<Project>('workspace-registry', node.projectId)
+          if (!owner || !await this.pairIn(tx, node.environmentId, owner)) linked = undefined
+        }
         if (!linked && projectId) continue
         const probe = linked?.probe
         const authorized = !!probe && verified(node, probe)
@@ -252,9 +259,11 @@ export class WorkerNodes {
             sessionId: run.sessionId, state: run.state, startedAt: run.startedAt,
             settlesWhen: 'The original run confirms completion or cancellation and its pending effects are reconciled.' })
         }
+        const lastContact = linked?.lastContact ?? await tx.get<number>('runtime-device-health',
+          contactKey(node.environmentId, node.deviceId, node.deviceIncarnation, node.pairedAt)) ?? node.lastContact
         nodes.push({ nodeId: node.nodeId, revision: node.revision, label: node.label, projectId: node.projectId, status: node.status,
           environmentId: node.environmentId, deviceId: node.deviceId, deviceIncarnation: node.deviceIncarnation, root: node.root,
-          pairedAt: node.pairedAt, lastContact: linked?.lastContact ?? node.updatedAt, online: !!probe?.observed,
+          pairedAt: node.pairedAt, lastContact, online: !!probe?.observed,
           version: authorized ? probe.description!.status.version : undefined, engine: 'dsh', model: node.model, endpoint: node.endpoint,
           permissions: authorized ? node.permissions : [], capacity, selectable: !reason, reason, work })
       }
@@ -330,7 +339,7 @@ export class WorkerNodes {
           identity.environmentId, identity.pairingId, projectId ?? null])
         const previous = await tx.get<Registration>('worker-node', nodeId)
         if ((previous?.revision ?? 0) !== expectedRevision || previous?.status === 'revoked') throw conflict()
-        node = { ...identity, nodeId, revision, approvedRevision: revision, updatedAt, label: pair.label, status: 'active',
+        node = { ...identity, nodeId, revision, approvedRevision: revision, updatedAt, lastContact: probe.checkedAt, label: pair.label, status: 'active',
           pairedAt: pair.pairedAt, ...(projectId ? { projectId } : {}), model: status.model, endpoint: status.endpoint,
           permissions: probe.observed!.capabilities }
         await this.confirmedAt(tx, current, probe)
@@ -361,11 +370,15 @@ export class WorkerNodes {
       if (!pair || pair.environment !== environment || !environment.requestWorker) throw changed()
       return pair
     }
-    const pair = await this.storage.transaction(this.instanceId, check)
-    const probe = await this.probe(pair, signal)
-    if (!verified(node, probe)) throw new CoreError(probe.error ?? 'ENVIRONMENT_CHANGED', 'The Worker runtime could not be verified on the original node.')
     const current = await this.storage.transaction(this.instanceId, check)
-    if (pair.environment !== current.environment) throw changed()
+    // Poll and stop use the device's authenticated grant and exact run binding directly. A changed
+    // model route must not prevent reading an outstanding receipt or asking the old run to stop.
+    if (operation === 'start' || operation === 'reply') {
+      const probe = await this.probe(current, signal)
+      if (!verified(node, probe)) throw new CoreError(probe.error ?? 'ENVIRONMENT_CHANGED', 'The Worker runtime could not be verified on the original node.')
+      const refreshed = await this.storage.transaction(this.instanceId, check)
+      if (refreshed.environment !== current.environment) throw changed()
+    }
     const run = workerNodeRun(request)
     let wire: WorkerNodeRequest = run
     if (operation === 'start') {

@@ -24,12 +24,15 @@ async function until(check, reason) {
   assert.fail(reason)
 }
 
-async function fixture(t, plans) {
+async function fixture(t, plans, options = {}) {
   const files = new Map([[artifact, contract]])
-  const starts = []
+  const starts = [], updates = [], prompts = [], proposals = []
   const reports = Promise.withResolvers()
   const store = memoryStorage()
   const sessionStore = memoryStorage()
+  const held = Promise.withResolvers(), release = Promise.withResolvers()
+  const tasks = new Map()
+  let rotated = false
   const environment = {
     kind: 'local', config: { id: 'project', instanceId: address.instanceId, root: process.cwd(),
       allowedActorIds: ['alice'], permissions: ['read', 'write'], commands: {} },
@@ -38,6 +41,12 @@ async function fixture(t, plans) {
     async prepare() {
       return { cwd: process.cwd(), sanitize: text => text,
         async invoke(name, args) {
+          if (name === 'write_file' && options.writer) {
+            held.resolve()
+            await release.promise
+            files.set(args.path, args.text)
+            return { path: args.path }
+          }
           assert.equal(name, 'read_file')
           return { text: files.get(args.path) }
         },
@@ -51,48 +60,86 @@ async function fixture(t, plans) {
       }
     },
   }
-  async function* respond(options) {
-    const text = lastUserText(options)
-    const step = completedToolCount(options)
-    if (options.model === 'router') return yield* routerResponse(options)
-    if (options.model === 'main') {
+  async function* respond(request) {
+    const text = lastUserText(request)
+    const step = completedToolCount(request)
+    if (request.model === 'router') {
+      if (options.rotate && !rotated && step === 1 && request.tools.some(tool => tool.name === 'establish_work_plan')) {
+        rotated = true
+        yield { type: 'finish', reason: { kind: 'max-tokens' } }
+        return
+      }
+      if (!step && request.tools.some(tool => tool.name === 'submit_plan_revision')) proposals.push(request.sessionId)
+      return yield* routerResponse(request)
+    }
+    if (request.model === 'main') {
+      if (!step && text.startsWith('[Work update]')) updates.push(JSON.parse(text.split('\n').at(-1)))
       if (!step && plans[text]) return yield* toolResponse('delegate_work', { items: plans[text] })
       return yield* textResponse('Recorded.')
     }
-    const name = text.match(/Goal:\n([^\n]+)/u)?.[1]
+    const name = text.match(/Goal:\n([^\n]+)/u)?.[1] ?? tasks.get(request.sessionId)
+    tasks.set(request.sessionId, name)
+    prompts.push({ name, step, text })
     if (!step) {
       starts.push(name)
+      if (name === 'writer' && options.writer && text.includes('Goal:')) {
+        return yield* toolResponse('write_file', { path: artifact, text: contract })
+      }
+      return yield* toolResponse('read_file', { path: artifact })
+    }
+    if (name === 'writer' && options.writer && step === 1 && text.includes('Goal:')) return yield* toolResponse('read_file', { path: artifact })
+    if (name === 'subscriber' && step === 1 && text.includes('Goal:')) {
+      held.resolve()
+      await release.promise
       return yield* toolResponse('read_file', { path: artifact })
     }
     if (step === 1) {
       if (name === 'producer') await reports.promise
       return yield* toolResponse('report_ready', { result: 'Read the contract.', evidence: 'Read api.json.',
-        ...(name === 'producer' ? { artifacts: artifact } : {}) })
+        ...(name === 'producer' && !options.omitArtifact || options.measured?.includes(name) ? { artifacts: artifact } : {}) })
     }
     yield* textResponse('Finished.')
   }
   const native = await nativeContext(undefined, respond, {
     persistence: ctx => mountSessionPersistence(ctx, sessionStore, 'work-dependencies'),
   })
-  const sessions = new NativeSessions(native, { main: { provider: 'mock', model: 'main' },
-    router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
-  const engine = new Engine(store, address.instanceId, source, { scanIntervalMs: 25, retryDelayMs: 15 }, sessions, [environment])
+  let sessions, engine
+  async function open() {
+    sessions = new NativeSessions(native, { mainCwd: process.cwd(), main: { provider: 'mock', model: 'main' },
+      router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+    engine = new Engine(store, address.instanceId, source, { scanIntervalMs: 25, retryDelayMs: 15 }, sessions, [environment])
+    const { mainId } = await engine.openMain(address)
+    engine.effects.start()
+    return mainId
+  }
+  async function close() {
+    await engine.effects.stop()
+    await engine.shutdown()
+    await sessions.close()
+  }
   t.after(async () => {
     reports.resolve()
-    await engine.shutdown()
-    await engine.effects.stop()
-    await sessions.close()
+    release.resolve()
+    await close()
     await native.fiber.dispose()
   })
-  const { mainId } = await engine.openMain(address)
-  engine.effects.start()
-  const submit = async text => {
-    await engine.sendMainMessage({ ...address, commandId: text, text })
-    const card = await until(async () => (await engine.getMainConversation(address)).works?.find(item =>
-      plans[text].some(row => row.goal === item.brief.goal) && item.receipt.status === 'accepted'), 'Plan was not accepted')
-    return engine.getMainWorkPlan({ ...address, workBriefId: card.brief.id })
+  const mainId = await open()
+  const restart = async () => {
+    await close()
+    assert.equal(await open(), mainId)
+    return engine
   }
-  return { engine, submit, starts, reports, files, mainId }
+  const submit = async (text, conversationId = 'main') => {
+    const target = { ...address, conversationId }
+    await engine.sendMainMessage({ ...target, commandId: text, text, environmentId: 'project' })
+    const card = await until(async () => (await engine.getMainConversation(target)).works?.find(item =>
+      plans[text].some(row => row.goal === item.brief.goal) && item.receipt.status === 'accepted'), 'Plan was not accepted')
+    return until(async () => {
+      const plan = await engine.getMainWorkPlan({ ...target, workBriefId: card.brief.id })
+      return plan.status === 'accepted' && plan
+    }, 'Wait for the persisted plan and all Ticket links.')
+  }
+  return { engine, submit, starts, reports, files, mainId, held, release, updates, prompts, proposals, restart, environment }
 }
 
 for (const check of ['measured', 'unverified', 'failed']) {
@@ -120,10 +167,12 @@ for (const check of ['measured', 'unverified', 'failed']) {
 }
 
 test('cross-Main plan revisions reject a concurrent cycle and retain the previous valid revision', { timeout: 20000 }, async t => {
-  const { engine, submit, mainId } = await fixture(t, { first: [task('first')], second: [task('second')] })
+  const { engine, submit, mainId, restart } = await fixture(t, { first: [task('first')], second: [task('second')] })
+  const other = (await engine.createMainConversation({ instanceId: address.instanceId })).binding
   const left = await submit('first')
-  const right = await submit('second')
-  const revise = (plan, target, commandId) => engine.reviseMainWorkPlan({ ...address, mainId, commandId,
+  const right = await submit('second', other.conversationId)
+  const owner = plan => ({ ...address, mainId, ...(plan === left ? {} : { mainId: other.mainId, conversationId: other.conversationId }) })
+  const revise = (plan, target, commandId) => engine.reviseMainWorkPlan({ ...owner(plan), commandId,
     workBriefId: plan.workBriefId, expectedRevision: 1,
     reason: 'Use the contract before continuing.',
     items: plan.items.map(row => ({ workItemId: row.id, dependencies: [{ workItemId: target.items[0].id,
@@ -137,10 +186,161 @@ test('cross-Main plan revisions reject a concurrent cycle and retain the previou
   assert.equal(receipt.revision, 2)
   assert.deepEqual(await revise(accepted, target, accepted === left ? 'left' : 'right'), receipt)
   await assert.rejects(revise(accepted, target, 'stale'), { code: 'PLAN_REVISION_CONFLICT' })
-  const current = await engine.getMainWorkPlan({ ...address, workBriefId: accepted.workBriefId })
+  const current = await engine.getMainWorkPlan({ ...owner(accepted), workBriefId: accepted.workBriefId })
   assert.equal(current.revision, 2)
   assert.deepEqual(current.items[0].dependencies, [{ workItemId: target.items[0].id, artifact, condition: 'verified' }])
   await assert.rejects(engine.reviseMainWorkPlan({ ...address, mainId: 'other', commandId: 'other',
     workBriefId: accepted.workBriefId, expectedRevision: 2, reason: 'Read private work.',
     items: [{ workItemId: accepted.items[0].id, dependencies: [] }] }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  const restored = await restart()
+  const state = await restored.planAction('work-plan-status', { ...owner(accepted), workBriefId: accepted.workBriefId })
+  assert.equal(state.revision, 2)
+  assert.equal(state.last.id, receipt.id)
+  assert.ok(state.items[0].blocked)
+  assert.equal((await restored.getMainWorkPlan({ ...owner(target), workBriefId: target.workBriefId })).revision, 1)
+})
+
+test('a Router rollover and repeated sends do not release a missing artifact or dispatch the same item twice', { timeout: 20000 }, async t => {
+  const plans = { wait: [task('consumer', { dependsOn: [{ ref: 'api', artifact, condition: 'available' }] }),
+    task('producer', { ref: 'api' })] }
+  const { engine, mainId, submit, starts, reports, restart } = await fixture(t, plans, { rotate: true, omitArtifact: true })
+  const plan = await submit('wait')
+  const origin = { ...address, mainId, workBriefId: plan.workBriefId }
+  reports.resolve()
+  await until(async () => (await engine.getMainConversation(address)).works.some(row => row.brief.goal === 'producer'
+    && row.status === 'success'), 'The producer did not provide its report.')
+  await engine.effects.drain()
+  const replay = await submit('wait')
+  assert.deepEqual(replay.items.map(row => [row.id, row.ticketId]), plan.items.map(row => [row.id, row.ticketId]))
+  const state = await engine.planAction('work-plan-status', origin)
+  assert.equal(state.router.generation, 1)
+  const consumer = plan.items.find(row => row.goal === 'consumer')
+  assert.equal(state.items.find(row => row.workItemId === consumer.id).blocked, 'artifact-missing')
+  const next = await restart()
+  await next.effects.drain()
+  assert.equal((await next.conversation(consumer.ticketId)).assignments.length, 0)
+  assert.deepEqual(starts, ['producer'])
+})
+
+test('Router proposes one revision over a whole dependent chain and preserves unrelated delivery and identities', { timeout: 30000 }, async t => {
+  const uses = ref => ({ dependsOn: [{ ref, artifact, condition: 'available' }] })
+  const steps = [task('producer', { ref: 'api' }), task('client', { ref: 'client', ...uses('api') }),
+    task('test', uses('client')), task('copy')]
+  const { engine, mainId, submit, reports, starts, proposals, files, environment } = await fixture(t,
+    { stack: steps }, { measured: ['client'] })
+  const plan = await submit('stack')
+  const origin = { ...address, mainId, workBriefId: plan.workBriefId }
+  const find = name => plan.items.find(row => row.goal === name)
+  const producer = find('producer'), copy = find('copy')
+  const sent = async item => (await engine.getTicketDeliveries(item.ticketId)).filter(row => row.purpose === 'result' && row.state === 'sent')
+  reports.resolve()
+  await until(async () => (await sent(find('test'))).length && (await sent(copy)).length, 'The first chain did not finish.')
+  const beforeCopy = await sent(copy)
+  const versions = await engine.planAction('work-plan-status', origin)
+  assert.equal(versions.items.find(row => row.workItemId === find('test').id).requirements.length, 1)
+  files.set(artifact, 'stale')
+  const stale = await engine.planAction('work-plan-status', origin)
+  assert.equal(stale.items.find(row => row.workItemId === find('test').id).blocked, 'artifact-unavailable')
+  files.set(artifact, contract)
+  environment.config.permissions = ['write']
+  assert.equal((await engine.planAction('work-plan-status', origin)).items.find(row => row.workItemId === find('client').id).blocked,
+    'artifact-unavailable')
+  environment.config.permissions = ['read', 'write']
+  const request = { ...origin, commandId: 'restore-id', expectedRevision: 1, reason: 'Restore the id field.',
+    items: [{ workItemId: producer.id, dependencies: [], recheck: true }] }
+  await assert.rejects(engine.reviseMainWorkPlan({ ...request, commandId: 'expired-router',
+    router: { ...versions.router, generation: versions.router.generation + 1 } }), { code: 'STALE_ROUTER' })
+  const result = await engine.planAction('work-plan-propose', request)
+  assert.equal(result.revision, 2)
+  assert.deepEqual(await engine.planAction('work-plan-propose', request), result)
+  assert.equal(proposals.length, 1)
+  const affected = name => result.impact.find(row => row.workItemId === find(name).id)
+  assert.equal(affected('producer').scope, 'edited')
+  assert.equal(affected('client').scope, 'direct')
+  assert.equal(affected('test').scope, 'transitive')
+  assert.equal(affected('copy').action, 'retain')
+  assert.equal(affected('copy').directionVersion, 1)
+  assert.equal(affected('client').directionVersion, 2)
+  await until(async () => (await engine.conversation(find('test').ticketId)).reports.some(row => row.directionVersion === 2),
+    'The revised chain did not reach the second direction.')
+  assert.deepEqual(await sent(copy), beforeCopy)
+  assert.equal(starts.filter(name => name === 'copy').length, 1)
+  assert.equal(starts.filter(name => name === 'client').length, 2)
+  const current = await engine.planAction('work-plan-status', origin)
+  assert.equal(current.items.find(row => row.workItemId === find('client').id).dataVersion, 1)
+  const client = find('client')
+  const checkpoints = (await engine.getWorkCheckpoints(client.ticketId)).items
+  assert.ok(checkpoints.some(point => point.planRevision === 2 && point.directionVersion === 2))
+  assert.ok(checkpoints.some(point => point.planRevision === 1 && point.directionVersion === 1 && point.invalidated))
+})
+
+test('interface subscriptions reach the next Worker step, references stay silent, and revocation blocks old evidence', { timeout: 20000 }, async t => {
+  const { engine, mainId, submit, held, release, prompts } = await fixture(t, { memory: [task('subscriber'), task('copy')] })
+  const plan = await submit('memory')
+  const origin = { ...address, mainId, workBriefId: plan.workBriefId }
+  const item = plan.items.find(row => row.goal === 'subscriber')
+  const base = { instanceId: address.instanceId, workItemId: item.id }
+  await held.promise
+  const save = (commandId, text) => engine.saveProductMemory({ instanceId: address.instanceId, commandId,
+    scope: { kind: 'work', workItemId: item.id }, text })
+  const api = await save('interface', 'Use field user_id.')
+  const source = await save('reference', 'A reference only.')
+  const subscriptions = [{ kind: 'memory', id: api.id, mode: 'interface' }, { kind: 'memory', id: source.id, mode: 'reference' }]
+  const request = { ...origin, expectedRevision: 1, commandId: 'subscribe', workItemId: item.id, subscriptions }
+  await assert.rejects(engine.planAction('work-plan-subscribe', request), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await engine.grantProductWorkMemory({ ...base, commandId: 'allow', expectedRevision: 0, enabled: true })
+  await engine.planAction('work-plan-subscribe', request)
+  for (const row of [api, source]) {
+    await engine.correctProductMemory({ instanceId: address.instanceId, commandId: 'correct-' + row.id,
+      id: row.id, expectedRevision: 1, text: row === api ? 'Use field id.' : 'Another reference.' })
+  }
+  const status = async () => (await engine.planAction('work-plan-status', origin)).items.find(row => row.workItemId === item.id)
+  assert.equal((await status()).changes.length, 2)
+  release.resolve()
+  await until(async () => (await status()).subscriptions.some(row => row.received), 'The changed interface was not acknowledged.')
+  const notices = prompts.filter(row => row.step === 0 && row.text.startsWith('The subscribed interface changed.'))
+  assert.equal(notices.length, 1)
+  assert.ok(notices[0].text.includes(api.id))
+  assert.equal(notices[0].text.includes(source.id), false)
+  assert.deepEqual((await status()).changes.map(row => row.id), [source.id])
+  await engine.grantProductWorkMemory({ ...base, commandId: 'revoke', expectedRevision: 1, enabled: false })
+  assert.equal((await status()).blocked, 'subscription-revoked')
+  assert.equal((await status()).subscriptions, undefined)
+})
+
+test('two active Mains create one conflict question and only the original Main can authorize a new direction', { timeout: 20000 }, async t => {
+  const { engine, mainId, submit, updates, held, release } = await fixture(t, {
+    first: [task('writer'), task('copy')], second: [task('second')],
+  }, { writer: true })
+  const other = (await engine.createMainConversation({ instanceId: address.instanceId })).binding
+  const left = await submit('first')
+  const right = await submit('second', other.conversationId)
+  const writer = left.items.find(row => row.goal === 'writer')
+  const peer = right.items[0]
+  await held.promise
+  const first = { ...address, mainId, workBriefId: left.workBriefId }
+  const second = { ...address, mainId: other.mainId, conversationId: other.conversationId, workBriefId: right.workBriefId }
+  const conflict = (owner, a, b) => engine.planAction('work-plan-conflict', { ...owner, commandId: 'conflict-' + a.id,
+    workItemId: a.id, peerWorkItemId: b.id, expectedRevision: 1, peerRevision: 1, target: artifact })
+  const [a, b] = await Promise.all([conflict(first, writer, peer), conflict(second, peer, writer)])
+  assert.equal(a.id, b.id)
+  const owner = a.mainId === mainId ? first : second
+  const outside = owner === first ? second : first
+  await until(() => updates.find(row => row.update.id.startsWith('plan-question:')), 'No Main received the conflict question.')
+  const questions = updates.filter(row => row.update.id.startsWith('plan-question:'))
+  assert.deepEqual(questions.map(row => row.mainId), [owner.mainId])
+  assert.equal(questions[0].update.summary.includes('login contract'), false)
+  const request = { ...owner, conflictId: a.id, commandId: 'choose', expectedRevision: 1, expectedVersion: 1,
+    selectedWorkItemId: writer.id }
+  await assert.rejects(engine.planAction('work-plan-decide', { ...request, ...outside }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(engine.planAction('work-plan-decide', request), { code: 'RESOURCE_CONFLICT' })
+  release.resolve()
+  await until(async () => !(await engine.conversation(writer.ticketId)).resources?.length, 'The previous writer retained the target.')
+  const answer = await engine.planAction('work-plan-decide', request)
+  assert.equal(answer.version, 2)
+  assert.deepEqual(await engine.planAction('work-plan-decide', request), answer)
+  await assert.rejects(engine.planAction('work-plan-decide', { ...request, commandId: 'late', selectedWorkItemId: peer.id }),
+    { code: 'PLAN_REVISION_CONFLICT' })
+  assert.equal((await engine.planAction('work-plan-status', owner)).questions[0].version, 2)
+  assert.equal((await engine.planAction('work-plan-status', outside)).questions.length, 0)
 })

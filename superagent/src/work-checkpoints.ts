@@ -56,6 +56,7 @@ export interface WorkCheckpoint {
   workBriefId?: string
   workItemId?: string
   planItemIds: string[]
+  planRevision?: number
   plan: string
   dependencies: Dependency[]
   decision: string
@@ -121,7 +122,7 @@ export async function checkpointBasis(tx: AsyncTx, ticketId: string) {
     trigger.pathGrantVersion ?? null, trigger.pathGrants ?? [], trigger.capabilities ?? [], mandate, decision,
     link ?? null, item ?? null, split?.fingerprint ?? null])
   const environmentVersion = assignment?.environment && digest(assignment.environment)
-  return { ticket, trigger, intent, assignment, link, split, item, directionVersion: ticket.directionVersion ?? 1,
+  return { ticket, trigger, mandate, intent, assignment, link, split, item, directionVersion: ticket.directionVersion ?? 1,
     targetVersion, environmentVersion }
 }
 
@@ -207,7 +208,8 @@ export async function recordWorkCheckpoint(tx: AsyncTx, input: WorkCheckpointInp
     ...(assignment ? { assignmentId: assignment.id, generation: assignment.generation } : {}),
     ...(environmentVersion ? { environmentVersion } : {}),
     ...(link ? { workBriefId: link.workBriefId } : {}), ...(item ? { workItemId: item.id } : {}),
-    planItemIds: split?.itemIds ?? [], plan: summary(input.plan ?? inherited?.plan ?? item?.goal ?? trigger.text), dependencies,
+    planItemIds: split?.itemIds ?? [], ...(split ? { planRevision: split.revision ?? 1 } : {}),
+    plan: summary(input.plan ?? inherited?.plan ?? item?.goal ?? trigger.text), dependencies,
     decision: summary(input.decision ?? intent.reason), reason: summary(input.reason ?? failure ?? ticket.constraint?.reason ?? intent.reason),
     excluded: notes(input.excluded), evidence: notes([trigger.id, ticket.mandateId, ...(item ? [item.id] : []),
       ...(ready ? [report.id] : []), ...(attentionId ? [attentionId] : []), ...(input.evidence ?? [])]),

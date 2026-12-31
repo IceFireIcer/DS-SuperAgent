@@ -25,7 +25,7 @@ jobs:
           - group: Paired Linux Worker runtimes
             tests: worker-node-runtime worker-nodes worker-node-device
           - group: Remote device ranges, stop and recovery
-            tests: remote-device-process remote-recovery remote-stop remote-execution remote-command runtime-health runtime-health-evidence work-blockers
+            tests: remote-device-process remote-recovery remote-stop remote-execution remote-command runtime-health runtime-health-evidence work-blockers product-execution
           - group: Original Main, direction and Job receipts
             tests: same-turn-inputs jobs main-controls main-async-input main-followup input-recovery work-path-grants main-continuity main-session-reader
           - group: Dependencies, Worker messages and independent delivery

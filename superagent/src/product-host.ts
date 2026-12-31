@@ -15,6 +15,7 @@ import { executionEngineStatus } from './external-delegation.js'
 import { roleSettingsActivity } from './role-settings.js'
 import { workControlFields } from './work-control.js'
 import { worktreeFields } from './worktree.js'
+import { planActionFields, type PlanActionEndpoint } from './work-plan-revisions.js'
 import { integrationFields } from './work-writeback.js'
 import { verificationFields } from './work-verification.js'
 import { checkDeliveryReceipt, deliverySourceGrant, readDeliveryReview, type DeliveryReviewCommand, type DeliveryReviewOptions,
@@ -244,7 +245,8 @@ const workBoardFields: Record<string, readonly string[]> = {
   'worker-observation': workerObservationFields,
   'work-follow-up': ['instanceId', 'conversationId', 'commandId', 'workItemId', 'ticketId', 'text', 'expectedTicketVersion', 'expectedGeneration'],
   'work-plan-read': ['instanceId', 'conversationId', 'workBriefId'],
-  'work-plan-revise': ['instanceId', 'conversationId', 'mainId', 'commandId', 'workBriefId', 'expectedRevision', 'reason', 'items'],
+  'work-plan-revise': ['instanceId', 'conversationId', 'mainId', 'commandId', 'workBriefId', 'expectedRevision', 'reason', 'items', 'router'],
+  ...planActionFields,
 }
 const scheduledTaskFields: Record<string, readonly string[]> = {
   'scheduled-task-list': ['instanceId'],
@@ -2140,6 +2142,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'worker-observation') return engine!.observeWorker(payload as unknown as WorkerObservationRequest, client?.id)
         if (endpoint === 'work-members') return engine!.mainWorkMembers({ instanceId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }, client?.id)
+        if (Object.hasOwn(planActionFields, endpoint)) return engine!.planAction(endpoint as PlanActionEndpoint, payload)
         if (endpoint === 'work-plan-read') return engine!.getMainWorkPlan({ instanceId,
           conversationId: payload.conversationId as string, workBriefId: payload.workBriefId as string })
         if (endpoint === 'work-plan-revise') return engine!.reviseMainWorkPlan({ ...payload, instanceId, commandId } as unknown as import('./work-dependencies.js').PlanRevisionRequest)

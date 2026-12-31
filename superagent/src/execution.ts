@@ -5,7 +5,7 @@ import { digest } from './operation-approval.js'
 import { hostLeaseKey, type HostLeaseRecord } from './host.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { assertWorktreeAssignmentIn } from './worktree.js'
-import { assertDependencies, dependencyState, pinDependencies, verifyDependencyFiles } from './work-dependencies.js'
+import { assertDependencies, dependencyInputs, dependencyState, measureDependencies, pinDependencies, verifyDependencyFiles } from './work-dependencies.js'
 import { workerMessageTools } from './worker-messages.js'
 import { applyWorkerProfile, selectedWorkerIn, type WorkerProfileEntry } from './worker-profiles.js'
 import { recoverWorkCheckpoint } from './checkpoint-recovery.js'
@@ -1403,7 +1403,7 @@ export class Execution {
     }
     if (!await verifyDependencyFiles(gate.dependencies, this.environments, this.instanceId)) return 'waiting' as const
     const admitted = await this.storage.transaction(this.instanceId, async transaction => {
-      await assertDependencies(transaction, ticketId, gate.dependencies)
+      await pinDependencies(transaction, ticketId, gate.dependencies)
       let assignment = await transaction.get<Assignment>('assignment', ticketId)
       if (request.assignmentId && assignment?.id !== request.assignmentId) return { outcome: 'stale' as const }
       if (!inputId && assignment?.state === 'ended') return { outcome: 'stale' as const }
@@ -2585,7 +2585,7 @@ export class Execution {
           },
         } } : {}),
         directionVersion: input?.directionVersion ?? point?.directionVersion,
-        ...(!status && !trigger.proactive ? { stepInputs } : {}),
+        ...(!status && !trigger.proactive ? { stepInputs: dependencyInputs(this.storage, this.instanceId, assignment, stepInputs) } : {}),
         onForkPrepared: async (sessionId, throughSeq, timing) => {
           if (reported || askedAttention || handedBack) return
           await this.storage.transaction(this.instanceId, tx => prepareWorkerHandoff(tx, assignment, sessionId, throughSeq, timing, input?.id))
@@ -2797,12 +2797,13 @@ export class Execution {
             throw new CoreError('ARTIFACT_BUDGET', 'The proactive Ticket artifacts exceed the rule byte budget.')
           }
         }
+        const dependencyProof = await measureDependencies(this.storage, this.instanceId, this.environments, ticketId)
         return this.storage.transaction(this.instanceId, async transaction => {
           if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
           const current = await transaction.get<Assignment>('assignment', ticketId)
           if (current?.id !== assignment.id || current.generation !== assignment.generation || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The reporting Assignment is no longer current.')
           if (await operationBlockedIn(transaction, ticketId)) throw new CoreError('OPERATION_BLOCKED', 'Verify the external result before reporting ready.')
-          await assertDependencies(transaction, ticketId)
+          await assertDependencies(transaction, ticketId, dependencyProof)
           if (await this.writes.pendingIn(transaction, ticketId)) throw new CoreError('UNKNOWN_OUTCOME', 'Confirm the write has finished before reporting ready.')
           if (await mcpBlockIn(transaction, ticketId)) throw new CoreError('MCP_OUTCOME_UNKNOWN', 'Reconcile the original MCP request before reporting ready.')
           const existing = await transaction.get<ReadyReport>('report', ticketId)

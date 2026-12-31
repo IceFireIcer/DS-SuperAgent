@@ -6,6 +6,7 @@ import { operationBlockedIn } from './operation-receipts.js'
 import { resultReviewVersion } from './result-review.js'
 import type { AsyncTx } from './storage.js'
 import { checkpointBasis } from './work-checkpoints.js'
+import { dependencyState } from './work-dependencies.js'
 import type { MainWorkBrief, MainWorkItem } from './work-delegation.js'
 import type { ReadyReport } from './execution.js'
 import { digest, git, readContent, repository } from './worktree-files.js'
@@ -49,6 +50,7 @@ export async function currentResultIn(tx: AsyncTx, brief: MainWorkBrief, itemId:
     || basis.assignment?.state !== 'ended' || basis.intent.reason !== 'ready-report' || basis.intent.state !== 'ready'
     || await checkpointBlocker(tx, basis) || await targetStatus(tx, basis.trigger)
     || await isExecutionPaused(tx, { ticketId: link.ticketId }) || await operationBlockedIn(tx, link.ticketId)) return
+  if ((await dependencyState(tx, link.ticketId)).blocked) return
   if (brief.isolation) {
     const { byRef, baselineId } = brief.isolation
     const ref = basis.item.ref

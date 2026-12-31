@@ -205,3 +205,60 @@ test('a denied budget and a rejected before-model decision are both fail-closed 
   assert.equal(outcome.snapshot.error.code, 'STALE_ASSIGNMENT')
   assert.equal(calls.length, 0)
 })
+
+test('a stop arriving before its start permanently fences the delayed run identity', async t => {
+  const { runtime, request, calls } = await fixture(t, function* () { yield* textResponse('Unexpected.') })
+  await assert.rejects(runtime.poll(run), { code: 'NOT_FOUND' })
+  const stopped = await runtime.stop(run)
+  assert.equal(stopped.state, 'stopped')
+  assert.deepEqual(await runtime.start(request), stopped)
+  assert.deepEqual(await runtime.stop(run), stopped)
+  assert.equal((await runtime.status()).capacity.active, 0)
+  assert.equal(calls.length, 0)
+})
+
+test('an interrupted model settlement survives shutdown with the original usage and no second launch', async t => {
+  const { runtime, request, sessions, storage, calls } = await fixture(t, function* () { yield* textResponse('Checked.', usage) })
+  await runtime.start(request)
+  for (const kind of ['delivered', 'reserve', 'before-model']) {
+    const snapshot = await next(runtime)
+    assert.equal(snapshot.event.kind, kind)
+    await answer(runtime, snapshot)
+  }
+  const settlement = await next(runtime)
+  assert.equal(settlement.event.kind, 'settle')
+  assert.equal(settlement.event.usage.totalTokens, 7)
+  await runtime.close()
+  const restored = new NativeWorkerNode(sessions, storage, identity)
+  t.after(() => restored.close())
+  const observed = await restored.poll({ ...run, hostEpoch: '10' })
+  assert.equal(observed.state, 'stopped')
+  assert.deepEqual(observed.event, settlement.event)
+  assert.equal((await restored.status()).capacity.active, 1)
+  await assert.rejects(restored.reply({ ...workerNodeRun(observed), eventId: settlement.event.id,
+    error: { code: 'UNAVAILABLE', message: 'Billing unavailable.' } }), { code: 'UNKNOWN_OUTCOME' })
+  assert.deepEqual((await restored.poll(workerNodeRun(observed))).event, settlement.event)
+  await answer(restored, observed)
+  await answer(restored, observed)
+  assert.equal((await restored.status()).capacity.active, 0)
+  assert.equal((await restored.poll(workerNodeRun(observed))).event, undefined)
+  assert.equal(calls.length, 1)
+})
+
+test('a missing terminal write stays unknown, holds the slot and cannot replay model or tool side effects', async t => {
+  const { runtime, request, storage, calls } = await fixture(t, function* () { yield* textResponse('Done.', usage) })
+  const transaction = storage.transaction.bind(storage)
+  storage.transaction = (instanceId, runTransaction) => transaction(instanceId, async tx => runTransaction({ ...tx,
+    async replace(kind, key, value) {
+      if (kind === 'worker-node-session' && value.snapshot?.state === 'completed') throw new Error('Terminal commit interrupted.')
+      return tx.replace(kind, key, value)
+    },
+  }))
+  await runtime.start(request)
+  const outcome = await drive(runtime)
+  assert.equal(outcome.snapshot.state, 'unknown')
+  assert.equal(outcome.snapshot.error.code, 'UNKNOWN_OUTCOME')
+  assert.equal((await runtime.start(request)).state, 'unknown')
+  assert.equal((await runtime.status()).capacity.active, 1)
+  assert.equal(calls.length, 1)
+})

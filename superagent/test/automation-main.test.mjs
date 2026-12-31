@@ -211,7 +211,12 @@ test('a goal runs one exact measurable check through the product Main, Router an
       return view.rounds[0]?.handoffId && view
     })
     const address = { conversationId: active.owner.conversationId }
-    await until('the Worker result in the goal Main', async () => (await call('history', address)).works.some(item => item.outcome?.status === 'success'))
+    await until('the Worker result and its delivery in the goal Main', async () => {
+      const page = await call('history', address)
+      return page.works.some(item => item.outcome?.status === 'success'
+        && page.messages.some(message => message.workUpdate?.updateId === item.update?.id && item.update?.status === 'success')
+        && item.progress?.report?.id === item.outcome.reportId && item.progress.deliveries.some(receipt => receipt.state === 'sent'))
+    })
     const board = await call('work-board', { ...address, scope: 'all', workspaceId: target.workspaceId })
     assert.equal(board.items.length, 1)
     assert.equal(board.items[0].resultReview.verification, 'passed')
