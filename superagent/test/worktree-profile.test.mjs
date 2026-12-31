@@ -58,6 +58,11 @@ test('the mounted product profile creates from one immutable selected baseline t
   const requests = [], models = [], prompts = [], failures = []
   const items = ['left', 'right'].map(ref => ({ ref, goal: ref, constraints: 'Use the selected checkout only.',
     acceptanceCriteria: 'Read the selected working version.' }))
+  const task = ref => ({ ref, goal: ref, constraints: 'Preserve unrelated edits.', acceptanceCriteria: 'Verify the published interface.' })
+  const depends = ref => [{ ref, artifact: ref + '.txt', condition: 'available' }]
+  const chain = [task('schema'), { ...task('api'), dependsOn: depends('schema') },
+    { ...task('tests'), dependsOn: depends('api') }, task('copy')]
+  const resolvers = [], repairs = []
   native = await nativeContext(join(root, 'sessions'), function* (input) {
     // The mounted sandbox adds a user-context reminder after the original task on every model step.
     const request = { ...input, messages: input.messages.filter(message => message.role !== 'user'
@@ -71,7 +76,33 @@ test('the mounted product profile creates from one immutable selected baseline t
     if (request.model === 'router') return yield* routerResponse(request)
     if (request.model === 'main') {
       if (!step && text === 'Start both') return yield* toolResponse('delegate_work', { items })
+      if (!step && text === 'Build the interface') return yield* toolResponse('delegate_work', { items: chain })
+      if (!step && text.startsWith('Repair retained work items')) {
+        repairs.push(text)
+        return yield* toolResponse('delegate_work', { items: [task('repair')] })
+      }
       return yield* textResponse('Recorded.')
+    }
+    if (request.tools?.some(tool => tool.name === 'resolve_file')) {
+      if (!step) {
+        resolvers.push(request.sessionId)
+        return yield* toolResponse('resolve_file', { text: 'api + tests' })
+      }
+      return yield* textResponse('Submitted the merge for verification.')
+    }
+    const name = text.match(/Goal:\n(schema|api|tests|copy|repair)/u)?.[1]
+    if (name) {
+      const shared = name === 'api' || name === 'tests'
+      if (!step) return yield* toolResponse('write_file', { path: name + '.txt', text: name + ' output' })
+      if (shared && step === 1) return yield* toolResponse('write_file', { path: 'base.txt', text: name })
+      if (step === (shared ? 2 : 1)) {
+        const check = 'const fs=require(\'node:fs\');process.exit(!fs.existsSync(\'schema.txt\')&&[\'api\',\'tests\',\'copy\',\'repair\']'
+          + '.every(s=>fs.readFileSync(s+\'.txt\',\'utf8\')===s+\' output\')?0:1)'
+        return yield* toolResponse('run_shell', { command: name === 'repair' ? 'node -e "' + check + '"' : 'node -e "process.exit(0)"' })
+      }
+      if (step === (shared ? 3 : 2)) return yield* toolResponse('report_ready', { result: name + ' tested.',
+        evidence: 'Verified the actual files.', artifacts: name + '.txt' + (shared ? '\nbase.txt' : '') })
+      return yield* textResponse('Done.')
     }
     const ref = text.match(/Goal:\n(left|right)/u)?.[1]
     if (!step) {
@@ -192,6 +223,77 @@ test('the mounted product profile creates from one immutable selected baseline t
   const rolledBack = await rollback()
   assert.deepEqual((await rollback()).receipts, rolledBack.receipts)
   await assert.rejects(text(repo, 'right.txt'), { code: 'ENOENT' })
+  assert.equal(git(repo, 'show', ':omitted'), 'private stage')
+  assert.equal(git(repo, 'rev-list', '--count', '--all'), '2')
+  const pinned = await call('worktree-baseline', { environmentId, commandId: 'chain-base' })
+  await call('send', { commandId: 'chain', text: 'Build the interface', environmentId, isolation: { kind: 'worktree', baselineId: pinned.id } })
+  const completed = await until(async () => {
+    const { works } = await call('history')
+    const rows = works.filter(row => chain.some(item => item.goal === row.brief.goal))
+    return rows.length === 4 && rows.every(row => row.status === 'success') && rows
+  }, () => JSON.stringify({ prompts: prompts.slice(-12), failures: failures.slice(-4) }))
+  const branch = { ...address, workBriefId: completed[0].brief.id }
+  const member = goal => completed.find(row => row.brief.goal === goal).brief.workItemId
+  const compare = commandId => call('work-integration-preview', { ...branch, commandId })
+  const apply = (row, commandId, mode, selection) => call('work-integration-apply', { ...branch, commandId, mode,
+    previewId: row.id, expectedVersion: row.version, ...(selection ? { selection } : {}) })
+  await writeFile(join(repo, 'base.txt'), 'personal conflict')
+  const userConflict = await compare('personal')
+  assert.equal(userConflict.changes.find(row => row.path === 'base.txt').conflict, 'user')
+  await writeFile(join(repo, 'base.txt'), 'later')
+  const initialChain = await compare('workers')
+  const common = initialChain.changes.find(row => row.path === 'base.txt')
+  assert.equal(common.conflict, 'workers')
+  assert.equal(common.overlap, true)
+  await assert.rejects(apply(initialChain, 'no-grant', 'autonomous'), { code: 'OPERATION_NOT_AUTHORIZED' })
+  assert.equal(resolvers.length, 0)
+  for (const capability of ['work-integration', 'work-verification']) {
+    await call('operation-policy-save', { commandId: capability, id: capability, expectedRevision: 0, level: 'global',
+      capability, resource: '*', action: '*', decision: 'allow' })
+  }
+  const check = (row, commandId, refs, checks) => call('work-verify', { ...branch, commandId, kind: 'query', phase: 'candidate',
+    itemIds: refs.map(member), checks, previewId: row.id, expectedVersion: row.version })
+  const refs = chain.map(item => item.ref)
+  const checks = refs.map(ref => ({ itemId: member(ref), kind: 'source', path: ref + '.txt', expected: ref + ' output' }))
+  assert.equal((await check(initialChain, 'checked-files', refs, checks)).passed, true)
+  const automatic = await apply(initialChain, 'automatically-write', 'collaborative')
+  assert.equal(automatic.receipts.length, 4)
+  assert.ok(automatic.receipts.every(row => row.mode === 'collaborative' && row.approval && !row.approval.startsWith('main:')))
+  assert.deepEqual(automatic.waiting, [{ path: 'base.txt', reason: 'workers' }])
+  assert.equal(await text(repo, 'base.txt'), 'later')
+  const conflict = await compare('after-independent')
+  const proposal = await apply(conflict, 'resolve', 'autonomous')
+  assert.equal(proposal.status, 'awaiting-verification')
+  assert.deepEqual(resolvers, [proposal.sessionId])
+  assert.equal((await apply(conflict, 'resolve', 'autonomous')).id, proposal.id)
+  assert.equal(resolvers.length, 1)
+  const authors = ['api', 'tests']
+  const merged = expected => authors.map(name => ({ kind: 'source', itemId: member(name), path: 'base.txt', expected }))
+  assert.equal((await check(proposal, 'wrong', authors, merged('wrong'))).passed, false)
+  await assert.rejects(apply(proposal, 'failed-review', 'autonomous', [common.id]), { code: 'VERIFICATION_REQUIRED' })
+  assert.equal(await text(repo, 'base.txt'), 'later')
+  assert.equal((await check(proposal, 'verified', authors, merged('api + tests'))).passed, true)
+  const integrated = await apply(proposal, 'verified-write', 'autonomous', [common.id])
+  assert.equal(integrated.receipts[0].mode, 'autonomous')
+  assert.equal(await text(repo, 'base.txt'), 'api + tests')
+  for (const id of ['work-integration', 'work-verification']) {
+    await call('operation-policy-delete', { commandId: 'done-' + id, id, expectedRevision: 1 })
+  }
+  const impact = await call('work-integration-undo-preview', { ...branch, commandId: 'remove-schema', previewId: initialChain.id,
+    itemIds: [member('schema')] })
+  assert.deepEqual(impact.undo.direct, [member('api')])
+  assert.deepEqual(impact.undo.transitive, [member('tests')])
+  assert.deepEqual(impact.changes.map(row => row.path).sort(), ['api.txt', 'schema.txt', 'tests.txt'])
+  const keep = () => call('work-integration-undo', { ...branch, commandId: 'keep-and-repair', previewId: impact.id,
+    expectedVersion: impact.version, choice: 'retain-repair', selection: [impact.changes.find(row => row.path === 'schema.txt').id] })
+  const retained = await keep()
+  assert.equal(retained.receipts.length, 1)
+  assert.deepEqual((await keep()).receipts, retained.receipts)
+  await until(async () => (await call('history')).works.some(row => row.brief.goal === 'repair' && row.status === 'success'),
+    () => JSON.stringify({ prompts: prompts.slice(-12), failures: failures.slice(-4) }))
+  assert.equal(repairs.length, 1)
+  await assert.rejects(text(repo, 'schema.txt'), { code: 'ENOENT' })
+  for (const name of ['api', 'tests', 'copy', 'repair']) assert.equal(await text(repo, name + '.txt'), name + ' output')
   assert.equal(git(repo, 'show', ':omitted'), 'private stage')
   assert.equal(git(repo, 'rev-list', '--count', '--all'), '2')
   await call('worktree-revoke', { commandId: 'revoke', baselineId: baseline.id })

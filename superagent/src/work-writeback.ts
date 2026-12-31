@@ -79,7 +79,7 @@ export interface IntegrationPreview {
   targets: IntegrationTarget[]
   undo?: { originalId: string; direct: string[]; transitive: string[]; requested: string[]; effects: UndoEffect[] }
 }
-interface UndoEffect {
+export interface UndoEffect {
   id: string
   itemId: string
   action: string

@@ -20,7 +20,8 @@ if (process.argv[2] !== '--isolated') {
   assert.equal(process.platform, 'linux')
   assert.equal(process.arch, 'x64')
   assert.ok(process.getuid() > 0)
-  execFileSync('npm', ['install', '--no-save', '--ignore-scripts', '--package-lock=false', '--no-fund', '--no-audit',
+  // Keep the checked-in Cordis family together when adding the published providers.
+  execFileSync('npm', ['install', '--no-save', '--ignore-scripts', '--no-fund', '--no-audit',
     '--prefer-offline', ...packages], { cwd: project, stdio: 'inherit', timeout: 240000 })
   const root = await mkdtemp(join(tmpdir(), 'cc-engines-'))
   const helper = [

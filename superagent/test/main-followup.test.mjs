@@ -173,8 +173,9 @@ test('an explicit Main follow-up changes only the named original work item and r
   try {
     await until(async () => {
       const page = await engine.getMainConversation({ instanceId: 'personal' })
-      return page.works.filter(work => work.outcome?.status === 'success').length === 2
-    }, 'both initial results')
+      return page.works.filter(work => work.outcome?.status === 'success'
+        && work.progress?.deliveries.some(delivery => delivery.state === 'sent')).length === 2
+    }, 'both initial result deliveries before reopening the ended Ticket')
   } catch (error) {
     console.error(JSON.stringify({
       workerTurns,

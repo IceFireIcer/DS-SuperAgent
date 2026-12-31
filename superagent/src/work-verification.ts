@@ -270,7 +270,9 @@ export async function revalidateCandidate(access: IntegrationAccess, payload: Re
       || !record.checks.some(check => check.itemId === source.itemId && (!('path' in check) || check.path === row.path))))) {
     throw new CoreError('VERIFICATION_REQUIRED', 'Check every selected contributor and candidate file before automatic writeback.')
   }
-  const current = await prepareVerification(access, { ...payload, kind: record.kind, checks: record.checks, phase: 'candidate', itemIds: items })
+  const current = await prepareVerification(access, { ...payload, kind: record.kind, checks: record.checks,
+    ...(record.previewId ? { previewId: record.previewId, expectedVersion: record.previewVersion } : {}),
+    phase: 'candidate', itemIds: items })
   if (current.evidenceVersion !== record.evidenceVersion) throw changed()
 }
 
