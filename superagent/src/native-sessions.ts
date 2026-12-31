@@ -7,7 +7,7 @@ import { contextEndpoint, RoleContextAccess } from './role-context.js'
 import { WorkerModelRouting, type PoolRequest } from './worker-model-pool.js'
 import { prepareContextRecall } from './context-recall.js'
 import type { CapabilityLifecycle } from './capability-lifecycle.js'
-import type { UsageBudgets, UsageBudgetScope } from './usage-budgets.js'
+import type { UsageBudgets, UsageBudgetRequest, UsageBudgetScope } from './usage-budgets.js'
 import type { ContextCompaction, ContextCheckpointInput } from './context-compaction.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AdmittedPromptContentPart } from '@deepseek-ai/dsh-attachment'
@@ -59,7 +59,15 @@ export interface StepInputs {
   validate(): Promise<void>
   requested(receipt: StepReceipt): Promise<void>
 }
+/** A paired Worker reserves and settles each actual model attempt with its owning Host. */
+export interface NativeWorkerDispatch {
+  reserve(request: UsageBudgetRequest): Promise<void>
+  beforeModel(requestId: string): Promise<void>
+  cancel(requestId: string): Promise<void>
+  settle(requestId: string, usage: SessionTokenUsage | undefined, durationMs: number): Promise<void>
+}
 export interface NativeSessionRequest {
+  workerDispatch?: NativeWorkerDispatch
   stepInputs?: StepInputs
   configuredCapabilities?: readonly { kind: 'skill' | 'mcp'; name: string }[]
   directionVersion?: number | undefined
@@ -575,6 +583,9 @@ export class NativeSessions {
   }
 
   run(request: NativeSessionRequest) {
+    if (request.workerDispatch && (request.role !== 'worker' || request.modelPool)) {
+      return Promise.reject(new CoreError('INVALID_INPUT', 'Node dispatch requires a fixed Worker model.'))
+    }
     const provider = request.profile?.model.provider ?? this.routeFor(request)?.provider
     if (!provider) return Promise.reject(new CoreError('ROLE_NOT_CONFIGURED', 'The requested role has no model route.'))
     const queuedEndpoint = contextEndpoint(this.context, provider)
@@ -943,6 +954,8 @@ export class NativeSessions {
         })
         scoped.on('llm/stream', async function* (options, next) {
           if (options.sessionId !== request.sessionId || options.purpose) return yield* next()
+          const dispatch = request.workerDispatch
+          const attempt = dispatch ? randomUUID() : undefined
           try {
             if (options.provider !== route.provider || options.model !== route.model) {
               throw new CoreError('CONTEXT_MODEL_CHANGED', 'The prepared model does not match the authorized destination.')
@@ -983,19 +996,47 @@ export class NativeSessions {
               }
               if (id) pending = { id, started: Date.now(), offset: events.length }
             }
+            if (dispatch && attempt) {
+              await dispatch.reserve({ ...request.usageScope, lane: request.usageScope?.lane ?? 'foreground',
+                purpose: 'execution', role: 'worker', sessionId: request.sessionId, messageId, requestId: attempt,
+                provider: route.provider, model: route.model, afterSeq: Number(agent.session.snapshotEvents().at(-1)?.seq ?? -1),
+                inputTokens: estimateContextTokens(JSON.stringify([options.system, options.messages, options.tools, options.toolHistory])),
+                outputTokens: options.maxTokens ?? creation.agentOptions.maxTokens ?? 4096, durationMs: timeoutMs })
+              try {
+                await dispatch.beforeModel(attempt)
+                await request.revalidate?.()
+                await verify(true)
+                request.signal?.throwIfAborted()
+              } catch (error) {
+                await dispatch.cancel(attempt)
+                throw error
+              }
+            }
             dispatched = true
           } catch (error) { return failAdmission(agent, error) }
-          const stream = next()
-          for await (const chunk of routing ? routing.observe(stream) : stream) {
-            try { assertCurrent() } catch (error) { return failAdmission(agent, error) }
-            // Pre-step admission and persistence are not evidence of a model response. Retries share the batch.
-            if (inputs && stepBatch && !(chunk.type === 'finish' && chunk.reason.kind === 'error')) {
-              const { turn, step } = stepBatch
-              try { await inputs.requested({ turn, step, sessionId: request.sessionId, at: Date.now() }) }
-              catch (error) { return failAdmission(agent, error) }
-              stepBatch = undefined
+          const startedAt = Date.now()
+          let reported: TokenUsage | undefined
+          try {
+            const stream = next()
+            for await (const chunk of routing ? routing.observe(stream) : stream) {
+              if (chunk.type === 'usage') reported = chunk.usage
+              try { assertCurrent() } catch (error) { return failAdmission(agent, error) }
+              // Pre-step admission and persistence are not evidence of a model response. Retries share the batch.
+              if (inputs && stepBatch && !(chunk.type === 'finish' && chunk.reason.kind === 'error')) {
+                const { turn, step } = stepBatch
+                try { await inputs.requested({ turn, step, sessionId: request.sessionId, at: Date.now() }) }
+                catch (error) { return failAdmission(agent, error) }
+                stepBatch = undefined
+              }
+              yield chunk
             }
-            yield chunk
+          } finally {
+            if (dispatch && attempt) {
+              const usage = emptySessionUsage()
+              addSessionUsage(usage, reported)
+              try { await dispatch.settle(attempt, reported ? usage : undefined, Math.max(0, Date.now() - startedAt)) }
+              catch (error) { failAdmission(agent, error) }
+            }
           }
         })
         scoped.on('agent/request', async ({ turn, step }, next) => {
@@ -1008,7 +1049,7 @@ export class NativeSessions {
             throw new CoreError('STEP_BUDGET', 'The Session step budget was exhausted.')
           }
           withdrawStaleSections(agent.session, turn, step, system, extra)
-          if (budgets && !routing) {
+          if (budgets && !routing && !request.workerDispatch) {
             const events = agent.session.snapshotEvents()
             await settle(events)
             const plan = prepared?.currentPlan()

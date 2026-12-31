@@ -13,7 +13,8 @@ import { canonicalJson, commandTransaction } from './commands.js'
 import { authorizationRevision, matches, planCapabilities, policyOf, type Capability, type CapabilityGrant, type ScopeChange,
   type CapabilityRuntimeScope, type CapabilityScope, type CapabilityStatus, type Definition } from './capability-policy.js'
 import type { RoleProfile } from './config.js'
-import { CoreError, identifier } from './model.js'
+import { CoreError, identifier, type Work } from './model.js'
+import { worktreeScopeIn } from './worktree.js'
 import type { CredentialResourceView, CredentialUse } from './resource-credentials.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { WorkRouterSessionState } from './work-delegation.js'
@@ -245,15 +246,25 @@ async function workScope(tx: AsyncTx, scope: CapabilityRuntimeScope) {
   if (!scope.workItemId) return scope
   const item = await tx.get<{ workBriefId: string }>('work-item', scope.workItemId)
   if (!item) return scope
-  const brief = await tx.get<{ environmentId?: string; workspace?: { workspaceId: string; projectId: string } }>('work-brief', item.workBriefId)
-  // assign_worker creates a new Worker binding during the Router's dispatch turn.
-  const link = scope.role === 'router' && scope.phase === 'dispatch' ? undefined
-    : await tx.get<{ ticketId: string }>('work-item-ticket', scope.workItemId)
-  const assignment = link && await tx.get<{ generation: string; sessionId: string; environment?: { id: string; kind: 'local' | 'remote' } }>('assignment', link.ticketId)
+  const brief = await tx.get<MainWorkBrief>('work-brief', item.workBriefId)
+  const link = await tx.get<{ ticketId: string }>('work-item-ticket', scope.workItemId)
+  // Dispatch starts before the Assignment. Resolve its checkout through the same verified Ticket as the Router.
+  const dispatch = scope.role === 'router' && scope.phase === 'dispatch'
+  const assignment = link && !dispatch ? await tx.get<Assignment>('assignment', link.ticketId) : undefined
+  let environmentId = assignment?.environment?.id ?? brief?.environmentId
+  if (brief?.isolation) {
+    const ticket = link && await tx.get<Work['ticket']>('ticket', link.ticketId)
+    const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+    if (!trigger) throw new CoreError('WORKTREE_DENIED', 'The isolated work item has no accepted Ticket.')
+    const { checkout } = await worktreeScopeIn(tx, brief, scope.workItemId, trigger)
+    if (assignment && assignment.environment?.id !== checkout.environmentId) {
+      throw new CoreError('WORKTREE_DENIED', 'The Worker no longer owns its isolated directory.')
+    }
+    environmentId = checkout.environmentId
+  }
   if (scope.role === 'worker' && link && (scope.generation && scope.generation !== assignment?.generation || scope.sessionId && scope.sessionId !== assignment?.sessionId)) {
     throw new CoreError('STALE_ASSIGNMENT', 'The capability belongs to an earlier Worker generation.')
   }
-  const environmentId = assignment?.environment?.id ?? brief?.environmentId
   if ((scope.environmentId && environmentId && scope.environmentId !== environmentId)
     || (scope.environmentKind && assignment?.environment?.kind && scope.environmentKind !== assignment.environment.kind)) {
     throw new CoreError('ENVIRONMENT_DENIED', 'The work uses a different execution environment.')

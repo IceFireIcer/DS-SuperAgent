@@ -58,7 +58,8 @@ export function* routerResponse(options) {
   const user = options.messages.filter(message => message.role === 'user').at(-1)
   const text = user.content.filter(block => block.type === 'text').map(block => block.text).join('')
   const completed = options.messages.slice(options.messages.lastIndexOf(user) + 1).filter(message => message.role === 'tool').length
-  const tool = options.tools?.[completed]
+  // The product may also expose memory and project tools. This responder only acknowledges work notifications.
+  const tool = options.tools?.filter(entry => !['propose_memory', 'query_project_index', 'read_project_index'].includes(entry.name))[completed]
   if (!tool) { yield* textResponse('Recorded.'); return }
   const notification = tool.description.match(/Handle notification (\d+) only\./u)?.[1]
   const item = notification ? text.split(`Notification ${notification}:\n`)[1]?.split(/\nNotification \d+:\n/u)[0] : text

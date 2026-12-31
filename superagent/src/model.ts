@@ -122,6 +122,7 @@ export const recordKinds = [...coreRecordKinds, 'main-state', 'main-message', 'm
   'product-mcp-selection', 'product-mcp-command', 'worker-mcp-call', 'worker-mcp-block', 'worker-mcp-denial',
   'role-preset', 'role-preset-version', 'role-preset-image', 'role-preset-command', 'role-preset-preview',
   'worker-profile', 'worker-profile-version', 'worker-profile-command', 'worker-profile-selection', 'worker-model-routing',
+  'worker-node', 'worker-node-command', 'worker-node-run', 'worker-node-event', 'worker-node-session',
   'role-preset-import', 'role-preset-review', 'role-preset-source', 'role-preset-application', 'supervisor-run', 'supervisor-cursor-key',
   'product-memory', 'product-memory-command', 'product-memory-access', 'product-memory-proposal', 'external-memory-grant',
   'product-memory-import', 'product-memory-import-item', 'product-memory-import-source', 'product-credential-import',

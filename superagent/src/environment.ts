@@ -4,6 +4,7 @@ import type { RemoteJobRecovery } from './remote-protocol.js'
 import type { EnvironmentAssetCapabilities, EnvironmentAssetPage, EnvironmentAssetReference, EnvironmentAssetSupport, EnvironmentSkillSummary, SpillStream } from './environment-assets.js'
 import type { CapabilityId } from './capability-locations.js'
 import type { WorkCopySnapshot } from './work-copy.js'
+import type { WorkerNodeDescription, WorkerNodeOperation, WorkerNodeRequest, WorkerNodeSnapshot } from './worker-node-protocol.js'
 
 export type EnvironmentKind = 'local' | 'remote'
 
@@ -91,6 +92,9 @@ export interface ExecutionEnvironment {
   readonly online?: boolean
   readonly assetSupport?: EnvironmentAssetSupport
   probe?(identity: { instanceId: string; actorId: string }, signal?: AbortSignal): Promise<EnvironmentProbe>
+  workerPairingMatches?(pairingId: string): boolean
+  describeWorker?(identity: { instanceId: string; actorId: string }, signal?: AbortSignal): Promise<WorkerNodeDescription>
+  requestWorker?(operation: WorkerNodeOperation, request: WorkerNodeRequest, signal?: AbortSignal): Promise<WorkerNodeSnapshot>
   assetCapabilities?(identity: { instanceId: string; actorId: string }): Promise<EnvironmentAssetCapabilities>
   authorize(identity: { instanceId: string; actorId: string }): void
   inspectArtifact?(identity: { instanceId: string; actorId: string }, path: string, signal?: AbortSignal): Promise<Artifact>

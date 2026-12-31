@@ -14,6 +14,7 @@ export type RemoteOperation = 'status' | 'revoke' | 'file.read' | 'file.write' |
   | 'command.resolve' | 'command.start' | 'command.inspect' | 'command.cancel'
   | 'command.spillInfo' | 'command.spill'
   | 'terminal.write' | 'terminal.resize'
+  | 'worker.describe' | 'worker.start' | 'worker.poll' | 'worker.stop' | 'worker.reply'
 
 /** The evidence a device retains when it reopens a job record after a daemon restart. */
 export interface RemoteJobRecovery {

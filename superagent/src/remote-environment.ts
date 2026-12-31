@@ -11,6 +11,8 @@ import { deriveSharedKey, exchangeKeyPair, exportPublicKey, importPrivateKey, im
 import { RemoteSubprocess, type RemoteCommandTransport, type RemoteJobHandle } from './remote-subprocess.js'
 import { sanitizeSecrets } from './sanitize.js'
 import { workCopySnapshotValue, type WorkCopySnapshot } from './work-copy.js'
+import { checkedWorkerStatus, sameWorkerNode, workerNodeSessionId, type WorkerNodeDescription, type WorkerNodeIdentity,
+  type WorkerNodeOperation, type WorkerNodeRequest, type WorkerNodeSnapshot } from './worker-node-protocol.js'
 import { defaultAssetPageBytes, environmentAssetGaps, environmentFingerprint, fileAssetId, matchesEnvironment,
   assertReferenceShape, assetPageOptions, assetReferenceFromArgs, attachmentToolInput, maxAssetBytes, maxAssetPageBytes, pageOf,
   parseSpillAssetId, spillAssetId,
@@ -395,11 +397,58 @@ export class RemoteEnvironment implements ExecutionEnvironment {
     }
     this.onlineState = true
     const observedCapacity = capacity as { active: number; max: number }
+    const granted = status.permissions
+    if (!Array.isArray(granted) || !Array.isArray(status.allowedActorIds) || !status.allowedActorIds.includes(identity.actorId)) {
+      throw new CoreError('GRANT_DENIED', 'The device no longer confirms the paired actor and granted operations.')
+    }
     return { online: true, root: this.config.root, version: `remote-v${remoteProtocolVersion}`,
       fingerprint: `${this.deviceId}:${this.deviceIncarnation}:${this.deviceKeyFingerprint}`,
-      capabilities: [...this.config.permissions],
+      capabilities: this.config.permissions.filter(permission => granted.includes(permission)),
       capacity: { active: observedCapacity.active, max: observedCapacity.max },
       productCapabilities: { browser: false, mcp: false, office: false } }
+  }
+
+  workerPairingMatches(pairingId: string) {
+    return !this.closed && !this.revoked && pairingId === this.pairingId
+  }
+
+  private assertWorkerIdentity(identity: WorkerNodeIdentity, actorId: string) {
+    this.authorize({ instanceId: this.config.instanceId, actorId })
+    if (!identity || !this.workerPairingMatches(identity.pairingId) || identity.actorId !== actorId
+      || identity.environmentId !== this.config.id || identity.instanceId !== this.config.instanceId
+      || identity.deviceId !== this.deviceId || identity.deviceIncarnation !== this.deviceIncarnation
+      || identity.root !== this.config.root || typeof identity.rootFingerprint !== 'string'
+      || !/^[a-f0-9]{64}$/u.test(identity.rootFingerprint) || !this.config.permissions.includes('read')) {
+      throw new CoreError('DEVICE_IDENTITY_MISMATCH', 'The Worker runtime does not match this paired device and directory.')
+    }
+  }
+
+  async describeWorker(identity: { instanceId: string; actorId: string }, signal?: AbortSignal): Promise<WorkerNodeDescription> {
+    this.authorize(identity)
+    const value = await this.call({ ...identity, environmentId: this.config.id, operation: 'worker.describe', args: {} }, signal)
+    if (!plainShape(value, ['identity', 'status']) || !plainShape(value.identity, [
+      'instanceId', 'environmentId', 'pairingId', 'actorId', 'deviceId', 'deviceIncarnation', 'root', 'rootFingerprint',
+    ])) throw new CoreError('WORKER_NODE_PROTOCOL', 'The Worker device returned an invalid identity.')
+    const worker = value.identity as unknown as WorkerNodeIdentity
+    this.assertWorkerIdentity(worker, identity.actorId)
+    return { identity: worker, status: checkedWorkerStatus(value.status) }
+  }
+
+  async requestWorker(operation: WorkerNodeOperation, request: WorkerNodeRequest, signal?: AbortSignal): Promise<WorkerNodeSnapshot> {
+    this.assertWorkerIdentity(request, request.actorId)
+    const payload = JSON.stringify(request)
+    if (Buffer.byteLength(JSON.stringify({ payload })) > 90_000) throw new CoreError('INVALID_INPUT', 'The Worker request exceeds the device message budget.')
+    const value = await this.call({ instanceId: request.instanceId, actorId: request.actorId, environmentId: this.config.id,
+      operation: `worker.${operation}`, args: { payload } }, signal) as WorkerNodeSnapshot
+    this.assertWorkerIdentity(request, request.actorId)
+    if (!value || !sameWorkerNode(request, value) || value.runId !== request.runId || value.sessionId !== request.sessionId
+      || value.ticketId !== request.ticketId || value.assignmentId !== request.assignmentId || value.generation !== request.generation
+      || value.hostEpoch !== request.hostEpoch || !['running', 'failed', 'stopped', 'completed', 'unknown'].includes(value.state)
+      || !Number.isSafeInteger(value.startedAt) || !Number.isSafeInteger(value.pid)
+      || value.physicalSessionId !== workerNodeSessionId(request)) {
+      throw new CoreError('WORKER_NODE_PROTOCOL', 'The Worker receipt belongs to another run or generation.')
+    }
+    return value
   }
 
   async inspectWorkCopy(identity: { instanceId: string; actorId: string }, signal?: AbortSignal): Promise<WorkCopySnapshot> {

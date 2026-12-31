@@ -37,6 +37,11 @@ export type { CapabilityCredentialScope, CapabilityId, CapabilityLocalDeclaratio
 export { compareWorkCopy, inspectWorkCopy, workCopyGaps, WorkCopyUnsupported } from './work-copy.js'
 export type { HandoffCopyView, WorkCopyBlocker, WorkCopyComparison, WorkCopyDigest, WorkCopyFile, WorkCopyFileState, WorkCopySnapshot } from './work-copy.js'
 export { RemoteDevice } from './remote-device.js'
+export { WorkerNodes } from './worker-nodes.js'
+export { NativeWorkerNode, type NativeWorkerNodeOptions } from './worker-node-runtime.js'
+export type { WorkerNodeBinding, WorkerNodeSelection } from './worker-nodes.js'
+export type { WorkerNodeDescription, WorkerNodeEvent, WorkerNodeIdentity, WorkerNodeOperation, WorkerNodeReply,
+  WorkerNodeRequest, WorkerNodeRun, WorkerNodeRuntime, WorkerNodeSnapshot, WorkerNodeStart, WorkerNodeStatus } from './worker-node-protocol.js'
 export type { RemoteDeviceCommand, RemoteDeviceConfig, RemoteDeviceGrant, RemotePairingView, RemotePermission } from './remote-device.js'
 export { RemoteEnvironment } from './remote-environment.js'
 export type { RemoteEnvironmentPermission, RemoteEnvironmentState, RemotePairOptions } from './remote-environment.js'
