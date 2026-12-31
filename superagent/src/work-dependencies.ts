@@ -29,7 +29,7 @@ export interface PlanRevisionRequest {
   items: { workItemId: string; dependencies: WorkDependency[] }[]
 }
 
-interface PlanRevision {
+export interface PlanRevision {
   id: string
   workBriefId: string
   mainId: string

@@ -118,7 +118,7 @@ interface Attempt {
   at: number
   result: 'pending' | 'completed' | Failure
 }
-interface RoutingRecord {
+export interface RoutingRecord {
   profileId: string
   profileRevision: number
   purpose: Purpose

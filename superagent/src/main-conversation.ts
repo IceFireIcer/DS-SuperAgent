@@ -82,7 +82,7 @@ export interface MainTurnStop {
   confirmedAt?: number
 }
 export interface MainTurnView { messageId: string; status: 'running' | 'stopping' | 'stopped'; stop?: MainTurnStop }
-interface MainCorrection {
+export interface MainCorrection {
   replyTo: string
   inputId?: string
   mode: 'pending' | 'same-turn' | 'followup'
