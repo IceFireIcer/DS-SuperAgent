@@ -8,7 +8,7 @@ import { completedToolCount, lastUserText } from './input-support.mjs'
 import { reviewSources } from './preparation-review-sources.mjs'
 
 const [{ Engine }, { NativeSessions }, { mountSessionPersistence }, { fileAssetId, environmentFingerprint },
-  { undoImpact, mergeFiles }, { content }] = await reviewSources('engine', 'native-sessions', 'session-persistence',
+  { undoImpact, undoVersion, mergeFiles }, { content }] = await reviewSources('engine', 'native-sessions', 'session-persistence',
   'environment-assets', 'work-writeback', 'worktree-files')
 const address = { instanceId: 'personal', conversationId: 'main' }
 const source = { sourceInstanceId: 'product-desktop', actorId: 'alice', allowedActorIds: ['alice'] }
@@ -33,6 +33,12 @@ test('writeback merges independent edits and keeps user and binary conflicts vis
   assert.equal(mergeFiles(file('x\0'), file('x\0a'), file('x\0b')), undefined)
   assert.deepEqual(mergeFiles(base, first, first), first)
   assert.deepEqual(mergeFiles(base, base, null), null)
+  const shared = { inherited: base, before: base, after: file('ONE\ntwo\nTHREE'),
+    contributions: [{ itemId: 'api', after: first }, { itemId: 'docs', after: last }] }
+  const edited = file('ONE\nUSER\nTHREE')
+  assert.deepEqual(undoVersion(shared, edited, new Set(['api'])), { after: file('one\nUSER\nTHREE') })
+  assert.deepEqual(undoVersion(shared, shared.after, new Set(['api', 'docs'])), { after: base })
+  assert.equal(undoVersion(shared, file('MINE\ntwo\nTHREE'), new Set(['api'])).conflict, 'user')
 })
 
 test('undo preview distinguishes direct and transitive work without including adjacent independent work', () => {

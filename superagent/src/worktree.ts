@@ -122,21 +122,33 @@ export class ProductWorktrees {
       identifier(payload.baselineId, 'baselineId'); identifier(payload.itemId, 'itemId')
       if (payload.acknowledgeLoss !== true) throw new CoreError('WORKTREE_RESTORE_REVIEW', 'Confirm that a removed checkout cannot recover uncommitted user changes or pending results.')
       const baselineId = payload.baselineId as string, itemId = payload.itemId as string
-      const row = await this.storage.transaction(this.instanceId, async tx => {
-        await this.validateIn(tx, baselineId)
+      const { row, baseline, creation } = await this.storage.transaction(this.instanceId, async tx => {
+        const baseline = await this.validateIn(tx, baselineId)
         const checkout = await tx.get<WorktreeCheckout>('worktree-checkout', digest([baselineId, itemId]))
-        if (!checkout?.creation) throw new CoreError('WORKTREE_CHANGED', 'Restore requires the persisted original creation identity.')
-        return checkout
+        if (!checkout?.creation || checkout.baselineId !== baselineId || checkout.itemId !== itemId
+          || checkout.creation.repositoryRoot !== baseline.source.root || checkout.creation.baseCommit !== baseline.source.commit
+          || checkout.creation.branch !== checkout.name) throw new CoreError('WORKTREE_CHANGED', 'Restore requires the persisted original creation identity.')
+        return { row: checkout, baseline, creation: checkout.creation }
       })
-      const baseline = await this.storage.transaction(this.instanceId, tx => this.validateIn(tx, baselineId))
       const fingerprint = digest([baselineId, itemId, payload.acknowledgeLoss])
       const key = 'restore:' + digest([this.actor.sourceInstanceId, this.actor.actorId, payload.commandId])
       const prior = await this.storage.transaction(this.instanceId, tx => tx.get<{ fingerprint: string; directory: string }>('worktree-baseline', key))
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'Restore each worktree with its original command identity.')
+        if (prior.directory !== creation.path) throw changed()
+        await this.ensureForItem(baselineId, itemId)
         return { baselineId, itemId, directory: prior.directory, environmentId: row.environmentId }
       }
-      await this.service().createWorktree(row.sessionId, baseline.source.root, row.name, baseline.source.commit, row.creation)
+      const source = await repository(baseline.source.root)
+      if (source.identity !== baseline.source.identity || source.adminId !== baseline.source.adminId
+        || source.repositoryId !== baseline.source.repositoryId || this.pending.has(row.id)) throw changed()
+      const occupied = await lstat(creation.path).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (occupied) throw new CoreError('WORKTREE_CHANGED', 'The original path is occupied. Retain the directory and review it with Main.')
+      await this.service().createWorktree(row.sessionId, baseline.source.root, row.name, baseline.source.commit, creation)
+      const identity = await repository(creation.path)
+      if (identity.repositoryId !== source.repositoryId || identity.branch !== row.name || identity.commit !== baseline.source.commit) throw changed()
       const priorEnvironment = this.active.get(row.environmentId)
       if (priorEnvironment) {
         this.active.delete(row.environmentId)
@@ -146,13 +158,10 @@ export class ProductWorktrees {
       }
       await commandTransaction(this.storage, this.instanceId, async tx => {
         await this.validateIn(tx, baselineId)
-        const { identity: _identity, ...restoring } = row
-        await tx.replace('worktree-checkout', row.id, { ...restoring, state: 'creating' })
+        await tx.replace('worktree-checkout', row.id, { ...row, identity, state: 'creating' })
+        await tx.insert('worktree-baseline', key, { fingerprint, directory: creation.path })
       })
       const environment = await this.ensureForItem(baselineId, itemId)
-      await commandTransaction(this.storage, this.instanceId, async tx => {
-        if (!await tx.get('worktree-baseline', key)) await tx.insert('worktree-baseline', key, { fingerprint, directory: environment.config.root })
-      })
       return { baselineId, itemId, directory: environment.config.root, environmentId: environment.config.id }
     }
     const selected = selection(payload.selected ?? [])
@@ -258,7 +267,8 @@ export class ProductWorktrees {
         (argv, signal) => sessions.confineWorktree(creation.path, argv, signal))
       await commandTransaction(this.storage, this.instanceId, async tx => {
         await this.validateIn(tx, baselineId, environmentId)
-        await tx.replace('worktree-checkout', checkout.id, { ...checkout, creation, identity: actual, state: 'ready' })
+        const { reason: _reason, ...current } = checkout
+        await tx.replace('worktree-checkout', checkout.id, { ...current, creation, identity: actual, state: 'ready' })
       })
       this.register(environment)
       this.active.set(environment.config.id, environment)

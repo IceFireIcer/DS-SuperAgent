@@ -1,9 +1,11 @@
 import { commandTransaction } from './commands.js'
+import type { Deliveries } from './deliveries.js'
 import type { ExecutionEnvironment } from './environment.js'
 import type { NativeSessions } from './native-sessions.js'
 import type { RoleConfigView } from './config.js'
 import { CoreError, identifier, type DesktopSource } from './model.js'
 import { OperationPolicy, type OperationRequest } from './operation-policy.js'
+import { listOperationsIn } from './operation-receipts.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkSplit } from './work-delegation.js'
 import type { MainSessionLink } from './main-conversation.js'
@@ -14,7 +16,7 @@ import { loadContent, storeContent } from './worktree-storage.js'
 import type { ProductWorktrees, WorktreeBaseline, WorktreeCheckout } from './worktree.js'
 import { maxWorkCopyChanges } from './work-copy.js'
 import { assertUnoccupiedIn } from './resource-coordination.js'
-import type { Verification } from './work-verification.js'
+import { revalidateCandidate, type Verification } from './work-verification.js'
 
 const address = ['instanceId', 'conversationId', 'mainId', 'workBriefId']
 const command = [...address, 'commandId']
@@ -30,6 +32,7 @@ export type IntegrationEndpoint = keyof typeof integrationFields
 export interface IntegrationAccess {
   instanceId: string
   storage: Storage
+  deliveries: Pick<Deliveries, 'list'>
   actor: DesktopSource
   sessions: NativeSessions | undefined
   environments: ExecutionEnvironment[]
@@ -55,6 +58,7 @@ export interface Change {
   after: Content
   contributions: Contribution[]
   conflict?: 'user' | 'workers'
+  retain?: { after: Content; conflict?: 'user' | 'workers' }
 }
 export interface IntegrationTarget {
   baselineId: string
@@ -73,7 +77,15 @@ export interface IntegrationPreview {
   version: string
   items: { id: string; version: string }[]
   targets: IntegrationTarget[]
-  undo?: { originalId: string; direct: string[]; transitive: string[]; requested: string[] }
+  undo?: { originalId: string; direct: string[]; transitive: string[]; requested: string[]; effects: UndoEffect[] }
+}
+interface UndoEffect {
+  id: string
+  itemId: string
+  action: string
+  state: string
+  receipt?: string
+  compensation: 'separate-approval' | 'verify-outcome' | 'unavailable'
 }
 export interface WriteReceipt {
   id: string
@@ -242,6 +254,10 @@ export function mergeFiles(base: Content, left: Content, right: Content): Conten
   return content(Buffer.from(merged.join('\n')), base.executable)
 }
 
+function retainedChanges(changes: Change[]) {
+  return changes.map(({ conflict, ...row }) => row.retain ? { ...row, ...row.retain } : { ...row, ...(conflict ? { conflict } : {}) })
+}
+
 export async function previewIn(tx: AsyncTx, payload: Record<string, unknown>, access: IntegrationAccess) {
   const { brief, split } = await integrationBriefIn(tx, payload, access)
   identifier(payload.previewId, 'previewId')
@@ -254,7 +270,8 @@ export async function previewIn(tx: AsyncTx, payload: Record<string, unknown>, a
     const receipt = await tx.get<WriteReceipt>('work-integration', 'write:' + preview.id + ':' + change.id)
     if (receipt) receipts.set(change.id, receipt)
   }
-  return { preview, changes, receipts, brief, split }
+  const recorded = preview.undo && await tx.get<string>('work-integration', 'undo-choice:' + preview.id)
+  return { preview, changes: recorded === 'retain-repair' ? retainedChanges(changes) : changes, receipts, brief, split }
 }
 
 function previewView({ preview, changes, receipts }: Pick<Awaited<ReturnType<typeof previewIn>>, 'preview' | 'changes' | 'receipts'>) {
@@ -262,6 +279,7 @@ function previewView({ preview, changes, receipts }: Pick<Awaited<ReturnType<typ
     inherited: version(row.inherited), before: version(row.before), after: version(row.after),
     contributors: row.contributions.map(source => ({ itemId: source.itemId, version: source.version, file: version(source.after) })),
     overlap: row.contributions.length > 1, ...(row.conflict ? { conflict: row.conflict } : {}),
+    ...(row.retain ? { retain: { ...row.retain, after: version(row.retain.after) } } : {}),
     ...(receipts.has(row.id) ? { receipt: receipts.get(row.id) } : {}) })) }
 }
 
@@ -327,11 +345,23 @@ async function preview(access: IntegrationAccess, payload: Record<string, unknow
       }
     }
   }
-  for (const change of changes.values()) {
-    const merged = mergeFiles(change.inherited, change.before, change.after)
-    if (merged === undefined) change.conflict = 'user'
-    else change.after = merged
-  }
+  await storage.transaction(instanceId, async tx => {
+    const previousPreviews = new Map<string, Preview>()
+    for (const change of changes.values()) {
+      let start = change.inherited
+      const previousId = await tx.get<string>('work-integration', 'integrated:' + brief.id + ':' + change.id)
+      if (previousId && change.contributions.length === 1) {
+        const previous = previousPreviews.get(previousId) ?? await previewIn(tx, { ...payload, previewId: previousId }, access)
+        previousPreviews.set(previousId, previous)
+        const row = previous.changes.find(row => row.id === change.id)
+        if (!previous.preview.undo && row?.contributions.length === 1 && previous.receipts.get(change.id)?.state === 'written'
+          && row.contributions[0]?.itemId === change.contributions[0]?.itemId) start = row.contributions[0]!.after
+      }
+      const merged = mergeFiles(start, change.before, change.after)
+      if (merged === undefined) change.conflict = 'user'
+      else change.after = merged
+    }
+  })
   for (const row of targets.values()) {
     row.paths.sort()
     row.version = await targetVersion(row.source.root, row.paths)
@@ -451,11 +481,53 @@ async function applyChanges(access: IntegrationAccess, payload: Record<string, u
       if (!active || !same(await readContent(root, row.path), row.after)) throw changed()
       const written: WriteReceipt = { ...active, state: 'written', appliedAt: active.appliedAt ?? Date.now() }
       await tx.replace('work-integration', key, written)
+      const current = 'integrated:' + data.brief.id + ':' + row.id
+      if (preview.undo) await tx.remove('work-integration', current)
+      else if (!await tx.replace('work-integration', current, preview.id)) await tx.insert('work-integration', current, preview.id)
       return written
     })
     results.push(receipt)
   }
   return results
+}
+
+export function undoVersion(row: Change, before: Content, remove: ReadonlySet<string>) {
+  let retained = row.before
+  for (const contribution of row.contributions) {
+    if (remove.has(contribution.itemId)) continue
+    const merged = mergeFiles(row.inherited, retained, contribution.after)
+    if (merged === undefined) return { after: before, conflict: 'workers' as const }
+    retained = merged
+  }
+  const after = mergeFiles(row.after, before, retained)
+  return after === undefined ? { after: before, conflict: 'user' as const } : { after }
+}
+
+async function undoEffects(tx: AsyncTx, access: IntegrationAccess, affected: Set<string>) {
+  const effects: UndoEffect[] = []
+  const tickets = new Map<string, string>()
+  for (const itemId of affected) {
+    const link = await tx.get<{ ticketId: string }>('work-item-ticket', itemId)
+    if (!link) throw changed()
+    tickets.set(link.ticketId, itemId)
+    for (const message of await access.deliveries.list(tx, link.ticketId)) {
+      if (message.state !== 'sent' && message.state !== 'unknown') continue
+      effects.push({ id: message.id, itemId, action: 'message', state: message.state,
+        ...(message.state === 'sent' ? { receipt: message.platformReceipt?.messageId ?? message.effectId } : {}),
+        compensation: message.state === 'unknown' ? 'verify-outcome' : 'unavailable' })
+    }
+  }
+  for (const operation of await listOperationsIn(tx)) {
+    const itemId = operation.ticketId ? tickets.get(operation.ticketId) : operation.request.workItemId
+    const action = operation.request.action
+    if (!itemId || !affected.has(itemId) || ['work-integration', 'work-verification'].includes(operation.request.capability)) continue
+    const receipt = operation.externalReceipt
+    effects.push({ id: operation.operationId, itemId, action, state: operation.state,
+      ...(receipt ? { receipt: receipt.kind === 'github' ? receipt.messageId : receipt.kind === 'adapter' ? receipt.digest : receipt.jobId } : {}),
+      compensation: operation.state === 'unknown' || operation.state === 'running' ? 'verify-outcome'
+        : operation.state === 'applied' && !['comment', 'send'].includes(action) ? 'separate-approval' : 'unavailable' })
+  }
+  return effects
 }
 
 async function undoPreview(access: IntegrationAccess, payload: Record<string, unknown>, data: Preview) {
@@ -480,13 +552,15 @@ async function undoPreview(access: IntegrationAccess, payload: Record<string, un
       if (target.baselineId !== row.baselineId || data.receipts.get(row.id)?.state !== 'written'
         || !row.contributions.some(item => affected.has(item.itemId))) continue
       const before = await readContent(source.root, row.path)
-      const after = mergeFiles(row.after, before, row.before)
-      deltas.push({ ...row, before, after: after === undefined ? row.before : after, ...(after === undefined ? { conflict: 'user' as const } : {}) })
+      const cascade = undoVersion(row, before, affected)
+      const retain = undoVersion(row, before, new Set(requested))
+      deltas.push({ ...row, before, ...cascade, retain })
       paths.push(row.path)
     }
     if (paths.length) targets.push({ ...target, source, paths, index: await indexVersion(source.root), version: await targetVersion(source.root, paths) })
   }
-  const undo = { originalId: data.preview.id, requested, ...dependents }
+  const effects = await access.storage.transaction(access.instanceId, tx => undoEffects(tx, access, affected))
+  const undo = { originalId: data.preview.id, requested, ...dependents, effects }
   const id = digest(['undo', data.preview.id, payload.commandId])
   const plan: IntegrationPreview = { ...data.preview, id, undo, targets, planRevision: data.split.revision ?? 1,
     command: digest(payload), version: digest([id, targets, undo, deltas]), createdAt: Date.now() }
@@ -561,7 +635,7 @@ export async function dispatchIntegration(access: IntegrationAccess, endpoint: I
   if (payload.instanceId !== access.instanceId) throw denied()
   if (endpoint !== 'work-integration-read') identifier(payload.commandId, 'commandId')
   if (endpoint === 'work-integration-preview') return preview(access, payload)
-  const data = await access.storage.transaction(access.instanceId, tx => previewIn(tx, payload, access))
+  let data = await access.storage.transaction(access.instanceId, tx => previewIn(tx, payload, access))
   if (endpoint === 'work-integration-read') return previewView(data)
   if (endpoint === 'work-integration-undo-preview') return undoPreview(access, payload, data)
   if (payload.expectedVersion !== data.preview.version) throw changed()
@@ -572,6 +646,9 @@ export async function dispatchIntegration(access: IntegrationAccess, endpoint: I
   const undo = data.preview.undo
   if (endpoint === 'work-integration-undo' && (!undo || !['cascade', 'retain-repair'].includes(String(payload.choice)))
     || undo && endpoint !== 'work-integration-undo') throw new CoreError('INVALID_INPUT', 'Select a current undo preview and choose its scope.')
+  if (undo && payload.choice === 'retain-repair') {
+    data = { ...data, changes: retainedChanges(data.changes) }
+  }
   const mode = undo ? 'review' : payload.mode
   if (mode !== 'review' && mode !== 'collaborative' && mode !== 'autonomous') throw new CoreError('INVALID_INPUT', 'Choose a current integration mode.')
   if (mode === 'autonomous') {
@@ -581,6 +658,11 @@ export async function dispatchIntegration(access: IntegrationAccess, endpoint: I
       if (proposal) return proposal
     }
   }
+  const eligible = data.changes.filter(row => !row.conflict && (!undo || payload.choice === 'cascade'
+    || row.contributions.some(item => undo.requested.includes(item.itemId))))
+  if (!eligible.length) return { status: 'waiting-main', reason: 'Review unresolved user edits or missing contributions.', previewId: data.preview.id }
+  const selected = itemSelection(payload.selection ?? (mode === 'review' ? undefined : eligible.map(item => item.id)), eligible.map(item => item.id))
+  const chosen = eligible.filter(change => selected.includes(change.id))
   if (!undo) {
     const prior = await access.storage.transaction(access.instanceId, async tx => {
       const id = await tx.get<string>('work-verification', 'preview:' + data.preview.id)
@@ -590,18 +672,25 @@ export async function dispatchIntegration(access: IntegrationAccess, endpoint: I
       || mode !== 'review' && !prior || payload.verificationId && (!prior || payload.verificationId !== prior.id)) {
       throw new CoreError('VERIFICATION_REQUIRED', 'Review the failed or missing candidate checks with Main before writing these files.')
     }
+    if (prior && mode !== 'review') await revalidateCandidate(access, payload, prior, chosen)
+  } else {
+    await checkVersions(data)
+    await commandTransaction(access.storage, access.instanceId, async tx => {
+      const { brief, split } = await integrationBriefIn(tx, payload, access)
+      await currentPlan(tx, access, brief, split, data.preview)
+      const key = 'undo-choice:' + data.preview.id
+      const current = await tx.get<string>('work-integration', key)
+      if (current && current !== payload.choice) throw changed()
+      if (!current) await tx.insert('work-integration', key, payload.choice)
+    })
   }
-  const eligible = data.changes.filter(row => !row.conflict && (!undo || payload.choice === 'cascade'
-    || row.contributions.some(item => undo.requested.includes(item.itemId))))
-  if (!eligible.length) return { status: 'waiting-main', reason: 'Review unresolved user edits or missing contributions.', previewId: data.preview.id }
-  const selected = itemSelection(payload.selection ?? (mode === 'review' ? undefined : eligible.map(item => item.id)), eligible.map(item => item.id))
-  const chosen = eligible.filter(change => selected.includes(change.id))
   const receipts = await applyChanges(access, payload, data, chosen, mode)
   const waiting = data.changes.filter(row => row.conflict).map(row => ({ path: row.path, reason: row.conflict }))
-  const repair = undo && payload.choice === 'retain-repair' && [...undo.direct, ...undo.transitive].length
+  const repair = undo && payload.choice === 'retain-repair' && [...undo.direct, ...undo.transitive].length && !waiting.length
+    && eligible.every(row => selected.includes(row.id) || data.receipts.get(row.id)?.state === 'written')
     ? await access.repair('repair-' + data.preview.id, data.brief, payload.conversationId as string,
       'Repair retained work items ' + [...undo.direct, ...undo.transitive].join(', ') + ' after undo ' + data.preview.id + '. Recheck the resulting combination.')
     : undefined
-  return { previewId: data.preview.id, mode, receipts, waiting, ...(repair ? { repair } : {}),
+  return { previewId: data.preview.id, mode, receipts, waiting, ...(repair ? { repair } : {}), ...(undo ? { effects: undo.effects } : {}),
     status: waiting.length ? 'waiting-main' : 'awaiting-verification', commit: 'separate-approval', push: 'separate-approval' }
 }

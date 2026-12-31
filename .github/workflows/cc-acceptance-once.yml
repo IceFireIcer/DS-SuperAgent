@@ -8,6 +8,28 @@ on:
 permissions:
   contents: read
 jobs:
+  upgrade:
+    name: Published Linux volume upgrade and reverse proxy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: ds-superagent:test
+          cache-from: type=gha,scope=release-image
+      - run: docker pull ghcr.io/icefireicer/ds-superagent:v1.8.2
+      - run: node docker/test.mjs ds-superagent:test ghcr.io/icefireicer/ds-superagent:v1.8.2
+      - run: node scripts/cc-upgrade-once.mjs ds-superagent:test ghcr.io/icefireicer/ds-superagent:v1.8.2
   engines:
     name: Public SDK and native engine controls
     runs-on: ubuntu-24.04

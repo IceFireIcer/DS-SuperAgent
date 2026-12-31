@@ -99,6 +99,12 @@ test('the mounted product profile creates from one immutable selected baseline t
     { path: 'removed', stage: 'working' }, { path: 'new-name', previousPath: 'old-name', stage: 'working' },
     { path: 'included', stage: 'working' }]
   const preview = await call('worktree-preview', { commandId: 'preview', environmentId, selected })
+  await writeFile(join(repo, 'included'), 'changed while reviewing')
+  await assert.rejects(call('worktree-baseline', { commandId: 'stale-source', environmentId, selected,
+    previewId: preview.id, expectedVersion: preview.version }), { code: 'WORKTREE_CHANGED' })
+  await writeFile(join(repo, 'included'), 'new')
+  await assert.rejects(call('worktree-preview', { commandId: 'missing', environmentId,
+    selected: [{ path: 'missing', stage: 'working' }] }), { code: 'WORKTREE_INPUT_MISSING' })
   const baseline = await call('worktree-baseline', { commandId: 'accept', environmentId, selected,
     previewId: preview.id, expectedVersion: preview.version })
   const create = service.create.bind(service)
@@ -174,10 +180,17 @@ test('the mounted product profile creates from one immutable selected baseline t
   assert.equal(git(repo, 'show', ':both.txt'), 'staged')
   assert.equal(await text(repo, 'both.txt'), 'working')
   const undo = await call('work-integration-undo-preview', { ...address, commandId: 'undo-preview', previewId: comparison.id })
+  assert.ok(undo.undo.effects.some(row => row.action === 'message' && row.receipt && row.compensation === 'unavailable'))
   const decision = { ...address, previewId: undo.id, expectedVersion: undo.version, selection: undo.changes.map(row => row.id) }
   await call('work-integration-undo', { ...decision, commandId: 'cancel', choice: 'cancel' })
   assert.equal(await text(repo, 'right.txt'), 'right output')
-  await call('work-integration-undo', { ...decision, commandId: 'undo', choice: 'cascade' })
+  await writeFile(join(repo, 'right.txt'), 'personal edit since preview')
+  await assert.rejects(call('work-integration-undo', { ...decision, commandId: 'stale-undo', choice: 'cascade' }), { code: 'WORKTREE_CHANGED' })
+  assert.equal(await text(repo, 'left.txt'), 'left output')
+  await writeFile(join(repo, 'right.txt'), 'right output')
+  const rollback = () => call('work-integration-undo', { ...decision, commandId: 'undo', choice: 'cascade' })
+  const rolledBack = await rollback()
+  assert.deepEqual((await rollback()).receipts, rolledBack.receipts)
   await assert.rejects(text(repo, 'right.txt'), { code: 'ENOENT' })
   assert.equal(git(repo, 'show', ':omitted'), 'private stage')
   assert.equal(git(repo, 'rev-list', '--count', '--all'), '2')

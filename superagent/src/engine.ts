@@ -1424,7 +1424,7 @@ export class Engine {
     await this.assertProductAdmission()
     const access: IntegrationAccess = {
       storage: this.storage, instanceId: this.instanceId, actor: this.source, sessions: this.sessions,
-      worktrees: this.worktrees, environments: this.environments, roles: () => this.getRoleConfig(),
+      worktrees: this.worktrees, environments: this.environments, roles: () => this.getRoleConfig(), deliveries: this.deliveries,
       authorize: async (tx, brief) => {
         await this.assertHostAdmissionIn(tx)
         if (brief.workspace) await this.workspaces?.assertCurrentIn(tx, brief.workspace)

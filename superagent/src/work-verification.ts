@@ -4,8 +4,8 @@ import { sameEnvironment, type ExecutionEnvironment } from './environment.js'
 import { CoreError, identifier, triggerDeliveryTarget } from './model.js'
 import { OperationPolicy } from './operation-policy.js'
 import { currentResultIn, jointVersionIn, targetVersion, type JointPlan } from './work-integration.js'
-import { checkVersions, currentPlan, denied, integrationBriefIn, itemSelection, previewIn, type IntegrationAccess } from './work-writeback.js'
-import { changed, digest, safeRelative } from './worktree-files.js'
+import { checkVersions, currentPlan, denied, integrationBriefIn, itemSelection, previewIn, type Change, type IntegrationAccess } from './work-writeback.js'
+import { changed, digest, safeRelative, same } from './worktree-files.js'
 import type { AsyncTx } from './storage.js'
 import type { MainWorkBrief } from './work-delegation.js'
 
@@ -147,17 +147,27 @@ async function observe(access: IntegrationAccess, results: Result[], checks: Che
   return versions
 }
 
-async function executeCheck(access: IntegrationAccess, result: Result, check: Check, environment: ExecutionEnvironment, id: string) {
+async function executeCheck(access: IntegrationAccess, result: Result, check: Check, environment: ExecutionEnvironment, id: string,
+  candidates?: Change[]) {
   const identity = { instanceId: access.instanceId, actorId: access.actor.actorId }
   if (environment.config.setup) throw new CoreError('VERIFICATION_REQUIRED', 'Use a reviewer environment that can reproduce checks without repeating setup.')
-  const scope = await environment.prepare(identity)
   const base = { itemId: result.item.id, kind: check.kind }
+  const contributions = candidates?.filter(row => row.contributions.some(source => source.itemId === result.item.id))
   if ('path' in check) {
-    const file = await scope.invoke('read_file', { path: check.path })
+    const candidate = contributions?.find(row => row.path === check.path)
+    if (candidate && (candidate.conflict || !candidate.after)) {
+      throw new CoreError('VERIFICATION_REQUIRED', 'Resolve the conflict or select a readable candidate before checking it.')
+    }
+    const file = candidate?.after ? { text: new TextDecoder('utf8', { fatal: true }).decode(Buffer.from(candidate.after.data, 'base64')) }
+      : await (await environment.prepare(identity)).invoke('read_file', { path: check.path })
     const text = typeof file.text === 'string' ? file.text : ''
     const passed = check.kind === 'structure' ? text.split('\n').some(line => line.trim() === check.expected) : text.includes(check.expected)
     return { ...base, passed, evidence: digest([check.path, text]) }
   }
+  if (contributions?.some(row => row.conflict || row.contributions.some(source => source.itemId === result.item.id && !same(row.after, source.after)))) {
+    throw new CoreError('VERIFICATION_REQUIRED', 'The Worker checkout differs from this merge. Reproduce the command on an exact candidate.')
+  }
+  const scope = await environment.prepare(identity)
   if (!environment.config.permissions.includes('command')) throw denied()
   const configured = Object.hasOwn(environment.config.commands, check.command)
   if (!configured && !environment.config.allowShell) throw new CoreError('VERIFICATION_REQUIRED', 'Choose a command enabled in the exact execution environment.')
@@ -253,6 +263,17 @@ async function prepareVerification(access: IntegrationAccess, payload: Record<st
   return { brief, results, checks, category, jointVersion, preview, roots, objects, evidenceVersion }
 }
 
+export async function revalidateCandidate(access: IntegrationAccess, payload: Record<string, unknown>, record: Verification, chosen: Change[]) {
+  const items = record.objects.map(row => row.itemId)
+  if (record.kind === 'joint' || !record.observations?.length || record.observations.some(row => !row.passed || !row.evidence)
+    || chosen.some(row => row.contributions.some(source => !items.includes(source.itemId)
+      || !record.checks.some(check => check.itemId === source.itemId && (!('path' in check) || check.path === row.path))))) {
+    throw new CoreError('VERIFICATION_REQUIRED', 'Check every selected contributor and candidate file before automatic writeback.')
+  }
+  const current = await prepareVerification(access, { ...payload, kind: record.kind, checks: record.checks, phase: 'candidate', itemIds: items })
+  if (current.evidenceVersion !== record.evidenceVersion) throw changed()
+}
+
 function cause(prior: Verification, next: Awaited<ReturnType<typeof prepareVerification>>) {
   if (!prior.passed || !prior.observations?.length || !prior.evidenceVersion) return 'evidence-missing-or-failed'
   if (digest(next.checks) !== digest(prior.checks)) return 'criteria-changed'
@@ -293,7 +314,7 @@ async function verify(access: IntegrationAccess, payload: Record<string, unknown
       const target = change && preview?.preview.targets.find(row => row.baselineId === change.baselineId)
       if (payload.phase === 'written' && !target) throw changed()
       const environment = objectEnvironment(access, result, payload.phase === 'written' ? target?.environmentId : undefined)
-      observations.push(await executeCheck(access, result, check, environment, id))
+      observations.push(await executeCheck(access, result, check, environment, id, payload.phase === 'candidate' ? preview?.changes : undefined))
     }
     if (category === 'refactor') reviewer = await independentReview(access, brief, results, observations, checks)
   }
