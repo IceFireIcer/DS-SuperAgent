@@ -85,7 +85,18 @@ export interface UndoEffect {
   action: string
   state: string
   receipt?: string
-  compensation: 'separate-approval' | 'verify-outcome' | 'unavailable'
+  approvalId?: string
+  requiredApproval?: 'high-risk'
+  compensationReceipt?: string
+  compensation: 'separate-approval' | 'verify-outcome' | 'unavailable' | 'compensated'
+}
+export interface PublishReceipt {
+  operationId: string
+  action: 'commit' | 'push'
+  commit: string
+  result: string
+  at: number
+  command: string
 }
 export interface WriteReceipt {
   id: string
@@ -137,8 +148,20 @@ async function publish(access: IntegrationAccess, data: Awaited<ReturnType<typeo
   }
   const { root } = target.source
   const action = payload.action
+  const operationId = digest([action, preview.id, preview.version, target.baselineId, payload.commandId])
   const commitKey = 'commit:' + preview.id + ':' + target.baselineId
-  const committed = await access.storage.transaction(access.instanceId, tx => tx.get<{ commit: string }>('work-integration', commitKey))
+  const key = action === 'commit' ? commitKey : 'push:' + operationId
+  const { committed, prior } = await access.storage.transaction(access.instanceId, async tx => {
+    await currentPlan(tx, access, data.brief, data.split, preview)
+    const committed = await tx.get<PublishReceipt>('work-integration', commitKey)
+    const prior = action === 'commit' ? committed : await tx.get<PublishReceipt>('work-integration', key)
+    return { committed, prior }
+  })
+  const command = digest(payload)
+  if (prior) {
+    if (prior.command !== command || operationId !== prior.operationId) throw new CoreError('IDENTITY_CONFLICT', 'The publication already has a receipt for a different command.')
+    return prior
+  }
   let args: string[], expectedCommit: string
   if (action === 'commit') {
     identifier(payload.message, 'commit message')
@@ -163,7 +186,7 @@ async function publish(access: IntegrationAccess, data: Awaited<ReturnType<typeo
     expectedCommit = committed.commit
     args = ['push', '--porcelain', payload.remote, expectedCommit + ':refs/heads/' + payload.branch]
   }
-  const operation: OperationRequest = { operationId: digest([action, preview.id, preview.version, target.baselineId, payload.commandId]),
+  const operation: OperationRequest = { operationId,
     action, capability: 'git', resource: target.environmentId, risk: 'high', workItemId: changes[0]!.contributions[0]!.itemId,
     params: { previewId: preview.id, version: preview.version, expectedCommit, paths,
       message: payload.message ?? null, remote: payload.remote ?? null, branch: payload.branch ?? target.source.branch },
@@ -186,8 +209,7 @@ async function publish(access: IntegrationAccess, data: Awaited<ReturnType<typeo
     const output = await git(root, args)
     const actual = await repository(root)
     if (action === 'commit' && actual.commit === expectedCommit || action === 'push' && actual.commit !== expectedCommit) throw changed()
-    const receipt = { operationId: operation.operationId, action, commit: actual.commit, result: digest(output.toString('base64')), at: Date.now() }
-    const key = action === 'commit' ? commitKey : 'push:' + operation.operationId
+    const receipt: PublishReceipt = { operationId, action, commit: actual.commit, result: digest(output.toString('base64')), at: Date.now(), command }
     await commandTransaction(access.storage, access.instanceId, async tx => {
       const current = await tx.get<typeof receipt>('work-integration', key)
       if (current && current.operationId !== receipt.operationId) throw changed()
@@ -503,7 +525,7 @@ export function undoVersion(row: Change, before: Content, remove: ReadonlySet<st
   return after === undefined ? { after: before, conflict: 'user' as const } : { after }
 }
 
-async function undoEffects(tx: AsyncTx, access: IntegrationAccess, affected: Set<string>) {
+export async function undoEffects(tx: AsyncTx, access: IntegrationAccess, affected: Set<string>) {
   const effects: UndoEffect[] = []
   const tickets = new Map<string, string>()
   for (const itemId of affected) {
@@ -517,15 +539,24 @@ async function undoEffects(tx: AsyncTx, access: IntegrationAccess, affected: Set
         compensation: message.state === 'unknown' ? 'verify-outcome' : 'unavailable' })
     }
   }
-  for (const operation of await listOperationsIn(tx)) {
+  const operations = await listOperationsIn(tx)
+  for (const operation of operations) {
     const itemId = operation.ticketId ? tickets.get(operation.ticketId) : operation.request.workItemId
     const action = operation.request.action
-    if (!itemId || !affected.has(itemId) || ['work-integration', 'work-verification'].includes(operation.request.capability)) continue
+    if (!itemId || !affected.has(itemId) || ['work-integration', 'work-verification'].includes(operation.request.capability)
+      || operation.request.action === 'compensate') continue
     const receipt = operation.externalReceipt
+    const settled = operations.find(other => other.request.action === 'compensate' && other.approvalId && other.state === 'applied'
+      && other.request.resource === operation.operationId && other.request.workItemId === itemId && other.request.risk === 'high')
+    const available = ['deploy', 'deploy-production', 'production-deploy', 'publish', 'release', 'publish-pr', 'commit', 'push'].includes(action)
     effects.push({ id: operation.operationId, itemId, action, state: operation.state,
+      ...(operation.approvalId ? { approvalId: operation.approvalId } : {}),
+      ...(available ? { requiredApproval: 'high-risk' as const } : {}),
+      ...(settled?.externalReceipt?.kind === 'adapter' ? { compensationReceipt: settled.externalReceipt.digest } : {}),
       ...(receipt ? { receipt: receipt.kind === 'github' ? receipt.messageId : receipt.kind === 'adapter' ? receipt.digest : receipt.jobId } : {}),
-      compensation: operation.state === 'unknown' || operation.state === 'running' ? 'verify-outcome'
-        : operation.state === 'applied' && !['comment', 'send'].includes(action) ? 'separate-approval' : 'unavailable' })
+      compensation: settled?.externalReceipt?.kind === 'adapter' ? 'compensated'
+        : operation.state === 'unknown' || operation.state === 'running' ? 'verify-outcome'
+        : operation.state === 'applied' && available ? 'separate-approval' : 'unavailable' })
   }
   return effects
 }

@@ -39,6 +39,27 @@ export interface ProductUsageCall {
   cost?: Charge
 }
 
+interface WorkerRunIdentity {
+  runId: string
+  ticketId: string
+  assignmentId: string
+  generation: string
+  nodeId: string
+  sessionId: string
+}
+
+export interface WorkerNodeUsage extends WorkerRunIdentity {
+  requestId: string
+  at: number
+  durationMs: number
+  provider: string
+  model: string
+  role: 'worker'
+  lane: Lane
+  purpose: 'execution'
+  usage?: SessionTokenUsage
+}
+
 /** Session-backed helpers register the Session only. Other helpers persist one stable id per attempt. */
 export type ProductAuxiliaryUsage = {
   id: string
@@ -229,17 +250,26 @@ export function priceCall(call: ProductUsageCall, prices: readonly ProductUsageP
   return { kind: 'estimated', currency: price.currency, amount: amount / 1_000_000, basis: sanitizeSecrets(price.basis).slice(0, 256) }
 }
 
-async function scanRows<T>(storage: Storage, instanceId: string, kind: RecordKind, maxPages = maxWorkPages) {
+async function scanRows<T>(storage: Storage, instanceId: string, kind: RecordKind, maxPages = maxWorkPages, prefix?: string) {
   const items: T[] = []
-  let after: string | undefined
+  let after = prefix
   for (let page = 0; page < maxPages; page++) {
     const batch = await storage.transaction(instanceId, tx => tx.scan<T>(kind, { limit: pageSize,
       ...(after === undefined ? {} : { after }) }))
-    items.push(...batch.items.map(item => item.value))
+    for (const item of batch.items) {
+      if (prefix && !item.id.startsWith(prefix)) return { items, truncated: false }
+      items.push(item.value)
+    }
     if (!batch.cursor) return { items, truncated: false }
     after = batch.cursor
   }
   return { items, truncated: true }
+}
+
+function measuredUsage(value?: SessionTokenUsage): SessionTokenUsage {
+  if (value?.calls === 1 && value.reportedCalls === 1 && tokenKeys.every(key => Number.isSafeInteger(value[key]) && value[key] >= 0)) return value
+  return { calls: 1, reportedCalls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+    reasoningTokens: 0, totalTokens: 0 }
 }
 
 function ensureWork(totals: Map<string, WorkTotal>, work: WorkLabel) {
@@ -311,8 +341,11 @@ export class ProductUsage {
       scan<{ mainId: string; sessionId: string }>('main-session-link'),
       scan<ProactiveRun>('proactive-run'), scan<ProactiveWorkRecord>('proactive-work'),
       scan<ProductAuxiliaryUsage>('auxiliary-usage', maxAssignmentPages),
+      scan<WorkerRunIdentity>('worker-node-run', maxAssignmentPages),
+      scanRows<WorkerNodeUsage>(this.storage, this.instanceId, 'worker-node-event', maxAssignmentPages, 'usage:'),
     ])
-    const [briefRows, itemRows, ticketRows, turns, history, current, children, updates, links, runs, proactive, auxiliary] = rows
+    const [briefRows, itemRows, ticketRows, turns, history, current, children, updates, links, runs, proactive, auxiliary,
+      nodeRuns, nodeUsage] = rows
     const truncated = rows.some(row => row.truncated)
     const useIndex = await readRecentRoleUses(this.storage, this.instanceId, this.maxRoleUses)
     const sessions = new Map<string, SessionSource>()
@@ -418,6 +451,24 @@ export class ProductUsage {
         startSeq: turn.startSeq, endSeq: turn.endSeq })
     }
     const assignments = new Map([...history.items, ...current.items].map(assignment => [assignment.id, assignment]))
+    // These Sessions live outside the Host's DSH log. Only the original owner's per-call evidence is authoritative.
+    const externalCalls = new Map<string, (ProductUsageCall & { lane?: Lane })[]>()
+    const workerRuns = new Map(nodeRuns.items.map(run => [run.runId, run]))
+    for (const entry of nodeUsage.items) {
+      const run = workerRuns.get(entry.runId)
+      const owner = assignments.get(entry.assignmentId)
+      if (!run || !owner?.nodeId || !entry.requestId || entry.role !== 'worker' || entry.purpose !== 'execution'
+        || !['foreground', 'background'].includes(entry.lane) || !entry.provider || !entry.model
+        || run.ticketId !== entry.ticketId || run.assignmentId !== entry.assignmentId || run.generation !== entry.generation
+        || run.nodeId !== entry.nodeId || run.sessionId !== entry.sessionId || owner.ticketId !== entry.ticketId
+        || owner.generation !== entry.generation || owner.nodeId !== entry.nodeId || owner.sessionId !== entry.sessionId) continue
+      const calls = externalCalls.get(entry.sessionId) ?? []
+      if (!calls.length) register(entry.sessionId, { role: 'worker', purpose: 'execution', createdAt: owner.createdAt,
+        work: byTicket.get(entry.ticketId) }, 'worker')
+      calls.push({ seq: calls.length, callId: entry.requestId, provider: entry.provider, model: entry.model, at: entry.at,
+        elapsedMs: entry.durationMs, lane: entry.lane, usage: measuredUsage(entry.usage) })
+      externalCalls.set(entry.sessionId, calls)
+    }
     for (const assignment of assignments.values()) {
       const { ticketId, sessionStartSeq, sessionEndSeq } = assignment
       if (sessionStartSeq === undefined || sessionEndSeq === undefined || sessionEndSeq < sessionStartSeq) continue
@@ -429,6 +480,11 @@ export class ProductUsage {
       if (!child.sessionId || !parent || parent.generation !== child.generation || parent.ticketId !== child.ticketId
         || child.sessionId === parent.sessionId) continue
       register(child.sessionId, { role: 'subagent', purpose: 'delegation', createdAt: child.startedAt, work: byTicket.get(child.ticketId) }, 'worker')
+      if (child.engine === 'pi' && child.usageCalls && child.usageCalls.length <= 24) {
+        externalCalls.set(child.sessionId, child.usageCalls.filter(call => call.callId && call.provider === child.provider && call.model === child.model)
+          .map(call => ({ seq: call.seq, callId: call.callId!, provider: call.provider, model: call.model,
+            ...(call.at !== undefined ? { at: call.at } : {}), usage: measuredUsage(call.usage) })))
+      }
     }
     const direct = []
     for (const entry of auxiliary.items) {
@@ -441,7 +497,7 @@ export class ProductUsage {
       if (entry.sessionId !== undefined) register(entry.sessionId, source, entry.purpose === 'preparation' ? 'worker' : 'router')
       else if (work !== null && entry.usage) direct.push({ entry, source: { ...source, conflict: false } })
     }
-    return { useIndex, sessions, rangesBySession, mainWork, mainBriefs, direct, truncated, runIds }
+    return { useIndex, sessions, externalCalls, rangesBySession, mainWork, mainBriefs, direct, truncated, runIds }
   }
 
   private async readableTrigger(tx: AsyncTx, ticketId: string) {
@@ -600,6 +656,17 @@ export class ProductUsage {
       const role = roles[source.role] ??= emptyRole()
       role.sessions++
       if (source.conflict) { conflictingSessions++; unavailable(sessionId, source); continue }
+      const external = sources.externalCalls.get(sessionId)
+      if (external) {
+        if (external.length > this.maxSessionEvents) {
+          unavailable(sessionId, source)
+          overBudgetSessions++
+          omittedEvents += external.length
+          continue
+        }
+        for (const call of external) record(call.lane ? { ...source, lane: call.lane } : source, source.work, call)
+        continue
+      }
       const ranges = (rangesBySession.get(sessionId) ?? []).filter(range => source.role === range.role)
       const withheld = ranges.filter(range => range.work === null)
       if (ranges.length > 1000) truncated = true

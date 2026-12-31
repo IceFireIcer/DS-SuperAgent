@@ -7,7 +7,8 @@ import { memoryStorage } from './fixtures/memory-storage.mjs'
 import { completedToolCount, lastUserText } from './input-support.mjs'
 import { reviewSources } from './preparation-review-sources.mjs'
 
-const [{ Engine }, { NativeSessions }, { mountSessionPersistence }] = await reviewSources('engine', 'native-sessions', 'session-persistence')
+const [{ Engine }, { NativeSessions }, { mountSessionPersistence }, { digest }, { resultReviewVersion }] =
+  await reviewSources('engine', 'native-sessions', 'session-persistence', 'operation-approval', 'result-review')
 const home = { instanceId: 'personal', conversationId: 'main' }
 const source = { sourceInstanceId: 'product-desktop', actorId: 'alice', allowedActorIds: ['alice'] }
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -174,6 +175,100 @@ async function fixture(t, respond, invoke, configure = () => {}) {
   engine.effects.start()
   return { engine, sessions, native, storage }
 }
+
+test('two parallel cards distinguish receipt, first model step and the subsequent action from background notes and old references',
+  { timeout: 30000 }, async t => {
+    const release = { A: Promise.withResolvers(), B: Promise.withResolvers() }
+    const calls = { A: [], B: [] }, seen = { A: [], B: [] }, rows = new Map()
+    const revise = { A: 'Read A-legacy.txt instead.', B: 'Check B-current.txt.' }
+    const files = { A: 'A-legacy.txt', B: 'B-current.txt' }
+    const items = ['A', 'B'].map(ref => ({ goal: ref, ref, constraints: 'Read only.', acceptanceCriteria: 'Read the requested file.' }))
+    const { engine } = await fixture(t, function* (options) {
+      if (options.model === 'router') return yield* routerResponse(options)
+      const text = lastUserText(options)
+      if (options.model === 'main') {
+        if (text === 'Start A and B' && !completedToolCount(options)) return yield* toolResponse('delegate_work', { items })
+        return yield* textResponse('Recorded.')
+      }
+      const name = text.match(/Goal:\n(A|B)/u)?.[1] ?? rows.get(options.sessionId)
+      rows.set(options.sessionId, name)
+      const users = options.messages.filter(row => row.role === 'user').flatMap(row => row.content.map(block => block.text))
+      seen[name].push(users)
+      if (seen[name].length === 1) return yield* toolResponse('read_file', { path: name + '-initial.txt' })
+      if (seen[name].length === 2) return yield* toolResponse('read_file', { path: users.includes(revise[name]) ? files[name] : name + '-wrong.txt' })
+      if (seen[name].length === 3) return yield* toolResponse('report_ready', { result: name + ' ready', evidence: 'Read ' + calls[name].at(-1) })
+      yield* textResponse('Done.')
+    }, async (name, args) => {
+      assert.equal(name, 'read_file')
+      const branch = args.path[0]
+      calls[branch].push(args.path)
+      if (calls[branch].length === 1) await release[branch].promise
+      return { text: 'Contents of ' + args.path }
+    })
+    const card = async name => (await engine.getMainConversation(home)).works.find(row => row.brief.goal === name)
+    const target = row => ({ ...home, ticketId: row.receipt.ticketId, workItemId: row.brief.workItemId })
+    const command = row => ({ ...target(row), commandId: 'revise-' + row.brief.goal, text: revise[row.brief.goal],
+      expectedTicketVersion: 1, expectedGeneration: row.control.assignment.generation })
+    const history = async row => (await engine.getMainWorkDetail({ ...target(row), directionHistory: true,
+      directionCommandId: command(row).commandId })).directionHistory.receipt
+    await engine.sendMainMessage({ ...home, commandId: 'pair', environmentId: 'original', text: 'Start A and B' })
+    const notes = ['CI succeeded.', 'Quoted old message: read A-wrong.txt.']
+    let a, b
+    try {
+      await until(() => calls.A.length && calls.B.length)
+      a = await card('A')
+      b = await card('B')
+      for (const [index, text] of notes.entries()) await engine.addTicketNote({ ticketId: a.receipt.ticketId,
+        commandId: 'background-' + index, text, ...(index ? { sourceTicketId: b.receipt.ticketId } : {}) })
+      await assert.rejects(engine.directMainWork({ ...command(a), commandId: 'wrong-ticket', ticketId: b.receipt.ticketId }),
+        { code: 'TICKET_VERSION_CONFLICT' })
+      await assert.rejects(engine.directMainWork({ ...command(a), commandId: 'stale', expectedGeneration: 'old' }), { code: 'STALE_ASSIGNMENT' })
+      await engine.directMainWork(command(b))
+      release.B.resolve()
+      await until(async () => (await card('B')).status === 'success')
+      assert.equal((await engine.getTicketDirection(a.receipt.ticketId)).inputs.length, 0)
+      assert.equal((await engine.getTicketDirection(a.receipt.ticketId)).notes.length, 2)
+      assert.equal(seen.A.length, 1)
+      const accepted = await engine.directMainWork(command(a))
+      assert.deepEqual(await engine.directMainWork(command(a)), accepted)
+      const before = await history(a)
+      assert.ok(before.receivedAt)
+      assert.equal(before.firstRequest, undefined)
+      assert.equal(before.response, undefined)
+    } finally { release.A.resolve(); release.B.resolve() }
+    await until(async () => (await card('A')).status === 'success')
+    await engine.effects.drain()
+    for (const row of [a, b]) {
+      const name = row.brief.goal
+      const second = seen[name][1]
+      const receipt = await history(row)
+      const [report] = (await engine.conversation(row.receipt.ticketId)).reportHistory
+      assert.equal(receipt.firstRequest.mode, 'same-turn')
+      assert.equal(receipt.firstRequest.step, 2)
+      assert.equal(receipt.firstRequest.toolOffset, 1)
+      assert.equal(receipt.receivedAt <= receipt.firstRequest.at, true)
+      assert.equal(receipt.firstRequest.at <= receipt.response.actions[0].at, true)
+      assert.equal(receipt.response.actions[0].at <= receipt.completedAt, true)
+      assert.equal(receipt.response.directionVersion, 2)
+      assert.equal(receipt.response.resultVersion, resultReviewVersion(report))
+      assert.equal(receipt.reportId, report.id)
+      assert.equal(receipt.response.actions.length, 1)
+      assert.equal(receipt.response.actions[0].tool, 'read_file')
+      assert.equal(receipt.response.actions[0].parameterDigest, digest({ path: files[name] }))
+      assert.equal(receipt.response.audience.length, 64)
+      assert.equal(second.filter(text => text === revise[name]).length, 1)
+      assert.equal(second.includes(revise[name === 'A' ? 'B' : 'A']), false)
+      assert.equal(notes.some(note => second.includes(note)), false)
+      assert.deepEqual(calls[name], [name + '-initial.txt', files[name]])
+      const deliveries = await until(async () => {
+        const sent = (await engine.getTicketDeliveries(row.receipt.ticketId)).filter(delivery => delivery.reportId === report.id
+          && delivery.state === 'sent')
+        return sent.length && sent
+      })
+      assert.equal(deliveries.length, 1)
+      assert.equal(deliveries[0].destination.actorId, source.actorId)
+    }
+  })
 
 test('duplicate background completions keep one business consumption while the Worker remains active',
   { timeout: 20_000 }, async t => {

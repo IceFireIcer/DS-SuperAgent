@@ -7,6 +7,7 @@ import { reviewSources } from './preparation-review-sources.mjs'
 
 const [{ NativeSessions }, { mountSessionPersistence }, { NativeWorkerNode }, { workerNodeSessionId, workerNodeRun }] =
   await reviewSources('native-sessions', 'session-persistence', 'worker-node-runtime', 'worker-node-protocol')
+const [{ ProductUsage }] = await reviewSources('product-usage')
 const identity = { instanceId: 'worker-lab', actorId: 'operator', environmentId: 'remote', deviceId: 'node-a',
   deviceIncarnation: 'device-generation', pairingId: 'pairing-1', root: process.cwd(), rootFingerprint: 'root-a' }
 const run = { ...identity, ticketId: 'ticket', assignmentId: 'assignment', generation: 'generation-a', hostEpoch: '9',
@@ -261,4 +262,46 @@ test('a missing terminal write stays unknown, holds the slot and cannot replay m
   assert.equal((await runtime.start(request)).state, 'unknown')
   assert.equal((await runtime.status()).capacity.active, 1)
   assert.equal(calls.length, 1)
+})
+
+test('usage matches exact node and Pi run receipts, withholds inaccessible work and counts missing reports independently', async () => {
+  const store = memoryStorage()
+  const { instanceId, ticketId, sessionId, assignmentId, generation } = run
+  const nodeId = 'node-a'
+  const recorded = { ...model, ...run, nodeId, lane: 'foreground', purpose: 'execution', role: 'worker', at: 500, durationMs: 7 }
+  const measured = { calls: 1, reportedCalls: 1, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, ...usage }
+  await store.transaction(instanceId, async tx => {
+    await tx.insert('assignment-history', assignmentId, { id: assignmentId, nodeId, ticketId, sessionId, generation, createdAt: 5 })
+    await tx.insert('worker-node-run', run.runId, { ...run, nodeId })
+    await tx.insert('work-brief', 'brief', { id: 'brief', instanceId, mainId: 'main', goal: 'Count visible work.' })
+    await tx.insert('work-ticket', ticketId, { ticketId, workBriefId: 'brief' })
+    await tx.insert('worker-node-event', 'usage:one', { ...recorded, requestId: 'one', usage: measured })
+    await tx.insert('worker-node-event', 'usage:two', { ...recorded, requestId: 'two', lane: 'background' })
+    await tx.insert('worker-node-event', 'usage:three', { ...recorded, requestId: 'three', generation: 'stale', usage: measured })
+    await tx.insert('worker-node-event', 'usage:four', { ...recorded, requestId: 'four', runId: 'missing', usage: measured })
+    await tx.insert('worker-node-event', 'usage:five', { ...recorded, requestId: 'five', sessionId: 'other', usage: measured })
+    await tx.insert('worker-node-event', 'usage:six', { ...recorded, requestId: 'six', nodeId: 'other', usage: measured })
+    await tx.insert('worker-node-event', 'tool:other', { ...recorded, requestId: 'discard', usage: measured })
+    await tx.insert('subagent', 'child', { ...model, engine: 'pi', engineVersion: '0.73.1', ticketId,
+      assignmentId, generation, sessionId: 'pi-leaf', startedAt: 600, usageCalls: [
+        { ...model, seq: 1, callId: 'child-1', at: 700, usage: measured },
+        { ...model, seq: 2, callId: 'child-1', at: 700, usage: measured },
+      ] })
+  })
+  const usageReader = new ProductUsage(store, instanceId, undefined)
+  const report = await usageReader.read(true)
+  assert.equal(report.total.calls, 3)
+  assert.equal(report.total.reportedCalls, 2)
+  assert.equal(report.roles.worker.status, 'partial')
+  assert.equal(report.roles.subagent.status, 'available')
+  assert.equal(report.total.totalTokens, 14)
+  assert.equal(report.coverage.missingUsageCalls, 1)
+  assert.equal(report.coverage.duplicateReports, 1)
+  assert.equal(report.coverage.missingSessions, 0)
+  assert.equal(report.lanes.background.calls, 1)
+  assert.equal(report.byWork[0].total.calls, 3)
+  assert.equal((await usageReader.read(false, { from: 600, to: 800 })).total.calls, 1)
+  const restricted = await new ProductUsage(store, instanceId, undefined, { canObserve: () => false }).read(true)
+  assert.equal(restricted.total.calls, 0)
+  assert.deepEqual(restricted.hourly, [])
 })

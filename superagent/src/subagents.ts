@@ -9,11 +9,13 @@ import type { Assignment } from './execution.js'
 import type { AsyncTx, Storage } from './storage.js'
 import { sessionUsage, type NativeTool, type SessionTokenUsage } from './native-sessions.js'
 import type { UsageBudgets } from './usage-budgets.js'
+import type { ProductUsageCall } from './product-usage.js'
 import { estimateContextTokens } from './context-window.js'
 import { BackgroundWork } from './background.js'
 import type { RoleModel } from './config.js'
 import { installAgentTools } from './native-tool-registry.js'
-import { requireNativeDelegation } from './external-delegation.js'
+import { piSupported, requireNativeDelegation } from './external-delegation.js'
+import { PiDelegation, piVersion, type PiAccess } from './pi-delegation.js'
 
 export type SubagentState = 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 export type SubagentPhase = 'registered' | 'starting' | 'running' | 'cleanup' | 'settled'
@@ -29,6 +31,8 @@ interface SubagentOutcome {
 }
 
 interface SubagentEvidence {
+  engine?: 'pi'
+  engineVersion?: string
   /** Worker is depth zero. Older records describe direct children. */
   depth?: number
   parentId?: string
@@ -46,6 +50,7 @@ interface SubagentEvidence {
 
 /** One delegated subtask: a child Agent owned by the parent Worker's Assignment generation. */
 export interface SubagentRecord extends SubagentEvidence {
+  usageCalls?: ProductUsageCall[]
   id: string
   ticketId: string
   assignmentId: string
@@ -100,6 +105,8 @@ export interface SubagentReservation {
 }
 
 export interface SubagentsOptions {
+  /** Optional node-local Pi Agent SDK. Its leaf may only use the explicitly selected file operations. */
+  pi?: PiAccess
   /** Subagents allowed per Ticket at once. Defaults to 2. */
   maxPerTicket?: number
   /** Explicitly allow a second native level. The default is one. */
@@ -138,6 +145,7 @@ export interface SubagentScope {
 }
 
 export interface SubagentStart {
+  engine?: 'pi'
   /** Caller-generated stable identity, so a rolled-back start can be abandoned by id. */
   id: string
   ticketId: string
@@ -165,6 +173,7 @@ interface LiveChild {
   record: SubagentRecord & { messageId: string; deadlineAt: number }
   scope: SubagentScope
   handle?: AgentHandle
+  pi?: PiDelegation
   run?: Promise<void>
   timer?: ReturnType<typeof setTimeout>
   stopping?: boolean
@@ -178,6 +187,7 @@ interface LiveChild {
  * parent's bound Environment, and it is disposed (never left running) when its Assignment ends or the Ticket stops.
  */
 export class Subagents {
+  readonly pi: PiAccess | undefined
   readonly maxPerTicket: number
   readonly maxDepth: 1 | 2
   readonly maxPerParent: number
@@ -196,6 +206,7 @@ export class Subagents {
   constructor(private readonly context: Context, private readonly storage: Storage, private readonly instanceId: string,
     private readonly runtimeToken: string, options: SubagentsOptions = {}, private readonly now: () => number = Date.now) {
     this.maxPerTicket = options.maxPerTicket ?? 2
+    this.pi = piSupported(options.pi) && context.get('llm') ? options.pi : undefined
     this.maxDepth = options.maxDepth ?? 1
     this.maxPerParent = options.maxPerParent ?? 2
     this.deadlineMs = options.deadlineMs ?? 600000
@@ -219,6 +230,10 @@ export class Subagents {
   /** The budget and registration share the same transaction, including older unconfirmed children. */
   async start(tx: AsyncTx, request: SubagentStart): Promise<SubagentRecord> {
     const { scope, ticketId, assignmentId, generation, mandateId, id } = request
+    if (request.engine !== 'pi' || !this.pi) requireNativeDelegation(request.engine)
+    const selectedTools = request.engine === 'pi'
+      ? scope.tools.filter(tool => tool.name === 'read_file' || this.pi === 'read-write' && tool.name === 'write_file')
+      : scope.tools
     identifier(ticketId, 'ticketId'); identifier(assignmentId, 'assignmentId'); identifier(id, 'subagentId')
     if (!request.task.trim() || Buffer.byteLength(request.task) > 16384) throw new CoreError('INVALID_INPUT', 'A subtask needs bounded nonempty text.')
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The child Agent runtime is shutting down.')
@@ -227,6 +242,9 @@ export class Subagents {
     const parentEntry = [...this.running.values()].find(entry => entry.handle?.agent === scope.parent)
     const parent = parentEntry?.record
     const depth = parent ? (parent.depth ?? 1) + 1 : 1
+    if (request.engine === 'pi' && (parent || !selectedTools.length)) {
+      throw new CoreError('UNAVAILABLE', 'Pi requires a direct Worker delegation and an allowed file operation.')
+    }
     if (depth > this.maxDepth || parent && header.delegationDepth !== parent.depth
       || !parent && ((header.delegationDepth ?? 0) > 0 || header.origin === 'subagent')
       || scope.tools.some(tool => tool.name === 'delegate_subagent')) throw new CoreError('SUBAGENT_DEPTH', 'This subtask exceeds the configured native delegation depth.')
@@ -246,7 +264,8 @@ export class Subagents {
       id, ticketId, assignmentId, generation, mandateId, environmentId: scope.environmentId,
       sessionId: 'subagent-' + randomUUID(), messageId: randomUUID(), parentSessionId: scope.parent.id, depth,
       ...(parent ? { parentId: parent.id } : {}),
-      cwd: scope.cwd, tools: [...scope.tools.map(tool => tool.name), ...(depth < this.maxDepth ? ['delegate_subagent'] : [])],
+      ...(request.engine === 'pi' ? { engine: 'pi' as const, engineVersion: piVersion } : {}),
+      cwd: scope.cwd, tools: [...selectedTools.map(tool => tool.name), ...(!request.engine && depth < this.maxDepth ? ['delegate_subagent'] : [])],
       configurationRevision: scope.configurationRevision,
       provider: scope.model.provider, model: scope.model.model,
       task: request.task, state: 'running', phase: 'registered', startedAt,
@@ -257,7 +276,7 @@ export class Subagents {
     await tx.insert('subagent', key(ticketId, id), record)
     await this.index.add(tx, ticketId, { id, assignmentId })
     await this.remember(tx, ticketId, id)
-    this.running.set(id, { record: structuredClone(record), scope: { ...scope, tools: [...scope.tools], model: { ...scope.model } } })
+    this.running.set(id, { record: structuredClone(record), scope: { ...scope, tools: [...selectedTools], model: { ...scope.model } } })
     return record
   }
 
@@ -361,6 +380,7 @@ export class Subagents {
   private cancel(entry: LiveChild) {
     if (entry.stopping) return
     entry.stopping = true
+    entry.pi?.stop()
     clearTimeout(entry.timer)
     if (!entry.run) entry.cleaned = true
     try { entry.handle?.agent.cancel({ kind: this.closed ? 'disposed' : 'parent' }) }
@@ -492,6 +512,15 @@ export class Subagents {
     let sent = false
     try {
       if (!await this.advance(entry, scope, 'starting') || entry.stopping) return
+      if (record.engine === 'pi') {
+        entry.pi = new PiDelegation(this.context, record, scope, guard, this.budgets)
+        await guard()
+        await scope.recordUse(sessionId)
+        if (!await this.advance(entry, scope, 'running') || entry.stopping) return
+        const text = await entry.pi.run()
+        outcome = { state: 'completed', result: limitedResult(text, this.maxResultBytes) }
+        return
+      }
       entry.handle = await this.context.agents.withInitiator(scope.parent, () => this.context.agents.create({
         sessionId: SessionId(sessionId),
         meta: { cwd: scope.cwd, origin: 'subagent', delegationDepth: record.depth ?? 1, parentSession: scope.parent.id },
@@ -541,28 +570,31 @@ export class Subagents {
         outcome = childTurn(record, agent.session.snapshotEvents(), this.maxResultBytes)
       }
     } catch (error) {
-      if (!sent) outcome = { state: 'failed', reason: error instanceof CoreError ? error.message : 'The child Agent could not start its subtask.' }
+      if (!sent && !entry.pi?.pendingOperation) outcome = { state: 'failed', reason: error instanceof CoreError ? error.message : 'The child Agent could not start its subtask.' }
     } finally {
       clearTimeout(entry.timer)
       await settleBudget().catch(() => { /* Usage recovery retains the original message identity. */ })
       try {
-        const usage = entry.handle && sessionUsage(entry.handle.agent.session.snapshotEvents())
+        const usage = entry.pi?.usage ?? (entry.handle && sessionUsage(entry.handle.agent.session.snapshotEvents()))
         await this.storage.transaction(this.instanceId, async tx => {
           const current = await tx.get<SubagentRecord>('subagent', key(ticketId, id))
           if (!current || !isActive(current.state) || current.sessionId !== sessionId) return
           const deadline = !current.cancelReason && this.now() >= record.deadlineAt
           const pending: SubagentRecord = { ...current, phase: 'cleanup', state: current.cancelReason ? current.state : 'unknown',
+            ...(entry.pi ? { usageCalls: entry.pi.usageCalls } : {}),
+            ...(entry.pi && !entry.pi.pendingOperation ? { cleanupConfirmedAt: this.now() } : {}),
             ...(deadline ? { cancelReason: 'deadline' as const } : {}),
             ...(outcome ? { outcome } : {}), ...(usage ? { usage } : {}), reason: 'The child Agent has not confirmed cleanup.' }
           await tx.replace('subagent', key(ticketId, id), pending)
         })
       } finally {
         await entry.handle?.dispose()
-        entry.cleaned = true
+        entry.cleaned = !entry.pi?.pendingOperation
       }
       const settled = await this.storage.transaction(this.instanceId, async tx => {
         const current = await tx.get<SubagentRecord>('subagent', key(ticketId, id))
         if (!current || !isActive(current.state) || current.sessionId !== sessionId) return
+        if (entry.pi?.pendingOperation) return this.unknown(tx, current, 'A Pi tool or model charge still needs reconciliation.')
         if (!current.outcome && !current.cancelReason) return this.unknown(tx, current, 'No durable child turn outcome was confirmed.')
         // The stop transaction can commit just before the original turn drains, ahead of stopChildren().
         entry.awaitingStop = Boolean(current.cancelReason && current.cancelReason !== 'deadline' && !entry.stopping)
@@ -639,6 +671,10 @@ export class Subagents {
     // The starting phase commits before the first native create. A registered child cannot have a writer.
     if (record.phase === 'registered') {
       return this.finish(tx, { ...record, outcome: { state: 'failed', reason: 'The Host stopped before starting the child Agent.' } })
+    }
+    if (record.engine === 'pi') {
+      if (record.cleanupConfirmedAt !== undefined && (record.outcome || record.cancelReason)) return this.finish(tx, record)
+      return this.unknown(tx, record, 'Verify this Pi run and its file and budget receipts before considering another delegation.')
     }
     // Older records predate parentSessionId. Recover that identity from the original Assignment if retained.
     if (!record.parentSessionId) {
@@ -780,6 +816,7 @@ export class Subagents {
     const handle = this.running.get(record.id)?.handle
     const usage = record.usage ?? (handle?.agent.id === record.sessionId ? sessionUsage(handle.agent.session.snapshotEvents()) : undefined)
     return { id: record.id, ticketId: record.ticketId, assignmentId: record.assignmentId, generation: record.generation, depth: record.depth ?? 1,
+      ...(record.engine ? { engine: record.engine, engineVersion: record.engineVersion! } : {}),
       ...(record.parentId ? { parentId: record.parentId } : {}),
       ...(record.messageId ? { messageId: record.messageId } : {}),
       ...(record.provider ? { provider: record.provider } : {}), ...(record.model ? { model: record.model } : {}),
@@ -853,12 +890,16 @@ function childTurn(record: SubagentRecord, events: readonly SessionEvent[], maxB
     if (event.data.turn !== start.data.turn || events.slice(position + 1).some(next => next.type === 'turn/start')) return
     const outcome = turnOutcome(event.data.reason)
     if (!outcome) return
-    const bytes = Buffer.from(texts.join('\n'))
-    const truncated = bytes.length > maxBytes
-    let end = Math.min(bytes.length, maxBytes)
-    while (end > 0 && end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--
-    return { ...outcome, result: { text: bytes.toString('utf8', 0, end), truncated } }
+    return { ...outcome, result: limitedResult(texts.join('\n'), maxBytes) }
   }
+}
+
+function limitedResult(text: string, maxBytes: number) {
+  const bytes = Buffer.from(text)
+  const truncated = bytes.length > maxBytes
+  let end = Math.min(bytes.length, maxBytes)
+  while (end > 0 && end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--
+  return { text: bytes.toString('utf8', 0, end), truncated }
 }
 
 function turnOutcome(reason: TurnEndReason): SubagentOutcome | undefined {

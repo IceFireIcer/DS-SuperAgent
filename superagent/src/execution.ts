@@ -252,7 +252,12 @@ export function matchesRemoteOperation(job: JobRecord, receipt: OperationReceipt
 
 export interface ReadyReport { id: string; ticketId: string; assignmentId: string; sessionId: string; kind: 'ready'; result: string; evidence: string; artifacts: Artifact[]; toolFacts: ToolFact[]; view?: ProductViewCard; inputId?: string; directionVersion: number; createdAt: number }
 export interface Artifact { path: string; bytes: number; sha256: string; reference?: EnvironmentAssetReference }
-export interface ToolFact { tool: string; outcome: 'success' | 'failed'; output: Record<string, unknown> }
+export interface ToolFact {
+  tool: string
+  outcome: 'success' | 'failed'
+  output: Record<string, unknown>
+  direction?: { version: number; at: number; parameterDigest: string }
+}
 export interface SetupState { assignmentId: string; state: 'failed' | 'ready' | 'pending'; output?: Record<string, unknown>; code?: string }
 export interface StatusReport { id: string; ticketId: string; assignmentId: string; text: string; createdAt: number }
 export interface RetryDecision {
@@ -1733,7 +1738,7 @@ export class Execution {
         await this.storage.transaction(this.instanceId, async tx => {
           await checkDirection(tx, pendingRequest)
           for (const entry of pendingRequest) {
-            await this.inputs.recordFirstRequest(tx, entry, assignment, receipt, entry === input ? 'followup' : 'same-turn')
+            await this.inputs.recordFirstRequest(tx, entry, assignment, receipt, entry === input ? 'followup' : 'same-turn', toolFacts.length)
           }
           const intent = await tx.get<Work['intent']>('intent', ticketId)
           const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
@@ -1992,7 +1997,8 @@ export class Execution {
         const success = name !== 'run_command' && name !== 'run_shell'
           || output.exitCode === 0 && !output.cancelled && !output.truncated
         const summary = JSON.parse(JSON.stringify(output, (_key, value) => typeof value === 'string' ? value.slice(0, 2000) : value))
-        toolFacts.push({ tool: name, outcome: success ? 'success' : 'failed', output: summary })
+        toolFacts.push({ tool: name, outcome: success ? 'success' : 'failed', output: summary,
+          ...(activeInput()?.stepEligible ? { direction: { version: directionVersion, at: Date.now(), parameterDigest: digest(args) } } : {}) })
         return JSON.stringify(output)
       } catch (error) {
         const code = error instanceof CoreError ? error.code : 'ENVIRONMENT_TOOL_FAILED'
@@ -2361,7 +2367,7 @@ export class Execution {
         description: 'Delegate one bounded subtask to a child Agent that inherits this Assignment\'s working directory, permissions, current task path grants and work tools. It starts at once and its completion arrives as a later event; do not wait in this turn.',
         parameters: { task: { type: 'string', required: true }, engine: { type: 'string' } },
         execute: async (args: Record<string, string>, _signal: AbortSignal, caller?: Agent) => {
-          requireNativeDelegation(args.engine)
+          if (args.engine !== 'pi' || !this.subagents!.pi) requireNativeDelegation(args.engine)
           if (reported) throw new CoreError('REPORT_SEALED', 'Delegation is sealed after the ready report; no later mutation is authorized.')
           if (askedAttention) throw new CoreError('ATTENTION_ACTIVE', 'Delegation is sealed after asking a human question.')
           const task = args.task?.trim() ?? ''
@@ -2418,6 +2424,7 @@ export class Execution {
           let record: SubagentRecord
           try {
             record = await this.storage.transaction(this.instanceId, transaction => this.subagents!.start(transaction, {
+              ...(args.engine === 'pi' ? { engine: 'pi' as const } : {}),
               id, ticketId, assignmentId: assignment.id, generation: assignment.generation, mandateId: ticket.mandateId, task, scope,
             }))
           } catch (error) {

@@ -57,7 +57,7 @@ const modelChecks = new Map()
 const pending = new Map()
 for (const name of ['case', 'profile', 'parent', 'codex', 'codex-other', 'claude', 'sdk']) await mkdir(join(root, name))
 process.env.DSH_HOME = join(root, 'profile')
-const { nativeContext, textResponse } = await import('../superagent/dev/native-mock.mjs')
+const { nativeContext, textResponse, toolResponse } = await import('../superagent/dev/native-mock.mjs')
 const { sendMockReply } = await import('../superagent/dsh/dev/mock-llm.mjs')
 const [{ default: Fs }, { default: WorkingDirectory }, { default: Subprocess }, { default: Subagents }, { SessionId }] =
   await Promise.all(['fs-local', 'working-directory', 'subprocess-local', 'subagent', 'session'].map(id => imported('@deepseek-ai/dsh-' + id)))
@@ -174,6 +174,127 @@ async function outcome(provider, run, cancel = false) {
   } finally { clearTimeout(limit) }
 }
 
+async function boundedDelegation(engine, action, mode = 'normal') {
+  const { memoryStorage } = await import('../superagent/test/fixtures/memory-storage.mjs')
+  const [{ Subagents: ProductSubagents }] = await reviewSources('subagents')
+  const store = memoryStorage()
+  const ticketId = 'ticket-' + randomUUID()
+  const assignmentId = 'owner-' + randomUUID()
+  const generation = 'active'
+  const mandateId = 'approved'
+  const permissions = action === 'read_file' ? 'read' : 'read-write'
+  const denied = mode === 'denied'
+  const expectedTool = denied ? 'write_file' : action
+  const instance = 'controlled-host'
+  const touched = []
+  const toolSets = []
+  const charges = new Map()
+  let allowed = true
+  let callbackCount = 0
+  const context = await nativeContext(join(root, randomUUID()), async function* (input) {
+    toolSets.push(input.tools?.map(t => t.name) ?? [])
+    if (mode === 'cancel') {
+      while (!input.signal.aborted) await delay(4)
+      yield* textResponse('CC-LATE-OUTPUT')
+      return
+    }
+    if (input.messages.some(row => row.role === 'tool')) {
+      yield* textResponse('CC-REVIEW-OK', { inputTokens: 7, outputTokens: 2, totalTokens: 9 })
+      return
+    }
+    const args = { path: file, ...(expectedTool === 'write_file' ? { text: 'CC-WRITTEN\n' } : {}) }
+    yield* toolResponse(expectedTool, args, randomUUID())
+  })
+  const caller = await context.agents.create({ sessionId: SessionId('worker-' + randomUUID()), meta: { cwd },
+    agentOptions: { provider: 'mock', model: 'fixture-parent' } })
+  const runtime = new ProductSubagents(context, store, instance, 'first-host', { pi: permissions, deadlineMs: 8000 })
+  runtime.setHandlers({ settledIn: async () => { callbackCount++ } })
+  runtime.configureBudgets({
+    async reserve(request) {
+      assert.equal(request.ticketId, ticketId)
+      assert.equal(request.model, 'fixture-parent')
+      assert.ok(!charges.has(request.requestId))
+      charges.set(request.requestId, 'held')
+      return request.requestId
+    },
+    async settle(id, measured) { assert.equal(charges.get(id), 'held'); charges.set(id, measured ?? 'unknown') },
+    async cancel(id) { charges.delete(id) },
+  })
+  const verify = async () => { if (!allowed) throw new Error('The test delegation was revoked.') }
+  const tool = name => ({ name, description: 'Access one file only.',
+    parameters: { path: { type: 'string', required: true }, ...(name === 'write_file' ? { text: { type: 'string', required: true } } : {}) },
+    async execute(args, signal) {
+      await verify()
+      signal.throwIfAborted()
+      assert.equal(args.path, file)
+      touched.push(name)
+      if (name === 'write_file') await writeFile(join(cwd, file), args.text)
+      if (mode === 'revoke') allowed = false
+      return readFile(join(cwd, file), 'utf8')
+    } })
+  const scope = { cwd, parent: caller.agent, tools: [tool('read_file'), ...((permissions === 'read-write' || denied) ? [tool('write_file')] : [])],
+    environmentId: 'fixture', mandateId, model: { provider: 'mock', model: 'fixture-parent' },
+    configurationRevision: 1, authorize: verify, guard: verify, checkDestination: verify, recordUse: verify }
+  const id = randomUUID()
+  await writeFile(join(cwd, file), 'CC-ORIGINAL\n')
+  try {
+    const start = await store.transaction(instance, async tx => {
+      await tx.insert('ticket', ticketId, { id: ticketId, state: 'open', mandateId })
+      await tx.insert('assignment', ticketId, { ticketId, id: assignmentId, sessionId: caller.agent.id, generation,
+        state: 'running', environment: { id: 'fixture' } })
+      return runtime.start(tx, { id, ticketId, assignmentId, generation, mandateId, scope, task, ...(engine === 'pi' ? { engine } : {}) })
+    })
+    runtime.attach(start, scope)
+    let view
+    for (let k = 0; k < 600; k++) {
+      view = await runtime.view(ticketId, id)
+      if (view.settled) break
+      if (mode === 'cancel' && toolSets.length && !view.cancelReason) {
+        await store.transaction(instance, tx => runtime.requestCancel(tx, { ticketId, id, reason: 'human' }))
+        await runtime.stopChildren([id])
+        await runtime.finishStopped([id])
+      }
+      await delay(20)
+    }
+    const content = await readFile(join(cwd, file), 'utf8')
+    const changed = content === 'CC-WRITTEN\n'
+    output('product-delegation', { engine, mode, ticketId, assignmentId, generation, parent: caller.agent.id,
+      sessionId: view.sessionId, state: view.state, phase: view.phase, version: view.engineVersion ?? pin, tools: view.tools,
+      touched, changed, calls: view.usage?.calls, tokens: view.usage?.totalTokens, charges: charges.size, callbackCount,
+      cleaned: !!view.cleanupConfirmedAt })
+    assert.equal(view.parentSessionId, caller.agent.id)
+    assert.equal(view.assignmentId, assignmentId)
+    assert.equal(view.generation, generation)
+    assert.equal(view.cwd, cwd)
+    assert.ok(view.settled)
+    assert.ok(view.cleanupConfirmedAt)
+    assert.equal(view.state, mode === 'cancel' ? 'cancelled' : mode === 'normal' ? 'completed' : 'failed')
+    assert.equal(callbackCount, mode === 'cancel' ? 0 : 1)
+    assert.ok([...charges.values()].every(value => value !== 'held'))
+    if (mode === 'normal') {
+      assert.deepEqual(touched, [action])
+      assert.equal(changed, action === 'write_file')
+      assert.equal(view.result.text, 'CC-REVIEW-OK')
+      assert.equal(view.usage.totalTokens, 9)
+      assert.equal(view.usage.calls, 2)
+      assert.equal(charges.size, 2)
+    } else {
+      assert.equal(changed, false)
+      assert.equal(toolSets.length, 1)
+      if (mode !== 'revoke') assert.equal(touched.length, 0)
+    }
+    const restored = new ProductSubagents(context, store, instance, 'next-host', { pi: permissions })
+    await restored.recover()
+    assert.deepEqual(await restored.view(ticketId, id), view)
+    await restored.shutdown()
+    assert.equal(callbackCount, mode === 'cancel' ? 0 : 1)
+  } finally {
+    await runtime.shutdown()
+    await caller.dispose()
+    await context.fiber.dispose()
+  }
+}
+
 async function piLoop(write) {
   const registration = registerFauxProvider({ tokensPerSecond: 10000 })
   const sessionId = 'fixture-' + randomUUID()
@@ -278,6 +399,14 @@ try {
   })
   await check('pi-read', () => piLoop(false))
   await check('pi-write', () => piLoop(true))
+  for (const engine of ['dsh', 'pi']) {
+    for (const action of ['read_file', 'write_file']) {
+      await check(engine + '-product-' + action, () => boundedDelegation(engine, action))
+    }
+  }
+  for (const mode of ['denied', 'revoke', 'cancel']) {
+    await check('pi-product-' + mode, () => boundedDelegation('pi', 'read_file', mode))
+  }
   output('isolated-engines', { failed: failures, modelChecks: Object.fromEntries(modelChecks),
     networking: 'loopback-only', platform: process.platform, node: process.version, arch: process.arch })
   if (failures.length) process.exitCode = 1

@@ -8,8 +8,8 @@ import { completedToolCount, lastUserText } from './input-support.mjs'
 import { reviewSources } from './preparation-review-sources.mjs'
 
 const [{ Engine }, { NativeSessions }, { mountSessionPersistence }, { fileAssetId, environmentFingerprint },
-  { undoImpact, undoVersion, mergeFiles }, { content }] = await reviewSources('engine', 'native-sessions', 'session-persistence',
-  'environment-assets', 'work-writeback', 'worktree-files')
+  { undoImpact, undoVersion, undoEffects, mergeFiles }, { content }, { OperationPolicy }] = await reviewSources('engine', 'native-sessions', 'session-persistence',
+  'environment-assets', 'work-writeback', 'worktree-files', 'operation-policy')
 const address = { instanceId: 'personal', conversationId: 'main' }
 const source = { sourceInstanceId: 'product-desktop', actorId: 'alice', allowedActorIds: ['alice'] }
 
@@ -46,6 +46,46 @@ test('undo preview distinguishes direct and transitive work without including ad
     { id: 'ui', dependencies: [{ workItemId: 'api' }] }, { id: 'schema' }]
   assert.deepEqual(undoImpact(rows, ['schema']), { direct: ['api'], transitive: ['ui'] })
   assert.deepEqual(undoImpact(rows, ['docs']), { direct: [], transitive: [] })
+})
+
+test('file undo lists separately approved deployment, publication and compensation receipts without repeating an external call', async () => {
+  const { instanceId } = address
+  const storage = memoryStorage()
+  const policy = new OperationPolicy(storage, instanceId)
+  const effects = []
+  const call = (endpoint, input) => policy.dispatch(endpoint, { ...input, instanceId })
+  await call('operation-policy-save', { id: 'external', commandId: 'allow', expectedRevision: 0, level: 'global',
+    capability: 'release', resource: '*', action: '*', decision: 'allow' })
+  await storage.transaction(instanceId, tx => tx.insert('work-item-ticket', 'schema', { ticketId: 'schema-ticket' }))
+  const request = (action, resource) => ({ operationId: action + '-1', capability: 'release', action, resource, risk: 'high',
+    workItemId: 'schema', ticketId: 'schema-ticket' })
+  const checked = async operation => {
+    const invoke = () => policy.execute(operation, async () => {
+      effects.push(operation.operationId)
+      return { receipt: operation.operationId }
+    })
+    const before = effects.length
+    await assert.rejects(invoke(), { code: 'OPERATION_APPROVAL_REQUIRED' })
+    assert.equal(effects.length, before)
+    const pending = (await call('operation-approval-list')).approvals.find(row => row.status === 'pending' && row.operationId === operation.operationId)
+    await call('operation-approval-decide', { commandId: 'approve-' + pending.id, approvalId: pending.id, approved: true })
+    await invoke()
+    await assert.rejects(invoke(), { code: 'OPERATION_ALREADY_EXECUTED' })
+    assert.equal(effects.length, before + 1)
+  }
+  const audit = () => storage.transaction(instanceId, tx => undoEffects(tx, { deliveries: { list: async () => [] } }, new Set(['schema'])))
+  await checked(request('deploy', 'test-target'))
+  await checked(request('publish', 'test-target'))
+  const preview = await audit()
+  assert.equal(preview.length, 2)
+  assert.ok(preview.every(row => row.compensation === 'separate-approval' && row.requiredApproval === 'high-risk'
+    && row.approvalId && row.receipt && !row.compensationReceipt))
+  await checked(request('compensate', 'deploy-1'))
+  const after = await audit()
+  assert.equal(after.find(row => row.action === 'deploy').compensation, 'compensated')
+  assert.ok(after.find(row => row.action === 'deploy').compensationReceipt)
+  assert.equal(after.find(row => row.action === 'publish').compensation, 'separate-approval')
+  assert.deepEqual(effects, ['deploy-1', 'publish-1', 'compensate-1'])
 })
 
 test('Main results require fresh source-backed checks and explicit independent review on a refactor', async t => {

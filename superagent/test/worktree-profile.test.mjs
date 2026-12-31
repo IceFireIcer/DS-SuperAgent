@@ -149,6 +149,8 @@ test('the mounted product profile creates from one immutable selected baseline t
     if (starts.length === 1) {
       await writeFile(join(repo, 'base.txt'), 'later')
       git(repo, 'commit', '-qm', 'Advance only source branch', '--only', 'base.txt')
+      assert.ok(await native.sessions.flush(args[0].session))
+      throw new Error('Simulated interruption after the first durable DSH checkout receipt.')
     }
     return created
   })
@@ -163,6 +165,8 @@ test('the mounted product profile creates from one immutable selected baseline t
     return JSON.stringify({ checkouts, work, models: models.slice(-15), prompts: prompts.slice(-12), failures: failures.slice(-5), starts: starts.length, workers: requests.length })
   })
   assert.deepEqual(starts.map(row => row.from), [commit, commit])
+  assert.deepEqual(checkouts.map(row => row.creation.path).sort(), starts.map(row => row.path).sort())
+  assert.equal(checkouts.every(row => row.reason === undefined), true)
   assert.equal(starts.every(row => row.path === row.cwd), true)
   assert.equal(new Set(starts.map(row => row.path)).size, 2)
   const paths = []

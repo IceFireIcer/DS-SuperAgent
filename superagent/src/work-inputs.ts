@@ -6,7 +6,9 @@ import { isCurrentSourceEvent, type SourceEvent, type SourceEvents } from './sou
 import { answerSourceQuestion, humanInputDenial, sourceControl, sourceHumanGrant, ticketReceivesSource,
   type HumanGrant, type ImSourceAuthority, type SourceAttentions, type SourceControl } from './source-ownership.js'
 import type { Effect, EffectHandler, EffectRequest, EffectResult } from './effects.js'
-import type { Assignment } from './execution.js'
+import type { Assignment, ReadyReport } from './execution.js'
+import { resultReviewVersion } from './result-review.js'
+import { digest } from './operation-approval.js'
 import type { StepReceipt } from './native-sessions.js'
 import { navigationScope } from './main-navigation.js'
 import { mergePathGrants, retainedPathGrants, saveTaskPathGrantsIn, type GrantTrigger } from './path-grants.js'
@@ -81,8 +83,14 @@ export interface InputDelivery {
   outcome?: 'ready' | 'attention' | 'handback'
   recoveryMessageId?: string
   exhaustedAt?: number
-  firstRequest?: StepReceipt & { mode: 'same-turn' | 'followup'; assignmentId: string; generation: string }
+  firstRequest?: StepReceipt & { mode: 'same-turn' | 'followup'; assignmentId: string; generation: string; toolOffset?: number }
   reportId?: string
+  response?: {
+    resultVersion: string
+    directionVersion: number
+    audience: string
+    actions: { tool: string; at: number; parameterDigest: string }[]
+  }
 }
 
 export interface RecoveryDecision {
@@ -844,7 +852,7 @@ export class WorkInputs {
   }
 
   async recordFirstRequest(tx: AsyncTx, input: WorkInput, assignment: Assignment, receipt: StepReceipt,
-    mode: 'same-turn' | 'followup') {
+    mode: 'same-turn' | 'followup', toolOffset: number) {
     const current = await this.getInput(tx, input.id)
     const delivery = current?.delivery
     if (!current || !delivery || delivery.assignmentId !== assignment.id || delivery.sessionId !== receipt.sessionId
@@ -852,7 +860,7 @@ export class WorkInputs {
       throw new CoreError('STALE_INPUT', 'The model request belongs to another delivery.')
     }
     if (delivery.firstRequest) return
-    const firstRequest = { ...receipt, mode, assignmentId: assignment.id, generation: assignment.generation }
+    const firstRequest = { ...receipt, mode, assignmentId: assignment.id, generation: assignment.generation, toolOffset }
     await tx.replace('work-input', input.id, { ...current, delivery: { ...delivery, firstRequest } })
   }
 
@@ -875,11 +883,32 @@ export class WorkInputs {
     const current = await tx.get<WorkInput>('work-input', inputId)
     if (!current?.delivery) throw new CoreError('STALE_INPUT', 'The Input has no delivery claim.')
     if (current.delivery.completedAt !== undefined) return current
+    const response = outcome === 'ready' && reportId && current.delivery.firstRequest
+      ? await this.confirmResponse(tx, current, current.delivery.firstRequest, reportId) : undefined
     const updated: WorkInput = { ...current, state: 'delivered', delivery: { ...current.delivery,
-      completedAt: this.now(), outcome, ...(reportId ? { reportId } : {}) } }
+      completedAt: this.now(), outcome, ...(reportId ? { reportId } : {}), ...(response ? { response } : {}) } }
     await tx.replace('work-input', inputId, updated)
     await tx.remove('pending-input', pendingInputKey(current.ticketId, inputId))
     return updated
+  }
+
+  private async confirmResponse(tx: AsyncTx, input: WorkInput, request: NonNullable<InputDelivery['firstRequest']>, reportId: string) {
+    const report = await tx.get<ReadyReport>('report', input.ticketId)
+    const assignment = await tx.get<Assignment>('assignment', input.ticketId)
+    const ticket = await tx.get<Work['ticket']>('ticket', input.ticketId)
+    const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+    if (!trigger || trigger.instanceId !== this.instanceId || trigger.id !== ticket?.triggerId
+      || request.toolOffset === undefined || request.at < input.receivedAt || request.generation !== assignment?.generation
+      || assignment.id !== request.assignmentId || assignment.sessionId !== request.sessionId || assignment.ticketId !== input.ticketId
+      || report?.id !== reportId || report.ticketId !== input.ticketId || report.assignmentId !== assignment.id
+      || report.sessionId !== assignment.sessionId || report.directionVersion < input.directionVersion || report.createdAt < request.at) return
+    const actions = report.toolFacts.slice(request.toolOffset).flatMap(({ direction, outcome, tool }) => {
+      if (outcome !== 'success' || direction?.version !== input.directionVersion || direction.at < request.at
+        || direction.at > report.createdAt) return []
+      return [{ tool, at: direction.at, parameterDigest: direction.parameterDigest }]
+    })
+    return { resultVersion: resultReviewVersion(report), directionVersion: report.directionVersion,
+      audience: digest(triggerDeliveryTarget(trigger)), actions }
   }
 
   async beginRecovery(tx: AsyncTx, inputId: string) {

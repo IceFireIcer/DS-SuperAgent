@@ -2198,7 +2198,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'preset-run-apply') return engine!.applyRunPreset(instanceId, { commandId,
           draft: payload.draft as RunPresetDraft, expectedRevision: payload.expectedRevision as number,
           expectedBudgetRevision: payload.expectedBudgetRevision as number }, { verify: verifyRoles })
-        if (endpoint === 'worker-engine-status') return executionEngineStatus(context)
+        if (endpoint === 'worker-engine-status') return executionEngineStatus(context, undefined, config.subagents?.pi)
         if (endpoint === 'worker-profile-models') return engine!.workerModelCatalog(instanceId)
         if (endpoint === 'worker-profile-create') return engine!.createWorkerProfile({ instanceId, commandId: payload.commandId as string, profile: payload.profile })
         if (endpoint === 'worker-profile-update') return engine!.updateWorkerProfile({ instanceId, commandId: payload.commandId as string,

@@ -148,6 +148,23 @@ test('handback and exhaustion are separate from adoption', async () => {
   }
 })
 
+test('direction counts separate follow-up, cancellation, superseded runs and unconfirmed receipts', async () => {
+  const { tx, main, inputs, tables, read } = await fixture()
+  const { inputId } = await main.directWork(request)
+  const original = tables.assignment.install
+  const input = await inputs.claimDelivery(tx, tables['work-input'][inputId], { assignmentId: original.id, sessionId: original.sessionId })
+  await inputs.recordFirstRequest(tx, input, original, { sessionId: original.sessionId, turn: 3, step: 1, at: Date.now() }, 'followup', 0)
+  assert.equal((await read()).pageCounts.followup, 1)
+  await tx.insert('assignment-history', JSON.stringify(['assignment-history', 'install']) + ':' + original.id, original)
+  tables.assignment.install = { ...original, id: 'new', generation: 'g2', sessionId: 'next' }
+  assert.equal((await read()).pageCounts.superseded, 1)
+  tables['work-input'][inputId].delivery.firstRequest.generation = 'unknown'
+  assert.equal((await read()).pageCounts.unconfirmed, 1)
+  tables.ticket.install.constraint = { kind: 'stopped', reason: 'Cancelled by user' }
+  await main.directWork({ ...request, commandId: 'stopped-legacy', expectedTicketVersion: undefined, expectedGeneration: undefined })
+  assert.equal((await read()).pageCounts.cancelled, 1)
+})
+
 test('a changed link, generation, stop or version blocks admission while legacy command hashes remain readable', async () => {
   const { tx, tables } = await fixture()
   const check = extra => assertWorkDirectionIn(tx, { ...request, ...extra }, mainId)

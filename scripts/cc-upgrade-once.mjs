@@ -35,7 +35,7 @@ async function serve() {
   http.createServer((request, response) => {
     stats.proxied++
     const proxy = http.request({ hostname: '127.0.0.1', port: 3080, method: request.method, path: request.url,
-      headers: { ...request.headers, 'x-forwarded-for': '127.0.0.1', 'x-forwarded-proto': 'http' } }, upstream => {
+      headers: request.headers }, upstream => {
       response.writeHead(upstream.statusCode, upstream.headers)
       upstream.pipe(response)
     })
@@ -205,12 +205,21 @@ async function exercise() {
   const direct = 'http://127.0.0.1:3080'
   const proxy = 'http://127.0.0.1:3081'
   const initial = (await model()).proxied
-  const response = await fetch(proxy + login, { redirect: 'manual' })
+  const response = await fetch(direct + login, { redirect: 'manual' })
   check(response.status === 303, 'login')
-  const cookie = response.headers.get('set-cookie').split(';')[0]
-  const request = (endpoint, payload, origin, authenticate = true) => fetch(origin + '/api/product', {
-    method: 'POST', body: JSON.stringify({ endpoint, payload }), signal: AbortSignal.timeout(20_000),
-    headers: { ...(authenticate && { cookie }), 'content-type': 'application/json', origin }, redirect: 'manual',
+  const cookie = response.headers.getSetCookie().map(item => item.split(';')[0]).join('; ')
+  // The proxy is a different route to the same public authority. Keep the
+  // authority unchanged so both requests use the original launch session.
+  const request = (endpoint, payload, origin, authenticate = true) => new Promise((resolve, reject) => {
+    const client = require('node:http').request(origin + '/api/product', { method: 'POST', signal: AbortSignal.timeout(20_000),
+      headers: { host: new URL(direct).host, ...(authenticate && { cookie }), 'content-type': 'application/json' } }, result => {
+      const body = []
+      result.on('data', part => body.push(part))
+      result.on('error', reject)
+      result.on('end', () => resolve(new Response(Buffer.concat(body), { status: result.statusCode })))
+    })
+    client.on('error', reject)
+    client.end(JSON.stringify({ endpoint, payload }))
   })
   let instanceId
   const api = async (endpoint, payload = {}, origin = direct) => {
@@ -219,17 +228,17 @@ async function exercise() {
     const result = await response.json().catch(() => ({}))
     if (!response.ok || !result.ok) {
       const code = /^[A-Z_]+$/u.test(result.error?.code) ? result.error.code : response.status
-      check(false, 'API ' + endpoint + ' ' + code)
+      check(false, 'API ' + endpoint + ' ' + code + (origin === proxy ? ' via proxy' : ' direct'))
     }
     return result.value
   }
   try {
-    const opened = await until('open Main', () => api('open', {}, proxy))
+    const opened = await until('open Main', () => api('open'))
     instanceId = opened.instanceId
     const conversationId = opened.conversationId ?? 'main'
     const main = value => [value.instanceId, value.conversationId ?? 'main', value.mainId, value.mainSessionId, value.routerSessionId]
     check(main(opened).every(Boolean), 'required Main identities')
-    same(main(opened), main(await api('open')), 'direct and reverse proxy identity')
+    same(main(opened), main(await api('open', {}, proxy)), 'direct and reverse proxy identity')
     if (saved.main) same(main(opened), saved.main, 'original Main and Router Sessions')
     saved.main = main(opened)
     for (const origin of [direct, proxy]) {
