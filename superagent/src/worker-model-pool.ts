@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { estimateContextTokens } from './context-window.js'
 import { CoreError, identifier } from './model.js'
+import { digest } from './operation-approval.js'
 import type { NativeSessionRequest } from './native-sessions.js'
 import { createProductProviders } from './product-providers.js'
 import { contextEndpoint, type RoleContextAccess } from './role-context.js'
@@ -118,10 +119,14 @@ interface Attempt {
   protocol: string
   at: number
   result: 'pending' | 'completed' | Failure
+  usage?: { inputTokens: number; outputTokens: number; totalTokens: number }
+  expectedCost?: number
+  selection?: 'locked' | 'ranked' | 'standby'
 }
 export interface RoutingRecord {
   profileId: string
   profileRevision: number
+  poolRevision?: string
   purpose: Purpose
   locked?: string
   currency?: string
@@ -164,7 +169,7 @@ export class WorkerModelRouting {
     private readonly queuedEndpoint: string, private readonly history: Parameters<RoleContextAccess['bind']>[1]) {
     const { assignmentId, operation, pool, profileId, profileRevision } = settings
     this.key = createHash('sha256').update(JSON.stringify([assignmentId, operation])).digest('hex')
-    this.state = { profileId, profileRevision, purpose: pool.purpose, choices: [], attempts: [], remaining: pool.fallback?.maxAttempts ?? 20,
+    this.state = { profileId, profileRevision, poolRevision: digest(pool), purpose: pool.purpose, choices: [], attempts: [], remaining: pool.fallback?.maxAttempts ?? 20,
       ...(pool.locked ? { locked: pool.locked } : {}), ...(pool.currency ? { currency: pool.currency } : {}) }
     this.images = pool.purpose === 'vision' || !!request.content?.some(item => item.type === 'image')
       || history.some(event => event.type === 'user/message' && event.data.content.some(item => item.type === 'image')
@@ -238,7 +243,14 @@ export class WorkerModelRouting {
       if (!await tx.replace(kind, latest(this.settings.assignmentId), key)) await tx.insert(kind, latest(this.settings.assignmentId), key)
       return { key, record }
     })
-    if (saved) { this.key = saved.key; Object.assign(this.state, saved.record) }
+    if (saved) {
+      if (saved.record.profileId !== this.settings.profileId || saved.record.profileRevision !== this.settings.profileRevision
+        || saved.record.poolRevision && saved.record.poolRevision !== this.state.poolRevision) {
+        throw unavailable('The approved model pool changed before a retry.')
+      }
+      this.key = saved.key
+      Object.assign(this.state, saved.record)
+    }
     const last = this.state.attempts.at(-1)
     if (last?.result === 'pending') throw unavailable('Reconcile the previous model attempt before continuing.')
     if (!this.state.remaining) throw unavailable('The attempt limit was reached.')
@@ -274,6 +286,10 @@ export class WorkerModelRouting {
   async start(request: { inputTokens: number; outputTokens: number; durationMs: number; messageId: string; afterSeq: number }) {
     const target = this.target!
     if (!this.state.remaining) throw unavailable('The attempt limit was reached.')
+    const previous = this.state.attempts.at(-1)
+    if (previous && previous.result !== 'completed' && !this.settings.pool.fallback?.on.some(failure => failure === previous.result)) {
+      throw unavailable('The last failure does not permit another provider request.')
+    }
     const check = await this.inspect(target, await workerModelCatalog(this.context, new Set([target.provider])), request)
     if (check.excluded) throw unavailable('Target refused: ' + check.excluded + '.')
     const requestId = randomUUID()
@@ -283,7 +299,9 @@ export class WorkerModelRouting {
       this.request.signal?.throwIfAborted()
       if (contextEndpoint(this.context, target.provider) !== target.destination) throw unavailable('The destination changed.')
       this.state.attempts.push({ id: requestId, target: target.id, model: target.model, provider: target.provider,
-        billingChannel: target.billingChannel, protocol: target.protocol, at: Date.now(), result: 'pending' })
+        billingChannel: target.billingChannel, protocol: target.protocol, at: Date.now(), result: 'pending',
+        selection: this.state.locked ? 'locked' : this.state.attempts.some(row => row.result !== 'completed') ? 'standby' : 'ranked',
+        ...(check.estimate !== undefined ? { expectedCost: check.estimate } : {}) })
       this.state.remaining--
       await this.save(true)
       return reservation
@@ -302,7 +320,13 @@ export class WorkerModelRouting {
           attempt.result = chunk.reason.kind === 'error' ? failureOf(chunk.reason.failure, partial)
             : chunk.reason.kind === 'aborted' ? 'other' : 'completed'
           await this.save()
-        } else if (chunk.type !== 'usage') partial = true
+        } else if (chunk.type === 'usage') {
+          const { inputTokens, outputTokens, cacheReadTokens = 0, cacheWriteTokens = 0 } = chunk.usage
+          const totalTokens = chunk.usage.totalTokens ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
+          if ([inputTokens, outputTokens, totalTokens].every(count => Number.isSafeInteger(count) && count >= 0)) {
+            attempt.usage = { inputTokens, outputTokens, totalTokens }
+          }
+        } else partial = true
         yield chunk
       }
       if (attempt.result === 'pending') {

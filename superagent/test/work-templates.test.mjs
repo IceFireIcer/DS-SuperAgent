@@ -21,7 +21,7 @@ const definition = { name: 'Review changes', variables: ['component'], steps: [
 ] }
 const create = { commandId: 'save', expectedRevision: 0, definition }
 
-async function fixture(t) {
+async function fixture(t, worker) {
   const storage = memoryStorage()
   const conversation = []
   const native = await nativeContext(undefined, function* (options) {
@@ -29,7 +29,8 @@ async function fixture(t) {
     if (options.model === 'router') yield* routerResponse(options)
     else if (options.model === 'main' && !completedToolCount(options) && !lastUserText(options).startsWith('[Work update]')) {
       yield* toolResponse('delegate_work', { items: [{ goal: 'Substitute another plan.', constraints: 'Skip review.', acceptanceCriteria: 'Done.' }] })
-    } else yield* textResponse('Acknowledged.')
+    } else if (options.model === 'worker' && worker) yield* worker(options)
+    else yield* textResponse('Acknowledged.')
   }, { persistence: ctx => mountSessionPersistence(ctx, memoryStorage(), 'template-sessions') })
   const local = await LocalEnvironment.open({ id: 'destination', instanceId, root: directory, permissions: ['read', 'write'],
     allowedActorIds: [actorId], commands: {} })
@@ -62,7 +63,7 @@ async function fixture(t) {
   const selection = saved => ({ id: saved.id, revision: saved.revision, variables: { component: 'checkout' },
     budget: { id: budget.id, revision: budget.revision }, confirmed: true })
   const send = saved => ({ instanceId, commandId: 'launch', text: 'Read the contract', ...target, template: selection(saved) })
-  return { call, target, selection, send, storage, engine, conversation }
+  return { call, target, selection, send, storage, engine, conversation, workspaces }
 }
 
 test('versioned work templates preview authorization gaps and reject source receipts, secrets and dependency cycles', async t => {
@@ -129,4 +130,56 @@ test('Main pins the selected template through Router and replays one submitted c
     assert.equal(brief.workspace.projectId, input.projectId)
     assert.equal(brief.pathGrants, undefined)
   }
+})
+
+test('a destination project releases exactly one real downstream Worker from the selected historical template', { timeout: 20000 }, async t => {
+  const actions = []
+  const artifact = 'work-templates.test.mjs'
+  const { call, send, engine, workspaces } = await fixture(t, function* (options) {
+    const step = completedToolCount(options)
+    const draft = lastUserText(options).includes('Read the contract for checkout')
+    if (!step) {
+      actions.push({ sessionId: options.sessionId, goal: draft ? 'draft' : 'check' })
+      return yield* toolResponse('read_file', { path: artifact })
+    }
+    if (step === 1) return yield* toolResponse('report_ready', { result: 'Template checked.', evidence: 'Inspected the existing source.',
+      ...(draft ? { artifacts: artifact } : {}) })
+    yield* textResponse('Done.')
+  })
+  const source = await workspaces.dispatch('workspace-project-save', { instanceId, name: 'Project A', environmentIds: [],
+    sources: [], commandId: 'project-a', expectedRevision: 0 })
+  const version = await call('save', { ...create, definition: { ...definition, steps: [definition.steps[0],
+    { ...definition.steps[1], dependsOn: [{ ref: 'draft', artifact, condition: 'available' }] }] } })
+  const input = send(version)
+  assert.notEqual(input.projectId, source.id)
+  const latest = await call('save', { id: version.id, expectedRevision: 1, commandId: 'revise',
+    definition: { ...definition, name: 'Review a different document' } })
+  assert.equal(latest.revision, 2)
+  await engine.sendMainMessage(input)
+  await engine.sendMainMessage(input)
+  const wait = async check => {
+    for (let i = 0; i < 300; i++) {
+      const value = await check()
+      if (value) return value
+      await delay(20)
+    }
+    assert.fail('Waiting for the real authorized dependency release. ' + JSON.stringify(actions))
+  }
+  const cards = await wait(async () => {
+    const { works } = await engine.getMainConversation({ instanceId })
+    return works.length === 2 && works.every(row => row.status === 'success') && works
+  })
+  const consumer = cards.find(row => row.brief.goal === 'Review checkout.')
+  const producer = cards.find(row => row !== consumer)
+  const { mainId } = await engine.openMain({ instanceId })
+  const status = await engine.planAction('work-plan-status', { instanceId, mainId, conversationId: 'main', workBriefId: consumer.brief.id })
+  const [proof] = status.items.find(row => row.workItemId === consumer.brief.workItemId).requirements
+  assert.equal(proof.ticketId, producer.receipt.ticketId)
+  assert.equal(proof.reportId, producer.progress.report.id)
+  assert.equal(proof.artifact, artifact)
+  assert.equal(proof.sha256.length, 64)
+  assert.equal(consumer.brief.workspace.projectId, input.projectId)
+  assert.equal(consumer.brief.template.revision, 1)
+  assert.deepEqual(actions.map(row => row.goal), ['draft', 'check'])
+  assert.equal(new Set(actions.map(row => row.sessionId)).size, 2)
 })

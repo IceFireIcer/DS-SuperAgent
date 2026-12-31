@@ -2,6 +2,7 @@ import type { Attention } from './attention.js'
 import type { BrowserOperation } from './browser-resources.js'
 import { redactObservationText } from './context-observations.js'
 import type { Effect } from './effects.js'
+import { sameEnvironment, type ExecutionEnvironment } from './environment.js'
 import type { Assignment, ReadyReport } from './execution.js'
 import { navigationScope } from './main-navigation.js'
 import type { Work } from './model.js'
@@ -36,6 +37,7 @@ interface GraphAccess {
   clientId?: string | undefined
   sourceAccess?: SourceCenterAccess
   inspect?(check: ArtifactCheck): boolean
+  environments?: readonly ExecutionEnvironment[]
   canReadTicket(trigger: Work['trigger']): boolean
 }
 
@@ -195,6 +197,20 @@ async function planFacts(tx: AsyncTx, ticket: TicketFacts, brief: MainWorkBrief,
     if (!source || source.id !== row.workBriefId || source.mainId !== row.mainId) {
       blocked = 'dependency-unavailable'
       continue
+    }
+    const location = basis.assignment?.environment
+    if (location && access.environments) {
+      const environment = access.environments.find(value => sameEnvironment(location, value))
+      try {
+        if (!environment?.config.permissions.includes('read')) {
+          blocked = 'artifact-unavailable'
+          continue
+        }
+        environment.authorize({ actorId: access.actorId, instanceId: tx.instanceId })
+      } catch {
+        blocked = 'artifact-unavailable'
+        continue
+      }
     }
     const earlier = pinned?.find(proof => proof.workItemId === row.id && proof.artifact === requirement.artifact)
     const check = await evaluateRequirement(tx, ticketId, { ...requirement, condition: 'available' }, basis, source)

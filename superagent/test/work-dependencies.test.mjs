@@ -38,6 +38,11 @@ async function fixture(t, plans, options = {}) {
       allowedActorIds: ['alice'], permissions: ['read', 'write'], commands: {} },
     authorize() {},
     async probe() { return { online: true, root: process.cwd(), version: '1', fingerprint: 'contract', capabilities: ['read', 'write'] } },
+    async inspectArtifact(identity, path) {
+      assert.equal(identity.actorId, source.actorId)
+      const value = files.get(path)
+      return { path, bytes: Buffer.byteLength(value), sha256: createHash('sha256').update(value).digest('hex') }
+    },
     async prepare() {
       return { cwd: process.cwd(), sanitize: text => text,
         async invoke(name, args) {
@@ -148,12 +153,15 @@ for (const check of ['measured', 'unverified', 'failed']) {
     const required = condition => ({ dependsOn: [{ ref: 'api', artifact, condition }] })
     const plan = [task('client', required('verified')), task('producer', { ref: 'api', acceptanceCriteria }),
       task('docs', required('available')), task('independent')]
-    const { submit, engine, starts, reports } = await fixture(t, { integrate: plan })
+    const { submit, engine, starts, reports, files, environment, mainId } = await fixture(t, { integrate: plan })
     const saved = await submit('integrate')
     await until(() => starts.includes('producer') && starts.includes('independent'), 'Independent work did not start')
     assert.deepEqual(starts.toSorted(), ['independent', 'producer'])
     const client = saved.items.find(row => row.ref !== 'api' && row.goal === 'client')
+    const producer = saved.items.find(row => row.ref === 'api')
+    const graph = async () => (await engine.workBoard({ ...address, scope: 'all', query: client.id, limit: 1 })).graph.branches[0]
     assert.equal((await engine.conversation(client.ticketId)).assignments.length, 0)
+    assert.equal((await graph()).plan.links[0].status, 'pending')
     reports.resolve()
     await until(async () => (await engine.getMainConversation(address)).works.some(row => row.brief.goal === 'producer'
       && row.outcome?.status === 'success'), 'No producer report')
@@ -163,6 +171,41 @@ for (const check of ['measured', 'unverified', 'failed']) {
     await engine.effects.drain()
     assert.equal(starts.filter(name => name === 'client').length, check === 'measured' ? 1 : 0)
     assert.equal(starts.filter(name => name === 'docs').length, check === 'failed' ? 0 : 1)
+    const branch = await graph()
+    const [link] = branch.plan.links
+    assert.equal(link.workItemId, producer.id)
+    assert.equal(link.reported, true)
+    assert.equal(link.available, check !== 'failed')
+    assert.equal(link.passed, check === 'measured')
+    assert.equal(link.condition, 'verified')
+    assert.equal(link.status, check === 'measured' ? 'satisfied' : check === 'failed' ? 'failed' : 'unverified')
+    assert.equal(Boolean(branch.worker), check === 'measured')
+    if (check === 'failed') {
+      const control = await engine.workControl('work-control-read', { ...address, mainId,
+        workBriefId: saved.workBriefId, workItemId: client.id, ticketId: client.ticketId })
+      const condition = control.diagnostics.conditions.find(row => row.kind === 'dependency')
+      assert.equal(condition.code, 'verification-failed')
+      assert.equal(condition.upstreamWorkItemId, producer.id)
+      assert.ok(condition.checkedAt > 0)
+      assert.equal(condition.scope.workItemId, client.id)
+      assert.equal(control.permissions.retry, false)
+      assert.equal(control.diagnostics.diagnosis.finding, 'normal-wait')
+      assert.match(condition.reason, /recheck/iu)
+    }
+    if (check === 'measured') {
+      const attempts = starts.length
+      const page = await engine.workBoard({ ...address, scope: 'all', limit: 1, focusItem: link.workItemId })
+      assert.equal(page.items[0].ticketId, producer.ticketId)
+      files.set(artifact, 'changed')
+      assert.equal((await graph()).plan.links[0].available, false)
+      files.set(artifact, contract)
+      environment.config.permissions = ['write']
+      const restricted = await graph()
+      assert.equal(restricted.plan.blocked, 'artifact-unavailable')
+      assert.deepEqual(restricted.plan.links, [])
+      assert.ok(!JSON.stringify(restricted).includes(producer.id))
+      assert.equal(starts.length, attempts)
+    }
   })
 }
 
@@ -278,6 +321,22 @@ test('Router proposes one revision over a whole dependent chain and preserves un
   const checkpoints = (await engine.getWorkCheckpoints(client.ticketId)).items
   assert.ok(checkpoints.some(point => point.planRevision === 2 && point.directionVersion === 2))
   assert.ok(checkpoints.some(point => point.planRevision === 1 && point.directionVersion === 1 && point.invalidated))
+  const branch = (await engine.workBoard({ ...address, scope: 'all', query: client.id })).graph.branches[0]
+  assert.equal(branch.plan.revision, 2)
+  assert.equal(branch.plan.impact.scope, 'direct')
+  const selection = { conversationId: address.conversationId, mainId, workBriefId: plan.workBriefId, workItemId: client.id, ticketId: client.ticketId }
+  const timeline = await engine.workTimeline({ instanceId: address.instanceId, items: [selection], limit: 100 })
+  const versionsOnTimeline = timeline.items.filter(row => row.kind === 'report')
+  assert.deepEqual(versionsOnTimeline.map(row => row.directionVersion), [1, 2])
+  assert.ok(versionsOnTimeline[0].checkpoint.invalidatedBy)
+  assert.equal(versionsOnTimeline[1].checkpoint.invalidatedBy, undefined)
+  assert.notEqual(versionsOnTimeline[0].checkpoint.id, versionsOnTimeline[1].checkpoint.id)
+  const revised = timeline.items.find(row => row.kind === 'plan-revision')
+  assert.equal(revised.decision.revision, 2)
+  assert.equal(revised.decision.reason, request.reason)
+  assert.equal(checkpoints.find(point => point.id === revised.checkpoint.id).planRevision, 2)
+  const history = await engine.workHistory({ instanceId: address.instanceId, items: [selection], at: revised.checkpoint.at })
+  assert.ok(history.items[0].history.evidence.some(row => row.kind === 'work-checkpoint' && row.id === revised.checkpoint.id))
 })
 
 test('interface subscriptions reach the next Worker step, references stay silent, and revocation blocks old evidence', { timeout: 20000 }, async t => {

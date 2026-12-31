@@ -11,6 +11,7 @@ import { reviewSources } from './preparation-review-sources.mjs'
 const [{ Engine }, { NativeSessions }, { LocalEnvironment }, { mountSessionPersistence }, { UsageBudgets }, { ContextCompaction }] =
   await reviewSources('engine', 'native-sessions', 'local-environment', 'session-persistence', 'usage-budgets', 'context-compaction')
 const [{ WorkerModelRouting, workerModelRoutingIn }] = await reviewSources('worker-model-pool')
+const [{ OperationPolicy }, { operationBlockedIn }, { contextEndpoint }] = await reviewSources('operation-policy', 'operation-receipts', 'role-context')
 const instanceId = 'pool'
 const actorId = 'owner'
 const directory = fileURLToPath(new URL('../test/', import.meta.url))
@@ -74,7 +75,7 @@ async function setup(t, respond = () => textResponse('Checked.')) {
     }
     assert.fail('Expected the selected Worker model to reach its next observable state.')
   }
-  return { engine, observed, wait, catalog, context, budgets }
+  return { engine, observed, wait, catalog, context, budgets, sessions, storage }
 }
 
 test('deleting a profile stops new selections while both accepted Workers keep their own revisions', async t => {
@@ -121,6 +122,124 @@ test('purpose, the live catalog and comparable prices select the two actual Work
   await wait(() => observed.length >= 2)
   assert.deepEqual(observed.map(item => item.model).sort(), ['image', 'lower-cost'])
   assert.ok(observed.every(item => item.tools.includes('read_file')))
+  const cards = (await engine.getMainConversation({ instanceId })).works
+  for (const work of cards) {
+    const { modelRouting: routing } = await engine.observeWorker({ instanceId, conversationId: 'main', ticketId: work.receipt.ticketId })
+    const [attempt] = routing.attempts
+    assert.equal(attempt.selection, 'ranked')
+    if (routing.purpose === 'vision') {
+      assert.equal(attempt.target, 'image')
+      assert.equal(attempt.expectedCost, undefined)
+      assert.equal(routing.choices.find(row => row.id === 'text').excluded, 'modality')
+    } else {
+      assert.equal(attempt.target, 'lower-cost')
+      assert.ok(attempt.expectedCost > 0)
+    }
+  }
+})
+
+test('fast, reasoning, coding and long-context routes check tools, protocol and window before standby order', async t => {
+  const { sessions, storage, engine, observed } = await setup(t)
+  const catalog = await engine.workerModelCatalog(instanceId)
+  const purposes = ['fast', 'reasoning', 'coding', 'long-context']
+  const candidates = catalog.map(item => ({ ...item, id: item.model, priority: item.model === 'text' ? 0 : 1,
+    purposes, tools: item.model !== 'image', ...(item.model === 'lower-cost' ? { protocol: 'old-protocol' } : {}) }))
+  for (const purpose of purposes) {
+    const pool = { mode: 'pool', purpose, candidates, ...(purpose === 'long-context' ? { minWindow: 65536 } : {}),
+      fallback: { order: ['lower-cost', 'long'], on: ['rate-limit'], maxAttempts: 3 } }
+    await sessions.run({ sessionId: purpose, role: 'worker', profile: { ...profile, model: model('text') },
+      text: 'Read the allowed evidence.', tools: [{ name: 'check', description: 'Check.', parameters: {}, execute: async () => 'OK' }],
+      modelPool: { storage, instanceId, assignmentId: purpose, operation: 'launch', profileRevision: 1,
+        profileId: 'review', pool, current: async () => {} } })
+    const state = await storage.transaction(instanceId, tx => workerModelRoutingIn(tx, purpose))
+    assert.equal(state.choices.find(row => row.id === 'image').excluded, 'tools')
+    assert.equal(state.choices.find(row => row.id === 'lower-cost').excluded, 'destination-changed')
+    if (purpose === 'long-context') assert.equal(state.choices.find(row => row.id === 'text').excluded, 'window')
+  }
+  assert.deepEqual(observed.map(row => row.model), ['text', 'text', 'text', 'long'])
+})
+
+test('an interrupted Worker reconciles an accepted comment before switching and charges each provider request once', async t => {
+  const calls = [], service = new Map(), order = []
+  const usage = { inputTokens: 7, outputTokens: 3, totalTokens: 10 }
+  const { sessions, engine, storage, context } = await setup(t, function* (options) {
+    calls.push(options.model)
+    order.push('model-' + options.model)
+    if (calls.length === 1) {
+      const response = [...toolResponse('post_comment', {})]
+      yield* response.slice(0, -1)
+      yield { type: 'usage', usage }
+      yield response.at(-1)
+    } else if (calls.length === 2) {
+      yield { type: 'usage', usage }
+      yield { type: 'usage', usage }
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'STREAM_CLOSED', message: 'Interrupted' } } }
+    } else assert.fail('The first provider must hand off exactly once.')
+  })
+  class Standby extends LlmAdapter {
+    async *stream(options) {
+      calls.push(options.model)
+      order.push('model-' + options.model)
+      yield* textResponse('Resumed after the original comment was found.', usage)
+    }
+  }
+  context.llm.registerAdapter(['standby'], new Standby())
+  context.llm.listProviders = () => [{ id: 'mock' }, { id: 'standby' }]
+  context.llm.listModels = async provider => [{ id: provider === 'standby' ? 'lower-cost' : 'text' }]
+  const budgets = new UsageBudgets(storage, instanceId, [
+    { ...model('text'), currency: 'USD', basis: 'Provider one test', inputPerMillion: 10, outputPerMillion: 10 },
+    { provider: 'standby', model: 'lower-cost', currency: 'USD', basis: 'Provider two test', inputPerMillion: 2, outputPerMillion: 2 },
+  ])
+  engine.configureUsageBudgets(budgets)
+  await budgets.dispatch('usage-budget-save', { instanceId, commandId: 'cost', id: 'cost', level: 'global', period: 'day',
+    limits: { amount: 5, calls: 6 }, currency: 'USD', expectedRevision: 0 })
+  const policy = new OperationPolicy(storage, instanceId)
+  const comment = { operationId: 'review:comment:1', ticketId: 'review-ticket', capability: 'github', action: 'comment',
+    resource: 'local/review', params: { body: 'Checked.' } }
+  await policy.dispatch('operation-policy-save', { instanceId, commandId: 'policy', expectedRevision: 0, level: 'global',
+    capability: 'github', resource: 'local/review', action: 'comment', decision: 'allow' })
+  await policy.dispatch('operation-policy-save', { instanceId, commandId: 'share', expectedRevision: 0, level: 'global',
+    capability: 'model-context', resource: contextEndpoint(context, 'standby'), action: '*', decision: 'allow' })
+  await policy.dispatch('operation-approval-decide', { instanceId, commandId: 'accept', request: comment, approved: true })
+  const send = () => policy.execute(comment, async request => {
+    order.push('send')
+    service.set(request.operationId, { id: 'received-comment' })
+    return { type: 'unknown' }
+  })
+  const pool = await poolFor(engine, { currency: 'USD', fallback: { order: ['lower-cost'], on: ['interrupted'], maxAttempts: 3 } })
+  const modelPool = { storage, instanceId, pool, profileId: 'review', profileRevision: 1, operation: 'launch', assignmentId: 'worker',
+    async current(tx) {
+      if (await operationBlockedIn(tx, comment.ticketId)) throw new Error('Reconcile the original operation first.')
+    } }
+  const request = { sessionId: 'reviewer', role: 'worker', text: 'Post the review once.', profile: { ...profile, model: model('text') },
+    tools: [{ name: 'post_comment', description: 'Send a comment once.', parameters: {}, execute: async () => {
+      await send()
+      return 'Receipt unavailable.'
+    } }], modelPool }
+  await assert.rejects(sessions.run(request), /Reconcile the original operation first/u)
+  assert.equal(service.size, 1)
+  await assert.rejects(send(), { code: 'OPERATION_OUTCOME_UNKNOWN' })
+  const resumed = new OperationPolicy(storage, instanceId)
+  assert.equal((await resumed.reconcile(comment, async () => ({ type: 'unknown' }))).state, 'unknown')
+  const receipt = await resumed.reconcile(comment, async checked => {
+    order.push('check')
+    return { type: 'success', receipt: service.get(checked.operationId) }
+  })
+  assert.equal(receipt.state, 'applied')
+  await assert.rejects(send(), { code: 'OPERATION_ALREADY_EXECUTED' })
+  await sessions.run({ ...request, requireExisting: true, text: 'Use the original receipt and continue.' })
+  const routing = await storage.transaction(instanceId, tx => workerModelRoutingIn(tx, 'worker'))
+  assert.deepEqual(calls, ['text', 'text', 'lower-cost'])
+  assert.deepEqual(order, ['model-text', 'send', 'check', 'model-text', 'model-lower-cost'])
+  assert.deepEqual(routing.attempts.map(row => row.result), ['completed', 'interrupted', 'completed'])
+  assert.deepEqual(routing.attempts.map(row => row.billingChannel), ['provider:mock', 'provider:mock', 'provider:standby'])
+  assert.deepEqual(routing.attempts.map(row => row.usage.totalTokens), [10, 10, 10])
+  for (const row of routing.attempts) await budgets.settle(row.id, undefined, 0)
+  const [account] = (await budgets.list()).budgets
+  assert.equal(account.used.calls, 3)
+  assert.equal(account.used.tokens, 30)
+  assert.equal(account.missingUsageCalls, 0)
+  assert.ok(Math.abs(account.used.amount - 0.00022) < 1e-10)
 })
 
 async function poolFor(engine, overrides = {}) {

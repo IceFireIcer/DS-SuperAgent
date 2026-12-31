@@ -16,7 +16,7 @@ test('public inspection reports exact API versions and refuses external runtimes
   assert.equal(status.apiVersion, '0.3.0-rc.1')
   assert.equal(status.engines[0].delegation.status, 'available')
   assert.equal(status.engines[0].worker.status, 'available')
-  for (const row of status.engines.slice(1)) {
+  for (const row of status.engines.filter(row => ['dsh-sdk', 'claude-code', 'codex'].includes(row.engine))) {
     assert.equal(row.version, '0.3.0-rc.1')
     assert.equal(row.registered, true)
     assert.equal(row.delegation.status, 'blocked')
@@ -24,6 +24,12 @@ test('public inspection reports exact API versions and refuses external runtimes
     assert.ok(row.delegation.blockers.some(item => item.code === 'TOOL_SCOPE_UNAVAILABLE'))
     assert.throws(() => requireNativeDelegation(row.engine), { code: 'UNAVAILABLE' })
   }
+  const pi = status.engines.find(row => row.engine === 'pi')
+  assert.equal(pi.registered, false)
+  assert.equal(pi.delegation.status, 'blocked')
+  assert.ok(pi.delegation.blockers.some(item => item.code === 'DELEGATION_DISABLED'))
+  assert.equal(pi.worker.status, 'blocked')
+  assert.throws(() => requireNativeDelegation('pi'), { code: 'UNAVAILABLE' })
   assert.equal(launches, 0)
 })
 

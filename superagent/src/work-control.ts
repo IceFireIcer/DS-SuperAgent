@@ -222,7 +222,8 @@ async function executionHolds(tx: AsyncTx, ticket: Work['ticket'], assignment?: 
     const reason = dependency.blocked === 'verification-failed'
       ? 'An upstream result failed verification. Recheck that version and its required artifact before continuing.'
       : 'An upstream requirement is still open. Verify the required artifact and its current version before continuing.'
-    conditions.push({ kind: 'dependency', code: dependency.blocked, reason })
+    conditions.push({ kind: 'dependency', code: dependency.blocked, reason,
+      checkedAt: dependency.failure?.checkedAt, upstreamWorkItemId: dependency.failure?.workItemId })
   }
   const budgets = []
   if (assignment) for await (const checkpoint of records<BackgroundCheckpoint>(tx, 'background-budget', 'active:')) {

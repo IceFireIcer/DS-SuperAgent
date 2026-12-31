@@ -19,6 +19,7 @@ async function mount(t) {
   const directory = await mkdtemp(join(tmpdir(), 'cc-worker-nodes-'))
   const workspaceRoot = join(directory, 'workspace')
   await mkdir(workspaceRoot)
+  await mkdir(join(directory, 'data'))
   const hostWorkerCalls = []
   const mainResults = []
   const native = await nativeContext(join(directory, 'host-sessions'), function* (request) {
@@ -39,7 +40,7 @@ async function mount(t) {
     yield* textResponse('Unexpected local execution.')
   })
   await native.plugin(LocalCredentials, { path: join(directory, 'credentials.yaml'), watch: false })
-  const config = { instanceId, actorId, databasePath: join(directory, 'host.sqlite'), workspaceRoot,
+  const config = { instanceId, actorId, databasePath: join(directory, 'data', 'host.sqlite'), workspaceRoot,
     main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
   let host = await createProductHost(native, config)
   const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId, ...payload })

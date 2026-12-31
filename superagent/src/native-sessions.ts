@@ -17,7 +17,7 @@ import { realpath } from 'node:fs/promises'
 import { aborted, isDeepStrictEqual } from 'node:util'
 import type { Agent, AgentHandle, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { CreatedWorktree } from '@deepseek-ai/dsh-experimental-worktree'
-import { MessageId, ReasoningEffortId, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { expandAssistantStream, MessageId, ReasoningEffortId, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed, SessionId, SessionLogOffset, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistenceNotFoundError, type SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-session-title'
@@ -157,11 +157,25 @@ function withdrawStaleSections(session: Agent['session'], turn: number, step: nu
   }
 }
 
+// A rejected preflight can leave an empty attempt. A failed or retried stream can still have a provider charge.
+function modelCall(event: { type?: unknown; data?: { usage?: TokenUsage; stream?: unknown } }) {
+  if (event.type === 'assistant/message') return { usage: event.data?.usage }
+  if (event.type !== 'assistant/attempt') return
+  if (event.data?.usage) return { usage: event.data.usage }
+  const stream = event.data?.stream
+  if (!Array.isArray(stream) || !stream.length) return
+  let usage: TokenUsage | undefined
+  try {
+    for (const { chunk } of expandAssistantStream(stream)) if (chunk.type === 'usage') usage = chunk.usage
+  } catch { return { usage: undefined } }
+  return { usage }
+}
+
 export function sessionUsage(events: readonly unknown[]): SessionTokenUsage {
   const total = emptySessionUsage()
   for (const event of events) {
-    const entry = event as { type?: unknown; data?: { usage?: TokenUsage } }
-    if (entry.type === 'assistant/message') addSessionUsage(total, entry.data?.usage)
+    const call = modelCall(event as Parameters<typeof modelCall>[0])
+    if (call) addSessionUsage(total, call.usage)
   }
   return total
 }
@@ -1344,14 +1358,15 @@ export class NativeSessions {
             route = { provider: model.provider.slice(0, 120), model: model.model.slice(0, 160) }
           }
         }
-        if (event.type !== 'assistant/message') continue
-        addSessionUsage(total, event.data?.usage)
-        if (options.hourly && event.data?.usage && typeof event.time === 'number'
+        const call = modelCall(event)
+        if (!call) continue
+        addSessionUsage(total, call.usage)
+        if (options.hourly && call.usage && typeof event.time === 'number'
           && Number.isFinite(event.time) && event.time > 0 && event.time <= 253402300799999) {
           const at = Math.floor(event.time / 3_600_000) * 3_600_000
           const key = JSON.stringify([at, route.provider, route.model])
           const bucket = hourly.get(key) ?? { at, ...route, usage: emptySessionUsage() }
-          addSessionUsage(bucket.usage, event.data.usage)
+          addSessionUsage(bucket.usage, call.usage)
           hourly.set(key, bucket)
         }
         if (!Number.isSafeInteger(event.seq)) continue
@@ -1359,10 +1374,10 @@ export class NativeSessions {
         while (starts[start] && starts[start]!.startSeq <= sequence) active.add(starts[start++]!.id)
         while (ends[end] && ends[end]!.endSeq < sequence) active.delete(ends[end++]!.id)
         const rangeId = active.size === 1 ? active.values().next().value : undefined
-        if (rangeId) addSessionUsage(rangeTotals.get(rangeId)!, event.data?.usage)
+        if (rangeId) addSessionUsage(rangeTotals.get(rangeId)!, call.usage)
         if (options.calls) {
           const usage = emptySessionUsage()
-          addSessionUsage(usage, event.data?.usage)
+          addSessionUsage(usage, call.usage)
           const at = event.time
           calls.push({ seq: sequence, ...route, usage,
             ...(typeof at === 'number' && Number.isFinite(at) && at > 0 && at <= 253402300799999 ? { at } : {}),

@@ -162,6 +162,7 @@ export interface ArtifactCheck {
 
 interface DependencyState {
   blocked?: string
+  failure?: { checkedAt: number; workItemId: string }
   checks: ArtifactCheck[]
   final?: boolean
 }
@@ -365,6 +366,7 @@ export async function dependencyState(tx: AsyncTx, ticketId: string, final = fal
   if (!owner) return { blocked: 'dependency-unavailable', checks }
   const visited = new Set<string>()
   const active = new Set<string>()
+  let failure: DependencyState['failure']
   async function visit(basis: CheckpointBasis, authority: MainWorkBrief['authorization']): Promise<string | undefined> {
     const id = basis.ticket.id
     if (active.has(id)) return 'dependency-cycle'
@@ -388,6 +390,10 @@ export async function dependencyState(tx: AsyncTx, ticketId: string, final = fal
       const blocked = await visit(current, authority)
       if (blocked) return blocked
       const result = await evaluateRequirement(tx, id, row, current, brief)
+      if (result === 'verification-failed') {
+        const checked = await latestWorkCheckpoint(tx, current.ticket.id)
+        if (checked) failure = { checkedAt: checked.createdAt, workItemId: row.workItemId }
+      }
       if (typeof result === 'string') return result
       direct.push(result.proof)
       checks.push(result)
@@ -399,7 +405,7 @@ export async function dependencyState(tx: AsyncTx, ticketId: string, final = fal
   try {
     const basis = await checkpointBasis(tx, ticketId)
     const blocked = basis ? await visit(basis, owner) : 'dependency-unavailable'
-    return blocked ? { blocked, checks: [] } : { checks }
+    return blocked ? { blocked, checks: [], ...(failure ? { failure } : {}) } : { checks }
   } catch (error) {
     if (error instanceof CoreError && ['NOT_FOUND', 'WORK_VERSION_CHANGED', 'MCP_OUTCOME_UNKNOWN', 'INSTANCE_NOT_AUTHORIZED'].includes(error.code)) {
       return { blocked: 'dependency-unavailable', checks: [] }
