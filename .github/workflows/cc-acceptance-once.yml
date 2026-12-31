@@ -67,7 +67,7 @@ jobs:
           - group: Remote device ranges, stop and recovery
             tests: remote-device-process remote-recovery remote-stop remote-execution remote-command runtime-health runtime-health-evidence work-blockers product-execution supervision-diagnostics
           - group: Original Main, direction and Job receipts
-            tests: same-turn-inputs jobs main-controls main-async-input main-followup input-recovery work-path-grants main-continuity main-session-reader
+            tests: same-turn-inputs work-direction jobs main-controls main-async-input main-followup input-recovery work-path-grants main-continuity main-session-reader
           - group: Dependencies, Worker messages and independent delivery
             tests: main-parallel-delegation worker-messages work-dependencies work-checkpoints resource-coordination work-templates
           - group: Native children, cost and candidate admission

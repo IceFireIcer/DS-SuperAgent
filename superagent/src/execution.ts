@@ -106,12 +106,14 @@ export interface Assignment {
   environment?: EnvironmentLocation
   expectedPairedAt?: number
   environmentHandoffId?: string
+  nodeId?: string
   recovery?: { reason: 'HOST_REPLACED'; previousAssignmentId: string; takeoverId: string }
 }
 
 function retainedEnvironment(assignment: Assignment | undefined) {
   if (!assignment?.environment) return {}
   return { environment: structuredClone(assignment.environment),
+    ...(assignment.nodeId ? { nodeId: assignment.nodeId } : {}),
     ...(assignment.expectedPairedAt === undefined ? {} : { expectedPairedAt: assignment.expectedPairedAt }),
     ...(assignment.environmentHandoffId ? { environmentHandoffId: assignment.environmentHandoffId } : {}) }
 }
