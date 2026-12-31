@@ -1,0 +1,57 @@
+name: Temporary collaboration acceptance
+on:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/cc-acceptance-once.yml
+      - scripts/cc-*-once.mjs
+permissions:
+  contents: read
+jobs:
+  product:
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: DSH worktree and actual Session directories
+            tests: worktree-admission worktree-profile
+          - group: Concurrent Host epochs and PostgreSQL restart
+            tests: host-lease host-process host-takeover host-takeover-process hosted-product-postgres
+          - group: Remote device ranges, stop and recovery
+            tests: remote-device-process remote-recovery remote-stop remote-execution remote-command runtime-health runtime-health-evidence work-blockers
+          - group: Original Main, direction and Job receipts
+            tests: same-turn-inputs jobs main-controls main-async-input main-followup input-recovery work-path-grants
+          - group: Dependencies, Worker messages and independent delivery
+            tests: main-parallel-delegation worker-messages work-dependencies work-checkpoints resource-coordination work-templates
+          - group: Native children, cost and candidate admission
+            tests: subagents subagent-recovery product-subagent external-delegation worker-profiles worker-model-pool extension-installation
+          - group: Schedules, incident linkage, goals and budgets
+            tests: automation-main product-schedules schedule-backlog product-goals proactive-incidents proactive proactive-postgres
+          - group: PostgreSQL memory source and revocation
+            tests: external-memory external-memory-continuity
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - run: npm run build --prefix superagent
+      - working-directory: superagent
+        name: Exercise the original product entry points
+        env:
+          FILES: ${{ matrix.tests }}
+        run: |
+          files=()
+          for suite in $FILES; do
+            files+=("test/$suite.test.mjs")
+          done
+          node --test --test-concurrency=1 "${files[@]}"
