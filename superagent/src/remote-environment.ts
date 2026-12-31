@@ -377,6 +377,11 @@ export class RemoteEnvironment implements ExecutionEnvironment {
     return new RemoteBoundEnvironment(this, identity, this.commandSpecs)
   }
 
+  async inspectArtifact(identity: { instanceId: string; actorId: string }, path: string, signal?: AbortSignal) {
+    this.authorize(identity)
+    return new RemoteBoundEnvironment(this, identity, this.commandSpecs).artifact(path, signal)
+  }
+
   async probe(identity: { instanceId: string; actorId: string }, signal?: AbortSignal) {
     this.authorize(identity)
     const status = await this.call({ instanceId: identity.instanceId, environmentId: this.config.id, actorId: identity.actorId,

@@ -1,4 +1,12 @@
 const copy = {
+  'Worker failed': ['Worker 执行失败', 'Worker 執行失敗'],
+  'Plan revised': ['调整计划', '調整計畫'],
+  'Reason unavailable': ['没有记录原因', '沒有記錄原因'],
+  'Direction changed since this result': ['此后方向已变更', '此後方向已變更'],
+  'Evidence no longer current': ['依据已失效', '依據已失效'],
+  'Environment changed since this result': ['此后环境已变更', '此後環境已變更'],
+  'Open checkpoint {revision}': ['查看检查点 {revision}', '檢視檢查點 {revision}'],
+  'Checkpoint unavailable': ['没有可用的检查点', '沒有可用的檢查點'],
   'Parallel timeline': ['并行时间线', '並行時間軸'],
   'Role and work': ['角色与工作', '角色與工作'],
   'Time chart': ['时间图', '時間圖'],

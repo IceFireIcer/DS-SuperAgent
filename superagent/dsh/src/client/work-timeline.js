@@ -11,9 +11,12 @@ const labels = {
   dependency: 'Waiting for a dependency', external: 'Waiting for an external result', delegation: 'Work delegated',
   accepted: 'Accepted by Router', rejected: 'Work declined', direction: 'Direction changed', compression: 'Context compressed',
   handoff: 'Session handoff', migration: 'Device handoff', validation: 'Validation', report: 'Report received',
+  failure: 'Worker failed', 'plan-revision': 'Plan revised',
   'delivery-queued': 'Delivery queued', delivered: 'Delivered', 'delivery-unknown': 'Delivery unconfirmed', 'delivery-failed': 'Delivery failed',
 }
 const results = { passed: 'Validation passed', failed: 'Validation failed', unknown: 'Validation unconfirmed', cancelled: 'Validation cancelled' }
+const changes = { retain: 'Result retained', pause: 'Branch paused', recheck: 'Recheck required', reassign: 'Reassigned' }
+const invalidations = { 'direction-changed': 'Direction changed since this result', 'environment-changed': 'Environment changed since this result' }
 const sections = { direction: 'direction', migration: 'migration', device: 'migration', validation: 'resultReview', report: 'resultReview',
   input: 'control', 'delivery-queued': 'delivery', delivered: 'delivery', 'delivery-unknown': 'delivery', 'delivery-failed': 'delivery' }
 const positions = new WeakMap()
@@ -34,6 +37,10 @@ function eventTime(event, format) {
 function description(event, row, format) {
   return [roleName(event.role), row.goal, eventName(event), eventTime(event, format), event.historical && t('Historical event'),
     event.directionVersion && t('Direction v{version}', { version: event.directionVersion }),
+    event.decision?.revision && t('Plan v{version}', { version: event.decision.revision }),
+    event.decision?.action && t(changes[event.decision.action]),
+    event.decision && (event.decision.reason || t('Reason unavailable')),
+    event.checkpoint?.invalidatedBy && t(invalidations[event.checkpoint.invalidatedBy] ?? 'Evidence no longer current'),
     event.generation !== undefined && t('Generation {generation}', { generation: event.generation }),
     t(row.history ? 'Historical status · {status}' : 'Current status · {status}', { status: statusOf(row) })].filter(Boolean).join(' · ')
 }
@@ -121,7 +128,7 @@ function restoreFocus(frame, id) {
   button?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
 }
 
-function TimelinePage({ items, position, instanceId, call, details, revoke, onEvidence, identity, frozenPage }) {
+function TimelinePage({ items, position, instanceId, call, details, revoke, onEvidence, onCheckpoint, identity, frozenPage }) {
   const [memory] = useState(() => remembered(position, identity))
   const [mode, setMode] = useState(memory.mode)
   const [page, setPage] = useState(frozenPage ?? null)
@@ -231,6 +238,7 @@ function TimelinePage({ items, position, instanceId, call, details, revoke, onEv
     const remember = () => { memory.event = event.id; setFocused(event.id) }
     return { type: 'button', title: label, 'aria-label': label, tabIndex: current === event ? 0 : -1,
       'data-open-work': row.id, 'data-work-item-id': row.id, 'data-timeline-event': event.id, 'data-historical': event.historical,
+      'data-event-kind': event.kind,
       'aria-current': selected === row.id && current === event ? 'true' : undefined,
       onFocus: remember, onKeyDown: key => move(event, key), onClick: click => {
         remember()
@@ -265,7 +273,10 @@ function TimelinePage({ items, position, instanceId, call, details, revoke, onEv
     page.partial ? h('p', { role: 'status' }, t('Some history exceeds the timeline reading limit.')) : null,
     h('div', { className: 'bt-timeline-scroll', ref: frame, onScroll: e => updateScroll(e.currentTarget, memory) },
       h(mode === 'chart' ? Plot : Sequence, { page, rows, action, selected, format })),
-    current ? h('p', { className: 'bt-timeline-reading' }, description(current, rows.get(current.workItemId), format)) : null)
+    current ? h('p', { className: 'bt-timeline-reading' }, description(current, rows.get(current.workItemId), format),
+      onCheckpoint && current.checkpoint ? h('button', { ...button, 'data-open-checkpoint': current.checkpoint.id,
+        onClick: () => onCheckpoint(current) }, t('Open checkpoint {revision}', { revision: current.checkpoint.revision }))
+        : onCheckpoint && ['report', 'failure', 'plan-revision'].includes(current.kind) ? ' · ' + t('Checkpoint unavailable') : null) : null)
 }
 
 export function WorkTimeline({ items, scopeKey, ...props }) {

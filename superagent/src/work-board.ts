@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ClientIdentity } from './client-access.js'
 import { activeConversations } from './conversation-organization.js'
 import { redactObservationText } from './context-observations.js'
+import type { ExecutionEnvironment } from './environment.js'
 import type { MainBinding } from './main-conversation.js'
 import { conversationView, navigationScope, type MainConversationIndex } from './main-navigation.js'
 import type { MainSourceHandoff } from './main-source.js'
@@ -11,6 +12,7 @@ import type { AsyncTx, Storage } from './storage.js'
 import { boardFacts, boardNotes, boardStates, boardTicket, type BoardAccess } from './work-board-facts.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkSplit } from './work-delegation.js'
 import { readWorkGraph } from './work-graph.js'
+import { verifyDependencyFiles, type ArtifactCheck } from './work-dependencies.js'
 
 export interface WorkBoardRequest {
   instanceId: string
@@ -31,6 +33,7 @@ export interface WorkBoardRequest {
 
 interface BoardOptions {
   storage: Storage
+  environments?: readonly ExecutionEnvironment[]
   actorId: string
   sourceInstanceId: string
   clientId?: string | undefined
@@ -215,6 +218,25 @@ export async function reportWorkIn(tx: AsyncTx, options: BoardOptions, workspace
 // Compute counts and page boundaries from the same authorized transaction. Only the visible page needs notes.
 export async function readWorkBoard(request: WorkBoardRequest, options: BoardOptions) {
   validate(request)
+  const proofs = new Map<string, ArtifactCheck>()
+  const available = new Set<string>()
+  const inspect = (check: ArtifactCheck) => {
+    const id = JSON.stringify([check.location, check.actorId, check.proof])
+    proofs.set(id, check)
+    return available.has(id)
+  }
+  const first = await boardSnapshot(request, options, inspect)
+  if (!proofs.size || !options.environments) return first
+  // Inspect outside the storage lock. The second snapshot checks grants and
+  // accepts the observation only if the file, report and direction still match.
+  const readers = options.environments.filter(environment => environment.inspectArtifact)
+  for (const [id, proof] of proofs) {
+    if (await verifyDependencyFiles({ checks: [proof] }, readers, request.instanceId)) available.add(id)
+  }
+  return boardSnapshot(request, options, inspect)
+}
+
+async function boardSnapshot(request: WorkBoardRequest, options: BoardOptions, inspect: (check: ArtifactCheck) => boolean) {
   const { actorId, clientId, sourceInstanceId, deliveries } = options
   return options.storage.transaction(request.instanceId, async tx => {
     const scope = await navigationScope(tx, actorId, clientId)
@@ -236,7 +258,7 @@ export async function readWorkBoard(request: WorkBoardRequest, options: BoardOpt
         ...(options.personal ? { personal: options.personal } : {}) })
       items.push({ ...row, notes: await boardNotes(tx, row, access), ...(summary ? { resultReview: summary } : {}) })
     }
-    const graph = await readWorkGraph(tx, items, options)
+    const graph = await readWorkGraph(tx, items, { ...options, inspect }, rows)
     if (scope !== await navigationScope(tx, actorId, clientId)) throw stale()
     return { ...page, items, graph, position, hasProject: Boolean(current?.projectId) }
   })

@@ -5378,6 +5378,25 @@ var contextUsageZhTW = {
 
 // src/client/work-graph-i18n.js
 var messages2 = {
+  "Back to filtered work": ["返回筛选结果", "返回篩選結果"],
+  "Plan v{version}": ["计划 v{version}", "計畫 v{version}"],
+  "Result retained": ["已保留成果", "已保留成果"],
+  "Branch paused": ["已暂停此分支", "已暫停此分支"],
+  "Recheck required": ["需要重新核验", "需要重新核驗"],
+  Reassigned: ["已重新派工", "已重新派工"],
+  "Waiting for same-version verification": ["等待同版验证", "等待同版驗證"],
+  "Required file missing": ["缺少所需文件", "缺少所需檔案"],
+  "Required file changed": ["所需文件已更改", "所需檔案已變更"],
+  "Required file unavailable": ["暂时无法读取所需文件", "暫時無法讀取所需檔案"],
+  "Waiting for a decision": ["等待决定", "等待決定"],
+  "Interface changed": ["接口已更改", "介面已變更"],
+  "Operation unconfirmed": ["操作结果待确认", "操作結果待確認"],
+  "A prerequisite is unavailable": ["前置条件暂不可用", "前置條件暫不可用"],
+  "Must pass verification": ["须通过验证", "須通過驗證"],
+  "Must be readable": ["文件须可读取", "檔案須可讀取"],
+  "File available": ["文件可读取", "檔案可讀取"],
+  "Reference only": ["仅供参考", "僅供參考"],
+  "Interface subscription": ["订阅接口变化", "訂閱介面變更"],
   "Work relationships": ["协作关系", "協作關係"],
   Graph: ["关系图", "關係圖"],
   "Ordered list": ["顺序列表", "順序清單"],
@@ -5449,6 +5468,14 @@ var channelReceiptsZhTW = Object.fromEntries(Object.entries(copy17).map(([key2, 
 
 // src/client/work-timeline-i18n.js
 var copy18 = {
+  "Worker failed": ["Worker 执行失败", "Worker 執行失敗"],
+  "Plan revised": ["调整计划", "調整計畫"],
+  "Reason unavailable": ["没有记录原因", "沒有記錄原因"],
+  "Direction changed since this result": ["此后方向已变更", "此後方向已變更"],
+  "Evidence no longer current": ["依据已失效", "依據已失效"],
+  "Environment changed since this result": ["此后环境已变更", "此後環境已變更"],
+  "Open checkpoint {revision}": ["查看检查点 {revision}", "檢視檢查點 {revision}"],
+  "Checkpoint unavailable": ["没有可用的检查点", "沒有可用的檢查點"],
   "Parallel timeline": ["并行时间线", "並行時間軸"],
   "Role and work": ["角色与工作", "角色與工作"],
   "Time chart": ["时间图", "時間圖"],
@@ -34487,7 +34514,7 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
   const { instanceId, conversationId, scope: scope2 } = summary2;
   const address5 = { instanceId, conversationId, scope: scope2 };
   const id = (0, import_react70.useId)();
-  const [changes2, showChanges] = (0, import_react70.useState)(false);
+  const [changes3, showChanges] = (0, import_react70.useState)(false);
   const [filter, setFilter] = (0, import_react70.useState)("since");
   const [page, setPage] = (0, import_react70.useState)(null);
   const [pending, setPending] = (0, import_react70.useState)(true);
@@ -34608,14 +34635,14 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
       (0, import_react70.createElement)("button", {
         type: "button",
         className: "bt-soft",
-        "aria-pressed": !changes2,
+        "aria-pressed": !changes3,
         "aria-controls": `${id}-pending`,
         onClick: () => showChanges(false)
       }, t("Open items")),
       (0, import_react70.createElement)("button", {
         type: "button",
         className: "bt-soft",
-        "aria-pressed": changes2,
+        "aria-pressed": changes3,
         "aria-controls": `${id}-changes`,
         onClick: () => showChanges(true)
       }, (0, import_react70.createElement)(ClockIcon), t("Changes"), unread && (0, import_react70.createElement)("span", { className: "bt-return-unread" }, t("Unread"))),
@@ -34623,7 +34650,7 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
         ref: period,
         className: "bt-select",
         label: t("Change period"),
-        hidden: !changes2,
+        hidden: !changes3,
         disabled: !page,
         value: filter,
         onChange: (value) => void load(value, page.snapshot),
@@ -34635,14 +34662,14 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
         t("Last synced {time}", { time: formatTime(page.syncedAt) })
       ), status3 && (0, import_react70.createElement)("span", null, status3))
     ),
-    (0, import_react70.createElement)("div", { id: `${id}-pending`, className: "bt-collab-list", ref: list, hidden: changes2, "aria-busy": loading }, children),
+    (0, import_react70.createElement)("div", { id: `${id}-pending`, className: "bt-collab-list", ref: list, hidden: changes3, "aria-busy": loading }, children),
     (0, import_react70.createElement)(
       "div",
       {
         id: `${id}-changes`,
         className: "bt-collab-list",
         ref: activity,
-        hidden: !changes2,
+        hidden: !changes3,
         "aria-busy": pending,
         "data-change-position": visible?.position,
         "data-change-filter": visible?.filter
@@ -35542,8 +35569,8 @@ function MainRole({ wide, selected, markState, preview, unread, pending, navigat
   const version2 = Number.isSafeInteger(generation) && generation > 0 ? `${t("Generation")} ${generation}` : null;
   const action2 = [activity, version2].filter(Boolean).join(" · ");
   const context = navigation ? remainingCopy(navigation.remaining) : null;
-  const decisions = questions.size ? t("Pending decisions · {count}", { count: questions.size }) : null;
-  const label2 = [roleName("main"), action2, context, unread && t("Unread activity"), decisions].filter(Boolean).join(", ");
+  const decisions2 = questions.size ? t("Pending decisions · {count}", { count: questions.size }) : null;
+  const label2 = [roleName("main"), action2, context, unread && t("Unread activity"), decisions2].filter(Boolean).join(", ");
   return (0, import_react75.createElement)(
     "div",
     { className: "bt-main-role" },
@@ -35570,13 +35597,13 @@ function MainRole({ wide, selected, markState, preview, unread, pending, navigat
       ) : null,
       unread ? (0, import_react75.createElement)("span", { className: "bt-dot", "aria-hidden": true }) : null
     ),
-    decisions ? (0, import_react75.createElement)("button", {
+    decisions2 ? (0, import_react75.createElement)("button", {
       className: "bt-main-decisions",
       type: "button",
-      "aria-label": decisions,
-      title: decisions,
+      "aria-label": decisions2,
+      title: decisions2,
       onClick: () => openDecisions(questions)
-    }, wide ? decisions : questions.size) : null
+    }, wide ? decisions2 : questions.size) : null
   );
 }
 function ShellSidebar({ wide = true, useShell, actions: actions6, openPalette, leaveDrawer, WorkDirectory, RoleCards: RoleCards2, ConversationNav: ConversationNav2, positions: positions2 }) {
@@ -42551,12 +42578,12 @@ function Totals({ counts }) {
 }
 function OverviewItem({ item, binding: binding2, expanded, onToggle, onOpen }) {
   const region = (0, import_react103.useId)();
-  const { work, result, decisions, blocked: blocked2, runId } = item;
+  const { work, result, decisions: decisions2, blocked: blocked2, runId } = item;
   const otherConversation = work && work.conversationId !== (binding2.conversationId ?? "main");
   const origin = work && [item.projectName, item.conversationTitle].filter(Boolean).join(" · ");
   const timestamp4 = item.createdAt > 0 && item.createdAt <= 864e13 ? new Date(item.createdAt) : null;
   const actions6 = [];
-  for (const decision of decisions) {
+  for (const decision of decisions2) {
     const question = decision.kind === "question";
     const address5 = question ? {
       attentionId: decision.attentionId,
@@ -42644,8 +42671,8 @@ function appendSection(previous, next) {
     const earlier = items.get(row2.id);
     if (!earlier) items.set(row2.id, row2);
     else {
-      const decisions = new Map([...earlier.decisions, ...row2.decisions].map((decision) => [decision.id, decision]));
-      items.set(row2.id, { ...row2, decisions: [...decisions.values()] });
+      const decisions2 = new Map([...earlier.decisions, ...row2.decisions].map((decision) => [decision.id, decision]));
+      items.set(row2.id, { ...row2, decisions: [...decisions2.values()] });
     }
   }
   return { ...next, items: [...items.values()] };
@@ -43276,6 +43303,7 @@ function createBoardPosition() {
   let owner2;
   let flight;
   let focusItem;
+  let previousPage;
   let settingAnchor = false;
   async function load(context, request, payload) {
     const { publish, revoke } = context;
@@ -43338,6 +43366,29 @@ function createBoardPosition() {
     scrollTop: 0,
     scrollLeft: 0,
     mode: createSource("list"),
+    get previousPage() {
+      return previousPage;
+    },
+    locateUpstream(id, from) {
+      previousPage = {
+        criteria: criteria.getSnapshot(),
+        from,
+        anchor: position.anchor,
+        scrollTop: position.scrollTop,
+        scrollLeft: position.scrollLeft
+      };
+      focusItem = id;
+      criteria.set({ ...defaults, scope: "all" });
+    },
+    returnFromLink() {
+      if (!previousPage) return;
+      const saved = previousPage;
+      previousPage = void 0;
+      Object.assign(position, { anchor: saved.anchor, scrollTop: saved.scrollTop, scrollLeft: saved.scrollLeft });
+      focusItem = void 0;
+      position.restoreWork = saved.from;
+      criteria.set({ ...saved.criteria });
+    },
     get filter() {
       return criteria.getSnapshot().filter;
     },
@@ -43370,6 +43421,8 @@ function createBoardPosition() {
       return true;
     },
     change(change2) {
+      previousPage = void 0;
+      position.restoreWork = void 0;
       position.scrollLeft = position.scrollTop = 0;
       position.anchor = null;
       criteria.set((current) => ({ ...current, after: "", ...change2 }));
@@ -43380,6 +43433,7 @@ function createBoardPosition() {
     reset() {
       flight?.abort();
       flight = owner2 = focusItem = void 0;
+      previousPage = position.restoreWork = void 0;
       position.scrollLeft = position.scrollTop = 0;
       position.anchor = null;
       requests.clear();
@@ -43401,6 +43455,12 @@ var WORK_GRAPH_CSS = `
 dialog.bt-work-graph{box-sizing:border-box;border:0;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0 clamp(24px,4vw,72px) 32px;background:var(--bt-board-soft);overflow:auto;overscroll-behavior:contain}
 .bt-work-graph small,.bt-graph-impact,.bt-graph-edge,.bt-work-graph>p{font-size:var(--bt-font-small);font-variant-numeric:tabular-nums;color:var(--bt-ink-2)}
 .bt-work-graph :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+.bt-plan-evidence{display:grid;gap:6px;min-width:0;font-size:var(--bt-font-small);overflow-wrap:anywhere}
+.bt-plan-evidence small{font-size:inherit;color:var(--bt-ink-2)}
+.bt-plan-evidence [data-blocker]{color:var(--bt-warn,var(--bt-ink-2))}
+.bt-plan-evidence .bt-graph-jump,.bt-return-to-branch{color:var(--bt-accent-text);text-align:start;white-space:normal;max-width:100%;overflow-wrap:anywhere;cursor:pointer}
+.bt-return-to-branch{align-self:flex-start;margin-inline:var(--bt-board-gutter)}
+.bt-plan-evidence button:focus-visible,.bt-return-to-branch:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-graph-tools,.bt-graph-group header,.bt-graph-origin,.bt-graph-flow,.bt-graph-link,.bt-graph-actions{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
 .bt-graph-tools{justify-content:flex-end;gap:4px;padding-bottom:8px}
 .bt-graph-tools .bt-soft{background:transparent;color:var(--bt-ink-2)}
@@ -43523,8 +43583,17 @@ function graphRows(items, graph, instanceId) {
     const branch = graph.branches[index];
     return branch?.workItemId === item.id && pageFields.every((key2) => branch[key2] === item[key2]) && (!branch.worker || branch.worker.generation === item.generation) && (!branch.result || branch.result.reportId === item.reportId);
   });
-  const rows3 = items.map((item, index) => ({ item, facts: current ? graph.branches[index] : void 0 }));
-  const byId = new Map(rows3.map((row2) => [row2.item.id, row2]));
+  const input = items.map((item, index) => ({ item, facts: current ? graph.branches[index] : void 0 }));
+  const byId = new Map(input.map((row2) => [row2.item.id, row2]));
+  const rows3 = [];
+  const visited2 = /* @__PURE__ */ new Set();
+  function visit(row2) {
+    if (!row2 || visited2.has(row2.item.id)) return;
+    visited2.add(row2.item.id);
+    for (const edge3 of row2.facts?.plan?.links ?? row2.facts?.dependencies ?? []) visit(byId.get(edge3.workItemId));
+    rows3.push(row2);
+  }
+  input.forEach(visit);
   const briefs = /* @__PURE__ */ new Map();
   for (const row2 of rows3) {
     const key2 = row2.item.workBriefId ?? row2.item.id;
@@ -43605,6 +43674,62 @@ function Dependency({ link, source: source2, item, actions: actions6 }) {
       (0, import_react106.createElement)("summary", { title: t("Required report · {id}", { id: link.requiredReportId }) }, t("Worker report")),
       (0, import_react106.createElement)("small", null, t("Required report · {id}", { id: link.requiredReportId }))
     ) : null
+  );
+}
+var blockers = {
+  "verification-pending": "Waiting for same-version verification",
+  "verification-failed": "Verification failed",
+  "artifact-missing": "Required file missing",
+  "artifact-changed": "Required file changed",
+  "artifact-unavailable": "Required file unavailable",
+  "dependency-changed": "Version changed · review this branch",
+  "dependency-pending": "Waiting for the required result",
+  "plan-decision-pending": "Waiting for a decision",
+  "interface-changed": "Interface changed",
+  "operation-unconfirmed": "Operation unconfirmed"
+};
+var decisions = { retain: "Result retained", pause: "Branch paused", recheck: "Recheck required", reassign: "Reassigned" };
+function PlanEvidence({ plan, item, position, locate }) {
+  return (0, import_react106.createElement)(
+    "div",
+    { className: "bt-plan-evidence", "data-plan-revision": plan.revision },
+    plan.impact ? (0, import_react106.createElement)("small", null, t("Plan v{version}", { version: plan.revision }), " · ", t(decisions[plan.impact.action])) : null,
+    plan.blocked ? (0, import_react106.createElement)("small", { "data-blocker": plan.blocked }, t(blockers[plan.blocked] ?? "A prerequisite is unavailable")) : null,
+    plan.links?.map((link) => (0, import_react106.createElement)(
+      "div",
+      {
+        key: JSON.stringify([link.workItemId, link.artifact]),
+        className: "bt-graph-link",
+        "data-dependency": link.status,
+        "data-condition": link.condition
+      },
+      (0, import_react106.createElement)("button", {
+        type: "button",
+        className: "bt-graph-jump",
+        "data-prerequisite": link.workItemId,
+        onClick: () => locate ? locate(link.workItemId) : position.locateUpstream(link.workItemId, item.id)
+      }, workTitle(link)),
+      edge2("dependency", "Prerequisite for"),
+      (0, import_react106.createElement)("span", null, link.artifact),
+      (0, import_react106.createElement)(
+        "span",
+        { className: "bt-graph-impact", title: link.sha256 },
+        t("Requires v{required} · current v{current}", { required: link.requiredVersion, current: link.currentVersion }),
+        " · ",
+        t(link.condition === "verified" ? "Must pass verification" : "Must be readable"),
+        " · ",
+        t(link.passed ? "Verification passed" : link.available ? "File available" : link.reported ? "Report received" : "Awaiting report"),
+        " · ",
+        t(impact[link.status] ?? impact.unverified)
+      )
+    )),
+    plan.references?.map((entry, index) => (0, import_react106.createElement)(
+      "small",
+      { key: index, "data-relation": entry.mode },
+      t(entry.mode === "reference" ? "Reference only" : "Interface subscription"),
+      " · ",
+      t({ project: "Project", memory: "Memory", work: "Work" }[entry.kind])
+    ))
   );
 }
 function SourceLinks({ item, facts, open }) {
@@ -43693,6 +43818,7 @@ function Branch({ row: row2, byId, actions: actions6, selected }) {
       facts?.worker ? roleNode("worker", row2, actions6) : null
     ),
     facts?.dependencies?.map((link) => (0, import_react106.createElement)(Dependency, { key: link.ticketId, link, source: byId.get(link.workItemId)?.item, item, actions: actions6 })),
+    facts?.plan ? (0, import_react106.createElement)(PlanEvidence, { plan: facts.plan, item, locate: (id2) => actions6.locate(id2, item.id) }) : null,
     facts?.subscriptions?.map((thread) => (0, import_react106.createElement)(
       "div",
       { key: thread, className: "bt-graph-link" },
@@ -43829,9 +43955,15 @@ function WorkGraph({ items, graph, instanceId, position, details, onOpenRole, se
   const toggle = (key2, open) => setExpanded((previous) => new Map(previous).set(key2, open));
   const actions6 = {
     toggle,
-    locate(id) {
+    locate(id, from) {
       const group = groups2.find((entry) => entry.rows.some((row2) => row2.item.id === id));
-      if (!group) return;
+      if (!group) {
+        if (from) {
+          exit(false);
+          position.locateUpstream(id, from);
+        }
+        return;
+      }
       toggle(group.key, true);
       details.selected.set(id);
       setFocus(id);
@@ -43858,12 +43990,30 @@ function WorkGraph({ items, graph, instanceId, position, details, onOpenRole, se
       onOpenRole(card);
     })
   };
+  function move(event) {
+    if (!event.target.matches(".bt-graph-work") || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    const nodes = [...frame.current.querySelectorAll(".bt-graph-work")];
+    const index = nodes.indexOf(event.target);
+    const target = {
+      ArrowDown: index + 1,
+      ArrowRight: index + 1,
+      ArrowUp: index - 1,
+      ArrowLeft: index - 1,
+      Home: 0,
+      End: nodes.length - 1
+    }[event.key];
+    if (!nodes[target]) return;
+    event.preventDefault();
+    event.stopPropagation();
+    nodes[target].focus();
+  }
   return (0, import_react106.createElement)(
     dialog ? "dialog" : "section",
     {
       ref: frame,
       className: "bt-work-graph",
       "data-ordered": ordered,
+      onKeyDown: move,
       "aria-label": t("Work relationships"),
       onCancel: (event) => {
         event.preventDefault();
@@ -43992,12 +44142,16 @@ var labels4 = {
   migration: "Device handoff",
   validation: "Validation",
   report: "Report received",
+  failure: "Worker failed",
+  "plan-revision": "Plan revised",
   "delivery-queued": "Delivery queued",
   delivered: "Delivered",
   "delivery-unknown": "Delivery unconfirmed",
   "delivery-failed": "Delivery failed"
 };
 var results = { passed: "Validation passed", failed: "Validation failed", unknown: "Validation unconfirmed", cancelled: "Validation cancelled" };
+var changes = { retain: "Result retained", pause: "Branch paused", recheck: "Recheck required", reassign: "Reassigned" };
+var invalidations = { "direction-changed": "Direction changed since this result", "environment-changed": "Environment changed since this result" };
 var sections2 = {
   direction: "direction",
   migration: "migration",
@@ -44037,6 +44191,10 @@ function description(event, row2, format3) {
     eventTime(event, format3),
     event.historical && t("Historical event"),
     event.directionVersion && t("Direction v{version}", { version: event.directionVersion }),
+    event.decision?.revision && t("Plan v{version}", { version: event.decision.revision }),
+    event.decision?.action && t(changes[event.decision.action]),
+    event.decision && (event.decision.reason || t("Reason unavailable")),
+    event.checkpoint?.invalidatedBy && t(invalidations[event.checkpoint.invalidatedBy] ?? "Evidence no longer current"),
     event.generation !== void 0 && t("Generation {generation}", { generation: event.generation }),
     t(row2.history ? "Historical status · {status}" : "Current status · {status}", { status: statusOf2(row2) })
   ].filter(Boolean).join(" · ");
@@ -44166,7 +44324,7 @@ function restoreFocus(frame, id) {
   button6?.focus({ preventScroll: true });
   button6?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
-function TimelinePage({ items, position, instanceId, call: call2, details, revoke, onEvidence, identity: identity2, frozenPage }) {
+function TimelinePage({ items, position, instanceId, call: call2, details, revoke, onEvidence, onCheckpoint, identity: identity2, frozenPage }) {
   const [memory] = (0, import_react107.useState)(() => remembered(position, identity2));
   const [mode, setMode] = (0, import_react107.useState)(memory.mode);
   const [page, setPage] = (0, import_react107.useState)(frozenPage ?? null);
@@ -44308,6 +44466,7 @@ function TimelinePage({ items, position, instanceId, call: call2, details, revok
       "data-work-item-id": row2.id,
       "data-timeline-event": event.id,
       "data-historical": event.historical,
+      "data-event-kind": event.kind,
       "aria-current": selected === row2.id && current === event ? "true" : void 0,
       onFocus: remember3,
       onKeyDown: (key2) => move(event, key2),
@@ -44356,7 +44515,16 @@ function TimelinePage({ items, position, instanceId, call: call2, details, revok
       { className: "bt-timeline-scroll", ref: frame, onScroll: (e) => updateScroll(e.currentTarget, memory) },
       (0, import_react107.createElement)(mode === "chart" ? Plot : Sequence, { page, rows: rows3, action: action2, selected, format: format3 })
     ),
-    current ? (0, import_react107.createElement)("p", { className: "bt-timeline-reading" }, description(current, rows3.get(current.workItemId), format3)) : null
+    current ? (0, import_react107.createElement)(
+      "p",
+      { className: "bt-timeline-reading" },
+      description(current, rows3.get(current.workItemId), format3),
+      onCheckpoint && current.checkpoint ? (0, import_react107.createElement)("button", {
+        ...button6,
+        "data-open-checkpoint": current.checkpoint.id,
+        onClick: () => onCheckpoint(current)
+      }, t("Open checkpoint {revision}", { revision: current.checkpoint.revision })) : onCheckpoint && ["report", "failure", "plan-revision"].includes(current.kind) ? " · " + t("Checkpoint unavailable") : null
+    ) : null
   );
 }
 function WorkTimeline({ items, scopeKey: scopeKey2, ...props }) {
@@ -44461,8 +44629,8 @@ function useWorkHistory({ enabled, instanceId, scopeKey: scopeKey2, rows: rows3,
   }
   const items = snapshot?.selection ?? rows3?.map(address3);
   const available = Boolean(items?.length && items.length <= 50 && items.every((item) => item.workItemId && item.mainId && item.workBriefId && item.conversationId));
-  async function load() {
-    const at = new Date(time6).getTime();
+  async function load(checkpoint) {
+    const at = checkpoint?.at ?? new Date(time6).getTime();
     if (!Number.isSafeInteger(at) || at < 0 || at > Date.now()) {
       setError("Choose a recorded historical time.");
       return;
@@ -44475,7 +44643,8 @@ function useWorkHistory({ enabled, instanceId, scopeKey: scopeKey2, rows: rows3,
       const result = await callbacks.current.call("work-history", { instanceId, items, at });
       if (!mounted.current || request !== serial.current) return;
       if (!validSnapshot(result, instanceId, items, at)) throw new Error("Invalid historical snapshot");
-      history.set({ scopeKey: scopeKey2, snapshot: result });
+      if (checkpoint) setTime(localTime(at));
+      history.set({ scopeKey: scopeKey2, snapshot: result, checkpoint });
     } catch (failure) {
       if (revoke(failure) || !mounted.current || request !== serial.current) return;
       setError(unavailable6(failure) ? "This Host does not provide work history." : "Could not load work history. Try again.");
@@ -44507,6 +44676,7 @@ function useWorkHistory({ enabled, instanceId, scopeKey: scopeKey2, rows: rows3,
   return {
     enabled: Boolean(enabled && call2),
     snapshot,
+    checkpoint: saved?.checkpoint,
     time: time6,
     setTime,
     pending,
@@ -45000,7 +45170,7 @@ function Facts({ item, status: status3 }) {
     delivery ? (0, import_react109.createElement)("dd", null, t(delivery)) : null
   );
 }
-function WorkRow({ item, position, draft, execute, renderDetails, renderQuestion, history, selected, onSelect, onHistoryEvidence, record }) {
+function WorkRow({ item, plan, position, draft, execute, renderDetails, renderQuestion, history, selected, onSelect, onHistoryEvidence, record }) {
   const status3 = item.detail === "stopping" ? "stopping" : item.status ?? item.detail ?? "unconfirmed";
   const origin = [
     item.projectName || item.projectId || item.conversationId && t("No project"),
@@ -45033,6 +45203,7 @@ function WorkRow({ item, position, draft, execute, renderDetails, renderQuestion
       ),
       (0, import_react109.createElement)("h3", null, item.goal || (history ? t("Goal unavailable at this time") : "")),
       !history ? (0, import_react109.createElement)(ResultReviewSummary, { summary: item.resultReview }) : null,
+      plan && !history ? (0, import_react109.createElement)(PlanEvidence, { plan, item, position }) : null,
       !history && origin.length ? (0, import_react109.createElement)("p", { className: "bt-board-origin" }, origin.join(" · ")) : null
     ),
     history ? (0, import_react109.createElement)(WorkHistoryFacts, { item, snapshot: history, selected, onSelect, onEvidence: onHistoryEvidence, record }) : (0, import_react109.createElement)(Facts, { item, status: status3 }),
@@ -45061,9 +45232,14 @@ function Results({ rows: rows3, mode, drafts: drafts2, graph, details, instanceI
     scopeKey: scopeKey2,
     frozenPage: props.history?.timeline,
     onEvidence: props.history ? props.onTimelineEvidence : void 0,
+    onCheckpoint: props.onCheckpoint,
     revoke: (error) => position.revoke(error, onRevoked)
   });
-  const row2 = (item) => (0, import_react109.createElement)(WorkRow, { key: item.id, item, draft: drafts2[item.id], ...props });
+  const row2 = (item) => {
+    const branch = graph && graph.instanceId === instanceId && graph.branches?.find((entry) => entry.workItemId === item.id);
+    const plan = branch && branch.ticketId === item.ticketId && branch.generation === item.generation && branch.directionVersion === item.directionVersion && branch.reportId === item.reportId ? branch.plan : void 0;
+    return (0, import_react109.createElement)(WorkRow, { key: item.id, item, plan, draft: drafts2[item.id], ...props });
+  };
   if (mode === "list") return (0, import_react109.createElement)("section", { className: "bt-work-group bt-board-list", "aria-label": t("Work") }, rows3.map(row2));
   return (0, import_react109.createElement)("div", { className: "bt-board-columns" }, boardGroups.map(([state, label2]) => {
     const matching = rows3.filter((item) => (legacyGroups[item.state] ?? item.state) === state);
@@ -45105,7 +45281,8 @@ function useBoardScroll(list, position, rows3, mode) {
     if (mode === "timeline") return;
     if (target) {
       position.focusItem = null;
-      target.focus({ preventScroll: true });
+      const control = target.querySelector(".bt-graph-work") ?? target;
+      control.focus({ preventScroll: true });
       target.scrollIntoView?.({ block: "center", inline: "nearest" });
     } else if (switched) {
       const selected = frame.querySelector("[data-open-work][aria-current=true]");
@@ -45116,6 +45293,12 @@ function useBoardScroll(list, position, rows3, mode) {
       frame.scrollLeft = position.scrollLeft;
       frame.scrollTop = position.scrollTop;
       if (anchor) frame.scrollTop += anchor.getBoundingClientRect().top - frame.getBoundingClientRect().top - position.anchor.offset;
+      if (position.restoreWork) {
+        const origin = nodes.find((node) => node.dataset.workItemId === position.restoreWork);
+        position.restoreWork = void 0;
+        const control = origin?.querySelector(".bt-graph-work") ?? origin;
+        control?.focus({ preventScroll: true });
+      }
     }
   }, [list, position, rows3, mode]);
 }
@@ -45201,8 +45384,14 @@ function WorkBoardSession({
   }, [history.locked, details]);
   (0, import_react109.useLayoutEffect)(() => {
     setRecord(null);
-    if (!snapshot || !snapshot.items.some((item) => item.id === pastSelection.getSnapshot())) pastSelection.set(null);
-  }, [snapshot, pastSelection]);
+    if (!snapshot || !snapshot.items.some((item2) => item2.id === pastSelection.getSnapshot())) pastSelection.set(null);
+    if (!snapshot || !history.checkpoint) return;
+    const item = snapshot.items.find((entry) => entry.id === history.checkpoint.workItemId);
+    if (!item) return;
+    const source2 = item.history.evidence.find((entry) => entry.kind === "work-checkpoint" && entry.id === history.checkpoint.id);
+    pastSelection.set(item.id);
+    setRecord({ item, source: source2 });
+  }, [snapshot, pastSelection, history.checkpoint]);
   function selectHistorical(id, locate) {
     setRecord(null);
     pastSelection.set(id);
@@ -45262,6 +45451,11 @@ function WorkBoardSession({
         empty: rows3?.length === 0,
         readOnlyHistory: history.locked
       }),
+      !history.locked && initial2.previousPage ? (0, import_react109.createElement)("button", {
+        type: "button",
+        className: "bt-soft bt-return-to-branch",
+        onClick: initial2.returnFromLink
+      }, t("Back to filtered work")) : null,
       (0, import_react109.createElement)(WorkHistoryControls, { history }),
       (0, import_react109.createElement)(
         "div",
@@ -45297,6 +45491,7 @@ function WorkBoardSession({
           onOpenRole,
           onRevoked,
           history: snapshot,
+          onCheckpoint: history.enabled && !history.locked ? (event) => history.load({ ...event.checkpoint, workItemId: event.workItemId }) : void 0,
           selected: selection,
           onSelect: selectHistorical,
           onHistoryEvidence: showEvidence,
@@ -47673,7 +47868,7 @@ function HandoffActions({ target, current, busy, disabled, run: run2, selectedCo
 }
 function MigrationPanel(props) {
   const { detail, call: call2, refresh } = props;
-  const { phase, current, record, copy: copy20, targets: targets2, operations, blockers } = detail.migration;
+  const { phase, current, record, copy: copy20, targets: targets2, operations, blockers: blockers2 } = detail.migration;
   const { run: run2, busy, issue, attempt, writable } = useHandoff(props);
   const savedTarget = copy20?.current && locationKey2(copy20.source) === locationKey2(current) && locationKey2(copy20.target);
   const [choice, setChoice] = (0, import_react114.useState)(() => {
@@ -47688,9 +47883,9 @@ function MigrationPanel(props) {
   const selectedCopy2 = !!target && selected === savedTarget;
   const selectable = writable && !pending && detail.migration.authority === "assigned";
   const needsCheck = !!issue && issue !== confirmed && (issue !== changed8 || !!attempt);
-  const disabled = !!busy || needsCheck || !call2 || !refresh || !detail.assignment?.generation || !current || !target?.expectedMigration || !target.eligible || target.online === false || current?.online === false || !!operations.length || !!blockers.length;
+  const disabled = !!busy || needsCheck || !call2 || !refresh || !detail.assignment?.generation || !current || !target?.expectedMigration || !target.eligible || target.online === false || current?.online === false || !!operations.length || !!blockers2.length;
   const status3 = authority[detail.migration.authority] ?? "Status unconfirmed";
-  const issues = pending ? blockers.filter((code) => code !== "handoff-pending") : blockers;
+  const issues = pending ? blockers2.filter((code) => code !== "handoff-pending") : blockers2;
   return (0, import_react114.createElement)(
     "section",
     { className: "bt-migration", "aria-label": t("Execution Environment handoff"), "aria-busy": !!busy },
@@ -51747,7 +51942,7 @@ ${ROUTER_OBSERVATION_CSS}
 
 // src/client/worker-handoff.js
 var import_react125 = require("react");
-var changes = { rollover: "Context window handoff", retry: "Execution retry", migration: "Device migration", takeover: "Host recovery" };
+var changes2 = { rollover: "Context window handoff", retry: "Execution retry", migration: "Device migration", takeover: "Host recovery" };
 var stages4 = { created: "Successor created", switched: "Binding switched", confirmed: "First successor progress" };
 var fields6 = {
   goal: "Original goal",
@@ -51789,7 +51984,7 @@ var stamp3 = (value) => new Date(value).toLocaleString(dateLocale());
 var direction3 = (number6) => t("Direction {number}", { number: number6 });
 var runName = (run2) => t("Run {number}", { number: run2.arrangementNumber ?? run2.number });
 var sessionName = (run2) => t("Session {number}", { number: run2.sessionGeneration ?? run2.sessionNumber });
-var changeName = (run2) => changes[run2?.change] ? t(changes[run2.change]) : "";
+var changeName = (run2) => changes2[run2?.change] ? t(changes2[run2.change]) : "";
 var binding = (run2) => [runName(run2), sessionName(run2)].join(" · ");
 function WorkerAuthority({ data, openHistory }) {
   const { handoff } = data;

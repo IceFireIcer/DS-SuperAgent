@@ -3479,7 +3479,8 @@ export class Engine {
 
   async workBoard(request: WorkBoardRequest, clientId?: string, channels: SourceCenterChannels = {}) {
     this.checkNavigation(request.instanceId)
-    const options = { ...this.workBoardOptions(clientId), sourceAccess: this.sourceCenterOptions(channels, clientId) }
+    const options = { ...this.workBoardOptions(clientId), sourceAccess: this.sourceCenterOptions(channels, clientId),
+      environments: this.environments }
     return readWorkBoard(request, options)
   }
 

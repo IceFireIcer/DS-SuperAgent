@@ -57,6 +57,7 @@ export interface PlanRevision {
   mainId: string
   revision: number
   previousRevision: number
+  previousId?: string
   reason: string
   items: PlanRevisionRequest['items']
   impact: PlanImpact[]
@@ -140,7 +141,7 @@ export function resolvePlanReferences(items: MainWorkItem[]) {
   }
 }
 
-interface DependencyProof extends WorkDependency {
+export interface DependencyProof extends WorkDependency {
   ticketId: string
   reportId: string
   directionVersion: number
@@ -151,11 +152,12 @@ interface DependencyProof extends WorkDependency {
   bytes: number
 }
 
-interface ArtifactCheck {
+export interface ArtifactCheck {
   consumerId: string
   actorId: string
   location: EnvironmentLocation
   proof: DependencyProof
+  verification?: string
 }
 
 interface DependencyState {
@@ -313,7 +315,7 @@ export async function linkedItemIn(tx: AsyncTx, itemId: string, authority: MainW
   return { basis, item: basis.item, brief }
 }
 
-async function evaluateRequirement(tx: AsyncTx, consumerId: string, row: WorkDependency, current: CheckpointBasis, brief: MainWorkBrief): Promise<ArtifactCheck | string> {
+export async function evaluateRequirement(tx: AsyncTx, consumerId: string, row: WorkDependency, current: CheckpointBasis, brief: MainWorkBrief): Promise<ArtifactCheck | string> {
   const { assignment, ticket, directionVersion, targetVersion } = current
   const report = await readyReport(tx, current)
   if (!report || !assignment?.environment || !assignment.generation || assignment.state !== 'ended'
@@ -334,7 +336,7 @@ async function evaluateRequirement(tx: AsyncTx, consumerId: string, row: WorkDep
   if (!review?.resultVersion || review.verification === 'expired') return 'dependency-changed'
   if (review.verification === 'failed') return 'verification-failed'
   if (row.condition === 'verified' && review.verification !== 'passed') return 'verification-pending'
-  return { consumerId, location: assignment.environment, actorId: current.trigger.source.actorId,
+  return { consumerId, location: assignment.environment, actorId: current.trigger.source.actorId, verification: review.verification,
     proof: { ...row, ticketId: ticket.id, directionVersion, targetVersion, generation: assignment.generation,
       reportId: report.id, resultVersion: review.resultVersion, sha256: file.sha256, bytes: file.bytes } }
 }
@@ -588,7 +590,9 @@ export async function revisePlan(storage: Storage, input: PlanRevisionRequest, a
     const router = await currentRouterIn(tx, brief, request.router)
     await validateRevisionIn(tx, split.itemIds, authority, request)
     const revision = (split.revision ?? 1) + 1
+    const previousId = await tx.get<string>('work-plan-revision', 'current:' + brief.id)
     const decision: PlanRevision = { id: randomUUID(), mainId: brief.mainId, workBriefId: brief.id, router,
+      ...(previousId ? { previousId } : {}),
       revision, previousRevision: revision - 1, reason: request.reason, items: request.items, impact: [], createdAt: Date.now() }
     const changed = []
     for (const { workItemId, dependencies, recheck } of request.items) {

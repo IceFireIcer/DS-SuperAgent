@@ -12,6 +12,8 @@ import type { AsyncTx } from './storage.js'
 import { boardTicket } from './work-board-facts.js'
 import { changedTarget, checkpointBasis, latestWorkCheckpoint, type WorkCheckpoint } from './work-checkpoints.js'
 import type { MainWorkBrief, MainWorkNotification, MainWorkSplit, MainWorkUpdate } from './work-delegation.js'
+import { authorizedItem, dependencyState, evaluateRequirement, subscriptionVersion, type ArtifactCheck,
+  type DependencyProof, type PlanRevision, type Subscription } from './work-dependencies.js'
 import { observationId } from './work-observations.js'
 
 interface BoardRow {
@@ -24,6 +26,7 @@ interface BoardRow {
   generation: string | undefined
   status: string
   reportId: string | undefined
+  goal?: string
   resultReview?: { reportId: string | undefined; generation: string | undefined; directionVersion: number; verification: string }
 }
 
@@ -32,6 +35,7 @@ interface GraphAccess {
   sourceInstanceId: string
   clientId?: string | undefined
   sourceAccess?: SourceCenterAccess
+  inspect?(check: ArtifactCheck): boolean
   canReadTicket(trigger: Work['trigger']): boolean
 }
 
@@ -103,7 +107,7 @@ async function ticketFacts(tx: AsyncTx, row: BoardRow, access: GraphAccess) {
     && (!saved.assignmentId || saved.assignmentId === assignment?.id && saved.generation === generation) ? saved : undefined
   const available = !!result && row.status === 'reported' && (!saved || !!checkpoint)
     && await targetCurrent(tx, ticketId, work.trigger, checkpoint)
-  return { row, facts, acceptedTicketId: ticketId, checkpoint, targetVersion: basis?.targetVersion, available }
+  return { row, facts, acceptedTicketId: ticketId, checkpoint, basis, targetVersion: basis?.targetVersion, available }
 }
 
 type TicketFacts = NonNullable<Awaited<ReturnType<typeof ticketFacts>>>
@@ -165,8 +169,71 @@ function prerequisites(current: TicketFacts, visible: Map<string, TicketFacts>, 
   return links
 }
 
+// Only plan edges explicitly admitted by the Router may cross a page boundary.
+// A historical checkpoint alone is never enough to recover a hidden identity.
+async function planFacts(tx: AsyncTx, ticket: TicketFacts, brief: MainWorkBrief, authorized: Map<string, BoardRow>, access: GraphAccess) {
+  const current = ticket.basis
+  if (!current?.item || !brief.authorization || !current.split) return
+  const item = current.item
+  const ticketId = current.ticket.id
+  const revision = current.split.revision ?? 1
+  const subscriptions = await tx.get<Subscription[]>('work-plan-revision', 'subscriptions:' + ticketId) ?? []
+  if (!item.dependencies?.length && !subscriptions.length && revision === 1) return
+  if (!await authorizedItem(tx, current, brief.authorization)) return { blocked: 'dependency-unavailable' }
+  const state = await dependencyState(tx, ticketId)
+  const pinned = await tx.get<DependencyProof[]>('work-dependency-release', ticketId)
+  const links = []
+  let blocked = state.blocked
+  for (const requirement of item.dependencies ?? []) {
+    const row = authorized.get(requirement.workItemId)
+    const basis = row?.ticketId && await checkpointBasis(tx, row.ticketId)
+    if (!basis || !row || basis.item?.id !== row.id || row.id === item.id || !access.canReadTicket(basis.trigger)) {
+      blocked = 'dependency-unavailable'
+      continue
+    }
+    const source = await authorizedItem(tx, basis, brief.authorization)
+    if (!source || source.id !== row.workBriefId || source.mainId !== row.mainId) {
+      blocked = 'dependency-unavailable'
+      continue
+    }
+    const earlier = pinned?.find(proof => proof.workItemId === row.id && proof.artifact === requirement.artifact)
+    const check = await evaluateRequirement(tx, ticketId, { ...requirement, condition: 'available' }, basis, source)
+    const reported = Boolean(row.reportId && row.generation === basis.assignment?.generation)
+    const available = typeof check !== 'string' && !!access.inspect?.(check)
+    const passed = available && check.verification === 'passed'
+    if (!available && basis.assignment?.environment?.kind === 'remote' && typeof check !== 'string') {
+      blocked = 'artifact-unavailable'
+      continue
+    }
+    const failed = ['failed', 'stopped', 'rejected'].includes(row.status) || check === 'verification-failed'
+    const changed = check === 'dependency-changed' || check === 'artifact-changed' || earlier && (
+      earlier.directionVersion !== row.directionVersion || earlier.reportId !== row.reportId || earlier.generation !== row.generation)
+    const status = changed ? 'changed' : failed ? 'failed' : !reported ? 'pending'
+      : available && (requirement.condition !== 'verified' || passed) ? 'satisfied' : 'unverified'
+    if (status !== 'satisfied') blocked ??= typeof check === 'string' ? check : 'artifact-unavailable'
+    links.push({ workItemId: row.id, ticketId: row.ticketId, goal: row.goal, currentVersion: row.directionVersion,
+      requiredVersion: earlier?.directionVersion ?? row.directionVersion, status, reported, available, passed,
+      artifact: redactObservationText(requirement.artifact), condition: requirement.condition,
+      ...(earlier ? { requiredReportId: earlier.reportId } : {}), ...(available ? { sha256: check.proof.sha256 } : {}) })
+  }
+  if (state.checks.some(check => !access.inspect?.(check))) blocked ??= 'artifact-unavailable'
+  const references = []
+  for (const subscription of subscriptions) {
+    if (subscription.kind === 'work' && !links.some(link => link.workItemId === subscription.id)) continue
+    if (await subscriptionVersion(tx, item, brief, subscription).catch(() => undefined)) {
+      references.push({ mode: subscription.mode, kind: subscription.kind })
+    }
+  }
+  const latest = await tx.get<string>('work-plan-revision', 'current:' + brief.id)
+  const decision = latest && await tx.get<PlanRevision>('work-plan-revision', latest)
+  const impact = decision && decision.id === latest && decision.mainId === brief.mainId && decision.workBriefId === brief.id
+    && decision.revision === revision && decision.impact.find(row => row.ticketId === ticketId && row.workItemId === item.id)
+  return { revision, links, references, ...(blocked ? { blocked } : {}),
+    ...(impact ? { impact: { scope: impact.scope, action: impact.action } } : {}) }
+}
+
 /** Extend a filtered, authorized work-board page inside its read transaction. Never accept rows from the client. */
-export async function readWorkGraph(tx: AsyncTx, items: readonly BoardRow[], access: GraphAccess) {
+export async function readWorkGraph(tx: AsyncTx, items: readonly BoardRow[], access: GraphAccess, scope: readonly BoardRow[] = items) {
   if (access.clientId !== undefined) await navigationScope(tx, access.actorId, access.clientId)
   const visible = new Map<string, TicketFacts>()
   const rows = []
@@ -195,13 +262,17 @@ export async function readWorkGraph(tx: AsyncTx, items: readonly BoardRow[], acc
   const accepted = [...visible.values()].flatMap(ticket => ticket.acceptedTicketId ? [ticket.acceptedTicketId] : [])
   const sources = reader && reader.actorId === access.actorId && reader.sourceInstanceId === access.sourceInstanceId
     && reader.clientId === access.clientId ? await readSourceWorkIndex(tx, accepted, reader) : undefined
-  const branches = rows.map(({ branch, ticket, split, brief }) => {
+  const authorized = new Map(scope.map(row => [row.id, row]))
+  const branches = []
+  for (const { branch, ticket, split, brief } of rows) {
     const source = branch.ticketId ? sources?.get(branch.ticketId) : undefined
     const subscriptions = source?.subscriptions.filter(stream => stream.mode === 'worker').map(stream => redactObservationText(stream.threadId)) ?? []
-    return { ...branch,
+    const plan = ticket && access.clientId === undefined ? await planFacts(tx, ticket, brief, authorized, access) : undefined
+    branches.push({ ...branch,
       ...(!split || split.itemIds.every(id => ids.get(id) === brief.id) ? { briefTitle: redactObservationText(brief.goal ?? '').slice(0, 160) } : {}),
-      ...ticket?.facts, ...source, subscriptions, dependencies: ticket ? prerequisites(ticket, visible, unresolved) : [] }
-  })
+      ...ticket?.facts, ...source, subscriptions, ...(plan ? { plan } : {}),
+      dependencies: ticket?.basis?.item?.dependencies?.length ? [] : ticket ? prerequisites(ticket, visible, unresolved) : [] })
+  }
   if (access.clientId !== undefined) await navigationScope(tx, access.actorId, access.clientId)
   return { instanceId: tx.instanceId, dependenciesAvailable: access.clientId === undefined, branches }
 }
