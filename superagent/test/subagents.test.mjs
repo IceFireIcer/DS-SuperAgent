@@ -559,7 +559,8 @@ test('a cancellation before attach keeps the reservation until the cancellation 
       sessionId: 'parent', environment: { id: 'project' } })
   })
   const scope = { parent: { id: 'parent', session: { header: {} } }, cwd: directory, tools: [],
-    environmentId: 'project', mandateId: 'mandate', configurationRevision: 2, async authorize() {} }
+    environmentId: 'project', mandateId: 'mandate', configurationRevision: 2,
+    model: { provider: 'mock', model: 'worker' }, async authorize() {} }
   const record = await tx(transaction => subagents.start(transaction, { id: 'child', ticketId: 'ticket',
     assignmentId: 'assignment', generation: 'generation', mandateId: 'mandate', task: 'inspect', scope }))
   await tx(transaction => subagents.requestCancel(transaction, { ticketId: 'ticket', id: record.id, reason: 'stop' }))

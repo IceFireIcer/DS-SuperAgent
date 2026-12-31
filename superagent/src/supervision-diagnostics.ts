@@ -13,6 +13,19 @@ import type { MainWorkBrief, MainWorkItem } from './work-delegation.js'
 
 const addressFields = ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId'] as const
 export type SupervisionDiagnosticsTarget = Record<typeof addressFields[number], string>
+export interface WorkCondition {
+  kind: 'dependency' | 'budget' | 'human' | 'environment' | 'model' | 'remote-job' | 'operation' | 'delivery' | 'validation'
+  code: string
+  reason: string
+  checkedAt?: number | undefined
+  retryAt?: number | undefined
+  attempts?: number | undefined
+  operationId?: string | undefined
+  operationRevision?: number | undefined
+  jobId?: string | undefined
+  consumedAt?: number | undefined
+  upstreamWorkItemId?: string | undefined
+}
 export type SupervisionDiagnosticsControl = SupervisionDiagnosticsTarget & {
   revision: string
   ticketVersion: number
@@ -27,6 +40,7 @@ export interface SupervisionDiagnosticsOptions {
   remote: boolean
   canDecide: boolean
   jobs?: readonly JobRecord[]
+  conditions?: WorkCondition[]
   watchdogConfigured?: boolean
 }
 type Block = 'stopped' | 'unknown' | 'waiting' | 'paused' | 'stale' | 'remote' | 'permission' | 'closed' | 'deciding'
@@ -235,9 +249,15 @@ export async function readSupervisionDiagnosticsIn(tx: AsyncTx, control: Supervi
     || assignment?.ticketId !== undefined && assignment.ticketId !== target.ticketId
     || version !== control.ticketVersion || assignment?.generation !== control.generation
   const waiting = control.waiting || ticket?.constraint?.kind === 'waiting-human'
+  const conditions = (stale ? [] : options.conditions ?? []).map(condition => {
+    const { kind, code, checkedAt, retryAt, attempts, consumedAt } = condition
+    const scope = { ticketId: target.ticketId, workItemId: target.workItemId }
+    return options.remote ? { kind, code, checkedAt, retryAt, attempts, consumedAt, scope } : { ...condition, scope }
+  })
+  const primary = !stopped && !control.paused && !stale ? options.conditions?.[0] : undefined
   const blocked: Block | undefined = stopped ? 'stopped' : control.unknown ? 'unknown' : stale ? 'stale'
     : ticket?.state !== 'open' ? 'closed'
-    : waiting ? 'waiting' : control.paused ? 'paused'
+    : waiting ? 'waiting' : control.paused ? 'paused' : primary?.kind === 'dependency' || primary?.kind === 'budget' ? 'waiting'
       : options.remote ? 'remote' : !options.canDecide ? 'permission' : undefined
   const stored = record?.instanceId === tx.instanceId && record.ticketId === target.ticketId ? record : undefined
   const unique = new Map<string, SupervisorObservationResult>()
@@ -255,6 +275,7 @@ export async function readSupervisionDiagnosticsIn(tx: AsyncTx, control: Supervi
   else if (waiting || control.paused) finding = 'normal-wait'
   else if (intent?.state === 'ready') finding = 'ready'
   else if (ticket?.state === 'ended') finding = 'ended'
+  else if (primary && ['budget', 'environment', 'remote-job', 'dependency'].includes(primary.kind)) finding = 'normal-wait'
   else if (repeated.kind === 'repeated-failure' && !current) finding = 'repeated-failure'
   const proposals = options.remote ? { rows: [], truncated: false } : await proposalsIn(tx, target.ticketId, history)
   const proposalRows = []
@@ -288,13 +309,17 @@ export async function readSupervisionDiagnosticsIn(tx: AsyncTx, control: Supervi
   const next = stopped ? control.permissions.reconcile ? 'verify' : control.permissions.resume ? 'resume' : 'stop-protected'
     : control.unknown ? control.permissions.reconcile ? 'verify' : 'receipts'
     : stale ? 'refresh' : waiting ? 'answer' : control.paused ? 'pause'
+      : primary?.kind === 'remote-job' && control.permissions.reconcile ? 'verify'
       : proposalRows.some(row => row.canDecide) ? 'decision' : control.permissions.retry ? 'retry'
+        : primary ? 'observe'
         : proposalRows.some(row => row.unavailable === 'stale') ? 'refresh' : current || progress ? 'observe' : 'refresh'
   return { ...target, controlRevision: control.revision, ticketVersion: control.ticketVersion, generation: control.generation,
-    revision: digest([control.revision, history, proposalRows, faults, run, repeated, progress, blocked]), restricted: options.remote,
+    revision: digest([control.revision, history, proposalRows, faults, run, repeated, progress, blocked, conditions]), restricted: options.remote,
+    conditions,
     canDecide: options.canDecide && !options.remote && !blocked,
     diagnosis: { finding, current: !!current && !stale, ...(current ? { at: current.at } : {}),
-      ...(!options.remote && current?.finding === finding && current.assessment?.reason ? { reason: clean(current.assessment.reason) } : {}),
+      ...(!options.remote && primary ? { reason: primary.reason }
+        : !options.remote && current?.finding === finding && current.assessment?.reason ? { reason: clean(current.assessment.reason) } : {}),
       ...(progress ? { progress } : {}) },
     ...(blocked ? { blocked } : {}), next, manualStop: stopped,
     history: history.map(row => observationView(row, !stale && matches(row, target, assignment, version), options.remote)),

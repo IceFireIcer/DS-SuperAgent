@@ -2667,7 +2667,7 @@ export class Execution {
           })
         },
       },
-      {
+      ...(input || workItemId ? [{
         name: 'handback_input',
         description: 'Hand this follow-up back to Router because it is outside the original Ticket scope or needs reassignment. Include a concrete reason.',
         parameters: { reason: { type: 'string' as const, required: true as const } },
@@ -2692,7 +2692,7 @@ export class Execution {
             return JSON.stringify({ ticketId, inputId: latest.id, state: ownership.state, reason })
           })
         },
-      },
+      }] satisfies NativeTool[] : []),
       ...(trigger.source.sourceInstanceId === 'product-desktop' ? [{
         name: 'show_view',
         description: 'Ask the user to answer one validated view card, then stop this Worker turn until the exact current work is resumed. Include the reason, impact and supporting evidence when known. Use report_ready with a display-only view for a completed result.',
@@ -2803,7 +2803,8 @@ export class Execution {
           const existing = await transaction.get<ReadyReport>('report', ticketId)
           const latest = activeInput()
           const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
-          if ((ticket?.directionVersion ?? 1) > directionVersion) {
+          if ((ticket?.directionVersion ?? 1) > directionVersion && (await this.inputs.pendingInputsForTicket(transaction, ticketId))
+            .some(entry => entry.stepEligible && entry.directionVersion > directionVersion)) {
             throw new CoreError('WORK_VERSION_CHANGED', 'Read the new direction before reporting this work as ready.')
           }
           if (latest?.stepEligible && !reported) await checkDirection(transaction, [latest])
