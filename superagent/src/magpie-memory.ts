@@ -135,20 +135,30 @@ export class MagpieKeywordMemory {
     return rows
   }
 
-  private async list(scope: string, revalidate?: () => Promise<void>) {
+  private async search(revalidate?: () => Promise<void>) {
     // Empty query prevents the service from embedding query text. Search the bounded records locally by keyword.
     const result = await this.tool('memory_search', { scope: 'project', tags: [this.namespace], limit: 50 }, revalidate)
     const text = result.content?.filter(part => part.type === 'text').map(part => part.text ?? '').join('\n') ?? ''
     const lines = text.split(/\r?\n/u).filter(line => line.startsWith('['))
     if (lines.length >= 50) throw denied()
-    const expected = await this.storage.transaction(this.instanceId, tx => this.exportsIn(tx))
-    const rows: KeywordRow[] = []
+    const found: { id: string; encoded: string }[] = []
     for (const line of lines) {
       const id = /^\[([a-zA-Z0-9_-]{1,100})\]/u.exec(line)?.[1]
       const payload = /DS-SA-MEMORY-v1 ([a-zA-Z0-9_-]+)$/u.exec(line)?.[1]
-      if (!id || !payload) continue
+      if (id && payload && line.includes('this project (' + this.service.projectKey + ')')
+        && line.includes('#' + this.namespace + ',')) found.push({ id, encoded: prefix + payload })
+    }
+    return found
+  }
+
+  private async list(scope: string, revalidate?: () => Promise<void>) {
+    const found = await this.search(revalidate)
+    const expected = await this.storage.transaction(this.instanceId, tx => this.exportsIn(tx))
+    const rows: KeywordRow[] = []
+    for (const { id, encoded } of found) {
       const known = expected.find(row => row.value.state === 'saved' && row.value.remoteId === id)?.value
-      if (!known || digest(prefix + payload) !== known.fingerprint) continue
+      if (!known || digest(encoded) !== known.fingerprint) continue
+      const payload = encoded.slice(prefix.length)
       let record: { source: string; revision: number; content: string }
       try { record = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) } catch { continue }
       if (record.source !== known.source || record.revision !== known.revision) continue
@@ -168,21 +178,42 @@ export class MagpieKeywordMemory {
       const claimed = await commandTransaction(this.storage, this.instanceId, async tx => {
         const prior = await tx.get<ExportRecord>(kind, key)
         if (prior) {
-          if (prior.fingerprint !== fingerprint || prior.state !== 'saved') throw denied()
+          if (prior.fingerprint !== fingerprint) throw denied()
           return prior
         }
         if ((await this.exportsIn(tx)).length >= 48) throw new CoreError('MEMORY_BUDGET', 'The verified Magpie record limit has been reached.')
         const record: ExportRecord = { source: String(source), revision: Number(revision), fingerprint, state: 'pending' }
         await tx.insert(kind, key, record)
       })
-      if (!claimed) {
-        const result = await this.tool('memory_save', { text: encoded, kind: 'fact', scope: 'project', tags: [this.namespace] }, revalidate)
-        const text = result.content?.find(part => part.type === 'text')?.text ?? ''
-        const id = /^(?:Remembered:|Already remembered, merged:) \[([a-zA-Z0-9_-]{1,100})\]/u.exec(text)?.[1]
-        if (!id || !text.includes(encoded)) throw unavailable()
+      if (claimed?.state !== 'saved') {
+        let id: string | undefined
+        if (claimed) {
+          // A lost reply permits checking the exact receipt, never a second save.
+          const matches = (await this.search(revalidate)).filter(row => row.encoded === encoded)
+          if (matches.length !== 1) throw unavailable()
+          id = matches[0]?.id
+        } else {
+          let dispatched = false
+          try {
+            const result = await this.tool('memory_save', { text: encoded, kind: 'fact', scope: 'project', tags: [this.namespace] }, async () => {
+              await revalidate?.()
+              dispatched = true
+            })
+            const text = result.content?.find(part => part.type === 'text')?.text ?? ''
+            id = /^(?:Remembered:|Already remembered, merged:) \[([a-zA-Z0-9_-]{1,100})\]/u.exec(text)?.[1]
+            if (!text.includes(encoded)) throw unavailable()
+          } catch (error) {
+            if (!dispatched) await commandTransaction(this.storage, this.instanceId, async tx => {
+              const record = await tx.get<ExportRecord>(kind, key)
+              if (record?.state === 'pending' && record.fingerprint === fingerprint) await tx.remove(kind, key)
+            })
+            throw error
+          }
+        }
+        if (!id) throw unavailable()
         await commandTransaction(this.storage, this.instanceId, async tx => {
           const record = await tx.get<ExportRecord>(kind, key)
-          if (!record || record.state !== 'pending' || record.fingerprint !== fingerprint) throw denied()
+          if (!record || record.fingerprint !== fingerprint || record.state === 'saved' && record.remoteId !== id) throw denied()
           await tx.replace(kind, key, { ...record, state: 'saved', remoteId: id })
         })
       }

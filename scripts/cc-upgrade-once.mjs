@@ -202,6 +202,88 @@ function versions() {
   return { product: pkg.version, plugin: pkg.name, dsh, components, node: process.version }
 }
 
+function volumeIdentity() {
+  const fs = require('node:fs')
+  const { createHash } = require('node:crypto')
+  const hash = createHash('sha256')
+  const buffer = Buffer.alloc(1024 * 1024)
+  let files = 0
+  function visit(path) {
+    const stat = fs.lstatSync(path)
+    hash.update(JSON.stringify([path, stat.mode, stat.uid, stat.gid, stat.size, stat.mtimeMs]))
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(path).sort()) visit(path + '/' + name)
+    } else if (stat.isSymbolicLink()) hash.update(fs.readlinkSync(path))
+    else if (stat.isFile()) {
+      const fd = fs.openSync(path, 'r')
+      try {
+        for (;;) {
+          const length = fs.readSync(fd, buffer)
+          if (!length) break
+          hash.update(buffer.subarray(0, length))
+        }
+      } finally { fs.closeSync(fd) }
+      files++
+    }
+  }
+  visit('/data')
+  visit('/workspace')
+  return { files, digest: hash.digest('hex') }
+}
+
+// Run npm in a disposable container without either user volume. Require the actual packed plugin
+// and the new public runtime to resolve at the same package root, with normal strict peer checks.
+function assembleCandidate({ version, product, peers }) {
+  const { spawnSync } = require('node:child_process')
+  const { writeFileSync } = require('node:fs')
+  const npm = args => spawnSync('npm', args, { encoding: 'utf8', timeout: 165_000, maxBuffer: 4 * 1024 * 1024 })
+  const install = ['install', '--strict-peer-deps', '--no-audit', '--no-fund', '--save-exact',
+    '--allow-scripts=@deepseek-ai/dsh-subprocess-local,node-pty,koffi,@google/genai,protobufjs']
+  const packages = ['dsh', 'dsh-agent', 'dsh-agent-loop', 'dsh-session', 'dsh-tools', 'dsh-tool-registry-native']
+    .map(name => '@deepseek-ai/' + name)
+  const failure = (stage, result) => ({ stage, status: result.status,
+    code: /npm (?:error|ERR!) code ([A-Z_0-9]+)/u.exec(result.stderr ?? '')?.[1] ?? 'UNKNOWN' })
+  writeFileSync('package.json', JSON.stringify({ name: 'cc-runtime-check', version: '1.0.0', private: true }), { flag: 'wx' })
+  const setup = npm([...install, ...packages.map(name => name + '@' + version), '@deepseek-ai/cordis@~4.3.0'])
+  if (setup.status !== 0) return failure('runtime-install', setup)
+  const list = npm(['ls', '--offline', '--depth=0', '--json'])
+  if (list.status !== 0) return failure('runtime-list', list)
+  const installed = JSON.parse(list.stdout).dependencies
+  const components = Object.fromEntries([...packages, '@deepseek-ai/cordis'].map(name => [name, installed[name]?.version]))
+  if (packages.some(name => components[name] !== version) || !/^4[.]3[.]\d+$/u.test(components['@deepseek-ai/cordis'])) {
+    return { stage: 'runtime-list', code: 'VERSION_MISMATCH' }
+  }
+  const cli = npm(['exec', '--offline', '--', 'dsh', '--version'])
+  if (cli.status !== 0 || !cli.stdout.includes(version)) return failure('runtime-cli', cli)
+  const plugin = npm([...install, '/opt/ds-superagent.tgz'])
+  if (plugin.status === 0) return { stage: 'plugin-install', code: 'ASSEMBLED', components }
+  const diagnostic = failure('plugin-install', plugin)
+  const conflicts = Object.entries(components).filter(([name, found]) => peers[name] && peers[name] !== found)
+    .map(([name, found]) => ({ name, found, required: peers[name] }))
+  const rejected = conflicts.find(({ name, required }) =>
+    plugin.stderr.includes('peer ' + name + '@"' + required + '" from ds-superagent@' + product))
+  return { ...diagnostic, components, conflicts, rejected }
+}
+
+function checkCandidate(saved) {
+  const before = call(sidecar, volumeIdentity)
+  const { version: product, peerDependencies: peers } = JSON.parse(readFileSync(new URL('../superagent/package.json', import.meta.url)))
+  const input = { version: '0.4.0-rc.2', product, peers }
+  const source = 'process.stdout.write(JSON.stringify((' + assembleCandidate + ')(' + JSON.stringify(input) + ')))'
+  const result = docker(['run', '--rm', '--name', namespace + '-candidate', '--workdir', '/tmp',
+    '--entrypoint', 'node', candidate, '-e', source], undefined, true)
+  const after = call(sidecar, volumeIdentity)
+  if (!before.files || before.files !== after.files || before.digest !== after.digest) throw new Error('Original volume changed during candidate check')
+  if (result.status !== 0) throw new Error('Candidate package probe failed, status ' + result.status)
+  const report = JSON.parse(result.stdout)
+  console.log('Candidate assembly', JSON.stringify({ product, candidate: input.version, previous: saved.runtime,
+    originalVolumeFilesUnchanged: after.files, ...report }))
+  if (report.stage !== 'plugin-install' || report.code !== 'ERESOLVE' || !report.rejected) {
+    throw new Error('Candidate needs separate runtime validation or a specific peer-conflict diagnosis')
+  }
+  console.log('BLOCKED before profile boot: npm rejected the packed plugin peer. Reopening the original sample with DSH ' + saved.runtime)
+}
+
 // Only the launch path crosses stdin. Diagnostics include control states, never
 // HTTP bodies, conversation text, environment values or profile files.
 async function exercise() {
@@ -531,7 +613,7 @@ async function run(phase, image, saved = {}) {
   else docker(['stop', '--time', '10', web])
   docker(['rm', web])
   await sleep(2500)
-  return JSON.parse(check.stdout)
+  return { ...JSON.parse(check.stdout), runtime: actual.dsh }
 }
 
 try {
@@ -557,9 +639,10 @@ try {
   console.log('Blocked before profile replacement. Manifest, release plugin, SQLite, WAL and artifact bytes retained. Reopening v1.8.2.')
   const active = await run('restored', published, legacy)
   const upgraded = await run('upgrade', candidate, active)
+  checkCandidate(upgraded)
   await run('restart', candidate, upgraded)
   console.log('PASS migrated original Main over direct and proxied authenticated requests, three states, no duplicate local result')
 } finally {
-  for (const id of [web, namespace + '-check', sidecar]) docker(['rm', '--force', id], undefined, true)
+  for (const id of [web, namespace + '-check', namespace + '-candidate', sidecar]) docker(['rm', '--force', id], undefined, true)
   for (const volume of created) docker(['volume', 'rm', volume])
 }

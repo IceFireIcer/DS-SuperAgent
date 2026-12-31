@@ -18,7 +18,7 @@ export async function verifyInvoice({ origin, gatewayKey, headers, model, upstre
   const primary = { provider, model }
   const log = (stage, facts) => console.log(JSON.stringify({ check: 'invoice-' + stage, ...facts }))
   const prices = [[model, 10], [standby, 2]].map(([model, rate]) => ({ provider, model, currency: 'USD',
-    basis: 'Isolated Magpie test tariff', inputPerMillion: rate, outputPerMillion: rate }))
+    basis: 'Isolated Magpie test tariff', inputPerMillion: rate, outputPerMillion: rate, cacheReadPerMillion: 0, cacheWritePerMillion: 0 }))
   const candidates = (await call('worker-profile-models')).filter(row => row.provider === provider && [model, standby].includes(row.model))
     .map(row => ({ ...row, id: row.model, purposes: ['coding'], tools: true, priority: 1, standby: row.model === standby }))
   assert.equal(candidates.length, 2)
@@ -150,7 +150,9 @@ export async function verifyInvoice({ origin, gatewayKey, headers, model, upstre
       controlledUSD: amounts, attempts: account.used.calls, unknownUsage: account.missingUsageCalls, repeatedCharges: 0 })
   } catch (error) {
     const state = storage && await journal().catch(() => undefined)
-    log('diagnostic', { comments: comments.length, checks, upstream: upstream(), results: state?.attempts.map(row => row.result),
+    const account = budgets && await budgets.list().catch(() => undefined)
+    log('diagnostic', { comments: comments.length, checks, upstream: upstream(), results: state?.attempts.map(row => [row.result, row.usage?.totalTokens]),
+      missingPrice: account?.budgets[0]?.priceUnknown, unknownUsage: account?.budgets[0]?.missingUsageCalls,
       exclusions: state?.choices.map(row => row.excluded), line: /cc-invoice-once[.]mjs:([0-9]+)/u.exec(error.stack ?? '')?.[1] })
     throw error
   } finally {

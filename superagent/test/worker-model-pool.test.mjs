@@ -287,6 +287,29 @@ async function poolFor(engine, overrides = {}) {
     fallback: { order: ['long', 'lower-cost'], on: ['rate-limit', 'unavailable', 'interrupted'], maxAttempts: 3 }, ...overrides }
 }
 
+test('an empty rejected stream retains its cost estimate before a priced standby runs', async t => {
+  const { engine, sessions, storage, observed, budgets } = await setup(t, function* (options) {
+    if (options.model === 'text') {
+      yield { type: 'usage', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } }
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'HTTP_503', message: 'Service unavailable.' } } }
+    } else yield* textResponse('Resumed.', { inputTokens: 5, outputTokens: 2, totalTokens: 7 })
+  })
+  await budgets.dispatch('usage-budget-save', { instanceId, commandId: 'price', id: 'cost', level: 'global', period: 'day',
+    limits: { amount: 1, calls: 2 }, currency: 'USD', expectedRevision: 0 })
+  const pool = await poolFor(engine, { currency: 'USD', fallback: { order: ['lower-cost'], on: ['unavailable'], maxAttempts: 2 } })
+  await sessions.run({ role: 'worker', sessionId: 'failed-stream', text: 'Review the contract.', tools: [],
+    profile: { ...profile, model: model('text') }, modelPool: { instanceId, assignmentId: 'stream', operation: 'run',
+      profileRevision: 1, profileId: 'review', storage, pool, current: async () => {} } })
+  const routing = await storage.transaction(instanceId, tx => workerModelRoutingIn(tx, 'stream'))
+  assert.deepEqual(observed.map(item => item.model), ['text', 'lower-cost'])
+  assert.deepEqual(routing.attempts.map(row => row.result), ['unavailable', 'completed'])
+  const [account] = (await budgets.list()).budgets
+  assert.equal(account.used.calls, 2)
+  assert.equal(account.missingUsageCalls, 1)
+  assert.equal(account.priceUnknown, false)
+  assert.ok(Math.abs(account.used.amount - routing.attempts[0].expectedCost - 0.000014) < 1e-10)
+})
+
 test('a low-level DSH retry uses one more authorized request and cannot reset the standby budget', async t => {
   const { sessions, storage, engine, observed, context } = await setup(t, function* (options) {
     if (options.model === 'text') {

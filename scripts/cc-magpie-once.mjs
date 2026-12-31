@@ -58,7 +58,7 @@ const gatewayKey = randomBytes(24).toString('base64url')
 const memoryKey = randomBytes(24).toString('base64url')
 const projectKey = 'github.com/cc-fixture/magpie-verification'
 let stage = 'start'
-let child, host, native, holdReply
+let child, host, native, holdReply, loseSaveReply
 let upstreamFailure = false
 const output = (check, facts) => console.log(JSON.stringify({ check, version, ...facts }))
 const cli = async (...args) => {
@@ -120,6 +120,11 @@ const proxy = createServer(async (request, response) => {
     const answer = []
     incoming.on('data', part => answer.push(part))
     incoming.on('end', async () => {
+      if (loseSaveReply && request.url.includes('/mcp/') && body.includes(Buffer.from('memory_save'))) {
+        loseSaveReply = false
+        response.writeHead(503).end()
+        return
+      }
       if (holdReply && request.url.includes('/mcp/') && body.includes(Buffer.from('memory_search'))) {
         const waiting = holdReply
         holdReply = undefined
@@ -345,8 +350,7 @@ try {
   const exportRequest = note => ({ ...fields, conversationId: 'main', operation: 'write', entryId: note.id, revision: note.revision })
   await assert.rejects(grant({ ...exportRequest(shared[0]), maxBytes: 140 }), { code: 'MEMORY_DENIED' })
   await assert.rejects(grant({ ...query, projectId: 'project-other' }), { code: 'MEMORY_DENIED' })
-  const cancelled = await save('CC revoked approval', { kind: 'shared', main: true, conversationIds: [conversationId], workItemIds: [] })
-  const request = exportRequest(cancelled)
+  const request = exportRequest(shared[0])
   const authorized = await grant(request)
   const gate = { baseline: received.length, entered: Promise.withResolvers(), release: Promise.withResolvers() }
   holdCredential = gate
@@ -356,6 +360,9 @@ try {
   gate.release.resolve()
   await assert.rejects(blocked, { code: 'MEMORY_DENIED' })
   assert.equal(received.filter(row => row.params?.name === 'memory_save').length, 0)
+  loseSaveReply = true
+  await assert.rejects(execute(request), { code: 'UNAVAILABLE' })
+  assert.equal(loseSaveReply, false)
   for (const note of shared) {
     const saved = await execute(exportRequest(note))
     const lastSave = received.findLast(row => row.params?.name === 'memory_save')
@@ -367,7 +374,7 @@ try {
   const republished = await call('memory-share', { commandId: 'reshare', id: correction.id,
     expectedRevision: correction.revision, main: true, conversationIds: [conversationId], workItemIds: [] })
   await execute(exportRequest(republished))
-  output('memory-export', { approvedWrites: 11, privateRejected: true, revisionRequiresApproval: true, encodedBudgetChecked: true, preSendRevocation: true })
+  output('memory-export', { approvedWrites: 11, privateRejected: true, revisionRequiresApproval: true, encodedBudgetChecked: true, preSendRevocation: true, lostReplyRecoveredOnce: true })
   const first = await execute(query)
   assert.equal(first.items.length, 8)
   assert.ok(first.cursor)

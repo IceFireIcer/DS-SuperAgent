@@ -880,7 +880,11 @@ export class NativeSessions {
       if (!pending) return
       const { id, started, offset } = pending
       const usage = sessionUsage(events.slice(offset))
-      await budgets!.settle(id, usage.reportedCalls ? usage : undefined, Math.max(0, Date.now() - started))
+      // A rejected stream can carry an empty usage envelope. Keep its reservation estimate
+      // until a provider reports consumption, rather than treating a failed request as free.
+      const emptyFailure = routing?.failed && !usage.totalTokens && !usage.inputTokens && !usage.outputTokens
+        && !usage.cacheReadTokens && !usage.cacheWriteTokens
+      await budgets!.settle(id, usage.reportedCalls && !emptyFailure ? usage : undefined, Math.max(0, Date.now() - started))
       pending = undefined
     }
     const sharedMain = request.role === 'main' && Boolean(persisted)
