@@ -8,9 +8,11 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 import LocalCredentials from '@deepseek-ai/dsh-credentials-local'
-import { createProductHost } from '../dist/index.js'
+import { createProductHost, Effects } from '../dist/index.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { breakableProxy } from './fixtures/breakable-proxy.mjs'
+import { memoryStorage } from './fixtures/memory-storage.mjs'
+import { reviewSources } from './preparation-review-sources.mjs'
 import { openWorkerDevice } from './fixtures/worker-node-device.mjs'
 import { completedToolCount } from './input-support.mjs'
 import { integrationBudget } from './integration-budget.mjs'
@@ -67,10 +69,17 @@ async function fixture(t, gate) {
   const directory = await mkdtemp(join(tmpdir(), 'node-reconnect-'))
   await mkdir(join(directory, 'workspace'))
   await mkdir(join(directory, 'data'))
+  // Hooks run in registration order. Flush the Host and device before deleting the Session log directory.
+  let owner
+  t.after(() => owner?.close())
+  const mount = async id => {
+    owner = await openHost(directory, id)
+    return owner
+  }
   const peer = await openWorkerDevice(t, { directory, instanceId, actorId, environmentId: 'node', observe: true, gate })
   const proxy = await breakableProxy(peer.endpoint)
   t.after(async () => { await proxy.close(); await rm(directory, { recursive: true, force: true }) })
-  return { directory, peer, proxy }
+  return { directory, peer, proxy, mount }
 }
 
 const card = async call => (await call('history', { limit: 100 })).works.find(row => row.brief.goal === goal)
@@ -104,10 +113,8 @@ async function finished(t, call, peer, original) {
 }
 
 async function outages(t) {
-  const { directory, peer, proxy } = await fixture(t, 'after-write')
-  const host = await openHost(directory, 'original')
-  t.after(() => host.close())
-  const { call } = host
+  const { mount, peer, proxy } = await fixture(t, 'after-write')
+  const { call } = await mount('original')
   const cuts = new Set()
   peer.onSnapshot = entry => {
     const boundary = entry.operation === 'start' ? 'start' : entry.tool === 'read_file' ? 'read' : entry.state === 'completed' ? 'completed' : undefined
@@ -154,7 +161,7 @@ function interruptibleHost(t, directory) {
 }
 
 async function takeover(t, stop) {
-  const { directory, peer, proxy } = await fixture(t, stop ? 'before-write' : 'after-write')
+  const { directory, mount, peer, proxy } = await fixture(t, stop ? 'before-write' : 'after-write')
   const setup = await openHost(directory, 'setup')
   const selection = await register(setup.call, { ...peer, endpoint: proxy.endpoint })
   await setup.close()
@@ -170,9 +177,7 @@ async function takeover(t, stop) {
   const originalWrite = await stat(file, { bigint: true }).catch(() => undefined)
   assert.equal(!!originalWrite, !stop)
   await sleep(1400)
-  const replacement = await openHost(directory, 'replacement')
-  t.after(() => replacement.close())
-  const { call } = replacement
+  const { call } = await mount('replacement')
   const old = await card(call)
   assert.equal(old.control.assignment.generation, first.generation)
   const target = { ticketId: old.receipt.ticketId, workItemId: old.brief.workItemId }
@@ -205,7 +210,9 @@ async function takeover(t, stop) {
   assert.equal(previous.generation, first.generation)
   assert.equal(previous.physicalSessionId, first.physicalSessionId)
   const attempts = await Promise.allSettled([resume('resume-current'), resume('resume-other')])
-  assert.equal(attempts.filter(row => row.status === 'fulfilled').length, 1)
+  const failures = attempts.filter(row => row.status === 'rejected').map(row => row.reason.code)
+  assert.equal(attempts.filter(row => row.status === 'fulfilled').length, 1, JSON.stringify(failures))
+  assert.deepEqual(failures, ['WORK_VERSION_STALE'])
   const result = await until(async () => {
     const work = await card(call)
     return work?.status === 'success' && work
@@ -228,10 +235,8 @@ async function takeover(t, stop) {
 }
 
 async function retire(t, revoke) {
-  const { directory, peer, proxy } = await fixture(t, 'before-write')
-  const host = await openHost(directory, 'retiring')
-  t.after(() => host.close())
-  const { call } = host
+  const { mount, peer, proxy } = await fixture(t, 'before-write')
+  const { call } = await mount('retiring')
   const selection = await register(call, { ...peer, endpoint: proxy.endpoint })
   await submit(call, selection)
   await until(() => peer.gates.length, 'the first read before removing the Worker')
@@ -391,6 +396,67 @@ async function handoff(t) {
     handoffId: moved.id, totalTokens }))
 }
 
+async function pendingReceipts() {
+  const [{ WorkerNodeExecution }, { digest }, { prepareOperationIn, restoreDispatchIn, observeOperationIn }] =
+    await reviewSources('worker-node-execution', 'operation-approval', 'operation-receipts')
+  const storage = memoryStorage()
+  const effects = new Effects(storage, instanceId)
+  const transaction = fn => storage.transaction(instanceId, fn)
+  const ticketId = 'interrupted'
+  const binding = { instanceId, actorId, nodeId: 'worker', environmentId: 'remote', pairingId: 'pair', deviceId: 'device',
+    deviceIncarnation: 'first', root: '/project' }
+  const assignment = { ticketId, id: 'work', generation: 'old', sessionId: 'session', nodeId: binding.nodeId, state: 'ended',
+    environment: { kind: 'remote', id: binding.environmentId, deviceId: binding.deviceId, deviceIncarnation: binding.deviceIncarnation, root: binding.root } }
+  const effect = await transaction(tx => effects.enqueue(tx, { key: 'old-run', stream: 'relay', scope: ticketId,
+    payload: { ticketId, assignmentId: assignment.id } }))
+  const run = { ...binding, ticketId, assignmentId: assignment.id, generation: assignment.generation, sessionId: assignment.sessionId,
+    runId: 'original-run', effectId: digest([effect.id, effect.generation]), hostEpoch: '2', state: 'unknown',
+    pid: 23, physicalSessionId: 'device-session', lastEvent: 'tool', lastEventId: 'write-request', startedAt: 100 }
+  const reply = 'reply:' + digest([run.runId, run.lastEventId])
+  const stop = { ticketId, instanceId, id: 'stop', assignmentId: assignment.id, state: 'stopped', cancellationConfirmedAt: 202 }
+  await transaction(async tx => {
+    await tx.insert('host-lease', JSON.stringify(['host-lease', instanceId]), { instanceId, epoch: 2 })
+    await tx.insert('worker-node-event', 'binding:' + ticketId, binding)
+    await tx.insert('worker-node-event', 'active:' + ticketId, run.runId)
+    await tx.insert('worker-node-run', run.runId, run)
+    await tx.insert('worker-node-event', reply, { claim: 'interrupted-write' })
+    await tx.insert('assignment', ticketId, assignment)
+    await tx.insert('ticket', ticketId, { id: ticketId, constraint: { kind: 'stopped', stopId: stop.id } })
+    await tx.insert('stop-state', stop.id, { ...stop, state: 'stopping', pendingDeviceConfirmation: true })
+    await tx.replace('effect', effect.queueKey, { ...effect, state: 'unknown' })
+  })
+  const device = { request: async (_node, operation) => {
+    assert.equal(operation, 'stop')
+    return { ...run, state: 'stopped', endedAt: 200 }
+  } }
+  const execution = new WorkerNodeExecution(storage, instanceId, device, { timeoutMs: 1000 }, () => 2)
+  assert.equal(await execution.stop(assignment), false, 'a device stop cannot confirm a claimed Host write')
+  assert.equal(await transaction(tx => tx.get('worker-node-event', 'active:' + ticketId)), run.runId)
+  await transaction(tx => tx.replace('worker-node-event', reply, { claim: 'interrupted-write', reply: { value: 'confirmed' } }))
+  assert.equal(await execution.stop(assignment), true)
+  await transaction(async tx => {
+    const settle = () => effects.settleStoppedNodeRelayIn(tx, assignment)
+    const pending = () => effects.hasUnknownScopeInTransaction(tx, ticketId, 'relay')
+    await settle()
+    assert.equal(await pending(), true, 'the stop itself still needs its receipt')
+    await tx.replace('stop-state', stop.id, stop)
+    await effects.settleStoppedNodeRelayIn(tx, { ...assignment, generation: 'different' })
+    assert.equal(await pending(), true, 'a stale generation cannot remove the relay')
+    const operation = await prepareOperationIn(tx, { operationId: 'external', ticketId, assignmentId: assignment.id,
+      generation: assignment.generation, capability: 'environment', action: 'write', resource: 'target' }, { source: 'policy' })
+    const unresolved = await restoreDispatchIn(tx, operation)
+    await settle()
+    assert.equal(await pending(), true, 'an unknown external operation still prevents resumption')
+    await observeOperationIn(tx, unresolved, { state: 'not-applied' })
+    const other = await effects.enqueue(tx, { key: 'other', stream: 'outbox', scope: ticketId, payload: { ticketId } })
+    await tx.replace('effect', other.queueKey, { ...other, state: 'unknown' })
+    await settle()
+    assert.equal(await pending(), false)
+    assert.equal(await effects.hasUnknownScopeInTransaction(tx, ticketId), true, 'the unrelated delivery must stay unresolved')
+    assert.equal((await effects.receiptInTransaction(tx, effect.id, effect.generation)).state, 'superseded')
+  })
+}
+
 if (process.argv[2] === 'node-host' && process.send) {
   const command = once(process, 'message')
   const host = await openHost(process.argv[3], 'interrupted')
@@ -398,6 +464,7 @@ if (process.argv[2] === 'node-host' && process.send) {
   if (migration) process.send(await moveWork(host.call, process.argv[3], migration))
   else await submit(host.call, selection)
 } else {
+  test('stopping a recovered relay preserves unresolved Host tools, operations and other deliveries', pendingReceipts)
   const options = { skip: process.platform !== 'linux', timeout: integrationBudget(80_000) }
   test('Main recovers four lost node responses using one physical Worker and the original write', options, outages)
   test('a replacement Host reclaims the original node relay during an outage and adopts its one write', options, t => takeover(t, false))

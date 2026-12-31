@@ -4209,6 +4209,7 @@ export class Execution {
         if (stop?.assignmentId !== assignment.id || !stop.pendingDeviceConfirmation || current?.id !== assignment.id
           || current.generation !== assignment.generation || current.nodeId !== assignment.nodeId || await operationBlockedIn(tx, ticketId)) return
         await this.confirmStop(assignment.id, ticketId, tx, true)
+        await this.effects.settleStoppedNodeRelayIn(tx, assignment)
       })
     }
   }

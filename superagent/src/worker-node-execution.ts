@@ -75,7 +75,7 @@ export async function nodeBindingIn(tx: AsyncTx, assignment: Assignment) {
   return node
 }
 
-interface RunRecord extends WorkerNodeRun {
+export interface RunRecord extends WorkerNodeRun {
   nodeId: string
   effectId: string
   inputId?: string
@@ -297,6 +297,12 @@ export class WorkerNodeExecution {
       const prior = await tx.get<RunRecord>('worker-node-run', run.runId)
       if (!prior || prior.assignmentId !== run.assignmentId || prior.generation !== run.generation) throw unknown()
       if (prior.endedAt !== undefined) return prior
+      // A stopped device cannot attest to a Host tool that was claimed before a crash.
+      if (prior.lastEvent === 'tool' && (snapshot.event?.kind !== 'tool' || prior.lastEventId !== snapshot.event.id)) {
+        if (!prior.lastEventId) throw unknown()
+        const tool = await tx.get<EventRecord>('worker-node-event', 'reply:' + digest([run.runId, prior.lastEventId]))
+        if (tool && !tool.reply) throw unknown()
+      }
       const terminal = ['completed', 'stopped', 'failed'].includes(snapshot.state) && !snapshot.event
       if (terminal && !Number.isSafeInteger(snapshot.endedAt)) throw unknown()
       if (prior.physicalSessionId && prior.physicalSessionId !== snapshot.physicalSessionId || prior.pid && prior.pid !== snapshot.pid) throw unknown()

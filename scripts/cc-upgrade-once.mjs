@@ -237,13 +237,14 @@ function assembleCandidate({ version, product, peers }) {
   const { spawnSync } = require('node:child_process')
   const { writeFileSync } = require('node:fs')
   const npm = args => spawnSync('npm', args, { encoding: 'utf8', timeout: 165_000, maxBuffer: 4 * 1024 * 1024 })
-  const install = ['install', '--strict-peer-deps', '--no-audit', '--no-fund', '--save-exact',
-    '--allow-scripts=@deepseek-ai/dsh-subprocess-local,node-pty,koffi,@google/genai,protobufjs']
+  const install = ['install', '--strict-peer-deps', '--no-audit', '--no-fund', '--save-exact']
   const packages = ['dsh', 'dsh-agent', 'dsh-agent-loop', 'dsh-session', 'dsh-tools', 'dsh-tool-registry-native']
     .map(name => '@deepseek-ai/' + name)
   const failure = (stage, result) => ({ stage, status: result.status,
     code: /npm (?:error|ERR!) code ([A-Z_0-9]+)/u.exec(result.stderr ?? '')?.[1] ?? 'UNKNOWN' })
-  writeFileSync('package.json', JSON.stringify({ name: 'cc-runtime-check', version: '1.0.0', private: true }), { flag: 'wx' })
+  // npm requires project-scoped installs to declare their native build approvals in the manifest.
+  const allowScripts = { ['@deepseek-ai/dsh-subprocess-local@' + version]: true, 'node-pty@1.2.0-beta.15': true, 'koffi@3.1.1': true }
+  writeFileSync('package.json', JSON.stringify({ name: 'cc-runtime-check', version: '1.0.0', private: true, allowScripts }), { flag: 'wx' })
   const setup = npm([...install, ...packages.map(name => name + '@' + version), '@deepseek-ai/cordis@~4.3.0'])
   if (setup.status !== 0) return failure('runtime-install', setup)
   const list = npm(['ls', '--offline', '--depth=0', '--json'])

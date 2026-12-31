@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { CoreError, identifier } from './model.js'
+import { CoreError, identifier, type Work } from './model.js'
+import type { Assignment, StopState } from './execution.js'
+import type { RunRecord as WorkerNodeRunRecord } from './worker-node-execution.js'
+import { operationBlockedIn } from './operation-receipts.js'
 import type { AsyncTx, Storage } from './storage.js'
 import { canonicalJson } from './commands.js'
 import { digest } from './operation-approval.js'
@@ -305,6 +308,19 @@ export class Effects {
     return (await this.receipt(id, generation))?.state === 'done'
   }
 
+  private async nodeRelayIn(transaction: AsyncTx, ticketId: string, operationId: string) {
+    let after: string | undefined
+    for (let pageCount = 0; pageCount < 10; pageCount++) {
+      const page = await transaction.scan<Effect>('effect', { limit: 100, ...(after ? { after } : {}) })
+      const effect = page.items.find(({ value }) => value.stream === 'relay' && value.scope === ticketId
+        && value.payload.ticketId === ticketId && digest([value.id, value.generation]) === operationId)?.value
+      if (effect) return !effect.owner || effect.owner === this.owner ? effect : undefined
+      if (!page.cursor) return
+      after = page.cursor
+    }
+    throw new CoreError('QUEUE_FULL', 'The node relay recovery exceeded its bounded effect scan.')
+  }
+
   /** The new fenced Host may poll an existing node run before its predecessor's relay lease expires. */
   async reclaimNodeRelayIn(transaction: AsyncTx, ticketId: string, operationId: string, epoch: number) {
     const lease = await transaction.get<HostLeaseRecord>('host-lease', hostLeaseKey(this.instanceId))
@@ -313,25 +329,38 @@ export class Effects {
       || takeover?.state !== 'pending' || takeover.previousEpoch === undefined || takeover.previousEpoch >= epoch) {
       throw new CoreError('STALE_HOST', 'A current Host takeover is required to reclaim the original node relay.')
     }
-    let after: string | undefined
-    for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const page = await transaction.scan<Effect>('effect', { limit: 100, ...(after ? { after } : {}) })
-      const effect = page.items.find(({ value }) => value.stream === 'relay' && value.scope === ticketId
-        && value.payload.ticketId === ticketId && digest([value.id, value.generation]) === operationId)?.value
-      if (effect) {
-        if (effect.owner && effect.owner !== this.owner || !this.handlers.relay?.reconcile || effect.state === 'failed') return false
-        const resumed = { ...effect, state: 'unknown' as const, availableAt: this.now(),
-          reason: 'The replacement Host is polling the original Worker node run.' }
-        delete resumed.token
-        delete resumed.leaseUntil
-        await transaction.replace('effect', effect.queueKey, resumed)
-        await this.writeReceipt(transaction, resumed, 'unknown', resumed.reason)
-        return true
-      }
-      if (!page.cursor) return false
-      after = page.cursor
-    }
-    throw new CoreError('QUEUE_FULL', 'The node relay recovery exceeded its bounded effect scan.')
+    const effect = await this.nodeRelayIn(transaction, ticketId, operationId)
+    if (!effect || !this.handlers.relay?.reconcile || effect.state === 'failed') return false
+    const resumed = { ...effect, state: 'unknown' as const, availableAt: this.now(),
+      reason: 'The replacement Host is polling the original Worker node run.' }
+    delete resumed.token
+    delete resumed.leaseUntil
+    await transaction.replace('effect', effect.queueKey, resumed)
+    await this.writeReceipt(transaction, resumed, 'unknown', resumed.reason)
+    return true
+  }
+
+  /** A terminal device receipt may arrive before the replacement Host's polling relay leaves the queue. */
+  async settleStoppedNodeRelayIn(tx: AsyncTx, assignment: Assignment) {
+    const { ticketId, id, generation, nodeId, sessionId } = assignment
+    if (!nodeId || tx.instanceId !== this.instanceId || await tx.get('worker-node-event', 'active:' + ticketId)) return
+    const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+    const current = await tx.get<Assignment>('assignment', ticketId)
+    if (ticket?.constraint?.kind !== 'stopped' || !ticket.constraint.stopId || current?.id !== id || current.state !== 'ended'
+      || current.generation !== generation || current.sessionId !== sessionId || current.nodeId !== nodeId) return
+    const stop = await tx.get<StopState>('stop-state', ticket.constraint.stopId)
+    if (stop?.ticketId !== ticketId || stop.assignmentId !== id || stop.state !== 'stopped' || !stop.cancellationConfirmedAt
+      || stop.pendingDeviceConfirmation || stop.resumedAt !== undefined || await operationBlockedIn(tx, ticketId)) return
+    const runId = await tx.get<string>('worker-node-event', 'settled:' + ticketId)
+    const run = runId && await tx.get<WorkerNodeRunRecord>('worker-node-run', runId)
+    const lease = await tx.get<HostLeaseRecord>('host-lease', hostLeaseKey(this.instanceId))
+    if (!run || run.runId !== runId || run.instanceId !== this.instanceId || run.nodeId !== nodeId || run.ticketId !== ticketId || run.assignmentId !== id
+      || run.generation !== generation || run.sessionId !== sessionId || !run.endedAt || run.lastEvent || run.lastEventId
+      || !['stopped', 'completed', 'failed'].includes(run.state) || !lease || lease.releasedAt !== undefined
+      || run.hostEpoch !== String(lease.epoch)) return
+    const effect = await this.nodeRelayIn(tx, ticketId, run.effectId)
+    if (effect?.state !== 'unknown' || effect.payload.assignmentId !== undefined && effect.payload.assignmentId !== id) return
+    await this.cancel(tx, effect)
   }
 
   private async writeReceipt(transaction: AsyncTx, effect: Effect, state: EffectReceipt['state'], reason?: string, transient = false) {
