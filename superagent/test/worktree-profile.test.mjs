@@ -17,13 +17,13 @@ import { completedToolCount, lastUserText } from './input-support.mjs'
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim()
 const text = (cwd, path) => readFile(join(cwd, path), 'utf8')
 
-async function until(check) {
+async function until(check, explain = () => 'The DSH worktree service did not mount.') {
   for (let i = 0; i < 600; i++) {
     const result = await check()
     if (result) return result
     await delay(50)
   }
-  assert.fail('Timed out waiting for both worktrees and their real Worker sessions.')
+  assert.fail('Timed out waiting for both worktrees and their real Worker sessions. ' + await explain())
 }
 
 test('the mounted product profile creates from one immutable selected baseline through real DSH sessions', async t => {
@@ -55,21 +55,27 @@ test('the mounted product profile creates from one immutable selected baseline t
   await rename(join(repo, 'old-name'), join(repo, 'new-name'))
   await writeFile(join(repo, 'included'), 'new')
   await writeFile(join(repo, 'omitted'), 'private')
-  const requests = []
+  const requests = [], models = [], failures = []
   const items = ['left', 'right'].map(ref => ({ ref, goal: ref, constraints: 'Use the selected checkout only.',
     acceptanceCriteria: 'Read the selected working version.' }))
   native = await nativeContext(join(root, 'sessions'), function* (request) {
+    models.push(request.model)
+    const tool = request.messages.filter(message => message.role === 'tool').at(-1)
+    if (tool?.isError) failures.push(JSON.stringify(tool.content).slice(0, 200))
     const step = completedToolCount(request)
     if (request.model === 'router') return yield* routerResponse(request)
     if (request.model === 'main') {
       if (!step && lastUserText(request) === 'Start both') return yield* toolResponse('delegate_work', { items })
       return yield* textResponse('Recorded.')
     }
+    const ref = lastUserText(request).match(/Goal:\n(left|right)/u)?.[1]
     if (!step) {
       requests.push(request.sessionId)
       return yield* toolResponse('read_file', { path: 'both.txt' })
     }
-    if (step === 1) return yield* toolResponse('report_ready', { result: 'Inspected both.txt.', evidence: 'Read both.txt.' })
+    if (step === 1) return yield* toolResponse('write_file', { path: ref + '.txt', text: ref + ' output' })
+    if (step === 2) return yield* toolResponse('run_shell', { command: 'node -e "process.exit(0)"' })
+    if (step === 3) return yield* toolResponse('report_ready', { result: 'Inspected both.txt.', evidence: 'Read both.txt.', artifacts: ref + '.txt' })
     yield* textResponse('Done.')
   })
   await native.plugin(LocalFileSystem, { cwd: repo })
@@ -82,7 +88,8 @@ test('the mounted product profile creates from one immutable selected baseline t
   host = native.get('superagentProduct')
   const service = await until(() => native.get('worktrees'))
   const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId: 'personal', ...payload })
-  const environmentId = (await call('directory-options')).directories.find(item => item.root === repo).id
+  const directory = await call('directory-register', { commandId: 'source-directory', path: repo })
+  const environmentId = directory.id
   const selected = [{ path: 'both.txt', stage: 'index' }, { path: 'both.txt', stage: 'working' },
     { path: 'removed', stage: 'working' }, { path: 'new-name', previousPath: 'old-name', stage: 'working' },
     { path: 'included', stage: 'working' }]
@@ -92,7 +99,10 @@ test('the mounted product profile creates from one immutable selected baseline t
   const create = service.create.bind(service)
   const starts = []
   t.mock.method(service, 'create', async (...args) => {
-    const created = await create(...args)
+    const created = await create(...args).catch(error => {
+      failures.push(error.code ?? error.name, String(error.message).slice(0, 180))
+      throw error
+    })
     starts.push({ from: args[1].from, path: created.path, cwd: native.workingDirectory.get(args[0].session) })
     if (starts.length === 1) {
       await writeFile(join(repo, 'base.txt'), 'later')
@@ -104,6 +114,11 @@ test('the mounted product profile creates from one immutable selected baseline t
   const checkouts = await until(async () => {
     const { checkouts } = await call('worktree-read', { baselineId: baseline.id })
     return checkouts.length === 2 && checkouts.every(entry => entry.state === 'ready') && requests.length === 2 && checkouts
+  }, async () => {
+    const checkouts = (await call('worktree-read', { baselineId: baseline.id })).checkouts.map(row => [row.state, row.reason])
+    const history = await call('history')
+    const work = history.works.map(row => [row.receipt?.status, row.receipt?.reason, row.status, row.progress?.reason])
+    return JSON.stringify({ checkouts, work, models: models.slice(-15), failures: failures.slice(-5), starts: starts.length, workers: requests.length })
   })
   assert.deepEqual(starts.map(row => row.from), [commit, commit])
   assert.equal(starts.every(row => row.path === row.cwd), true)
@@ -127,6 +142,40 @@ test('the mounted product profile creates from one immutable selected baseline t
   assert.equal(await text(repo, 'both.txt'), 'working')
   assert.equal(await text(repo, 'omitted'), 'private')
   assert.equal(git(repo, 'remote'), '')
+  const works = await until(async () => {
+    const { works } = await call('history')
+    return works?.length === 2 && works.every(row => row.status === 'success') && works
+  }, () => JSON.stringify({ failures, models: models.slice(-20) }))
+  const { mainId } = await host.dispatch('open')
+  const address = { conversationId: 'main', mainId, workBriefId: works[0].brief.id }
+  const initial = await call('work-integration-preview', { ...address, commandId: 'compare' })
+  assert.deepEqual(initial.changes.map(row => row.path).sort(), ['left.txt', 'right.txt'])
+  assert.ok(initial.changes.every(row => row.contributors.length === 1 && !row.conflict))
+  await writeFile(join(repo, 'omitted'), 'private stage')
+  git(repo, 'add', 'omitted')
+  const write = (preview, commandId, selection = preview.changes.map(change => change.id)) => call('work-integration-apply', {
+    ...address, previewId: preview.id, expectedVersion: preview.version, mode: 'review', commandId, selection })
+  await assert.rejects(write(initial, 'stale'), { code: 'WORKTREE_CHANGED' })
+  await assert.rejects(text(repo, 'left.txt'), { code: 'ENOENT' })
+  const comparison = await call('work-integration-preview', { ...address, commandId: 'compare-fresh' })
+  const first = await write(comparison, 'part', [comparison.changes[0].id])
+  assert.equal(first.receipts.length, 1)
+  const final = await write(comparison, 'all')
+  assert.deepEqual(final.receipts[0], first.receipts[0])
+  assert.deepEqual((await write(comparison, 'all')).receipts, final.receipts)
+  assert.equal(await text(repo, 'left.txt'), 'left output')
+  assert.equal(await text(repo, 'right.txt'), 'right output')
+  assert.equal(git(repo, 'show', ':omitted'), 'private stage')
+  assert.equal(git(repo, 'show', ':both.txt'), 'staged')
+  assert.equal(await text(repo, 'both.txt'), 'working')
+  const undo = await call('work-integration-undo-preview', { ...address, commandId: 'undo-preview', previewId: comparison.id })
+  const decision = { ...address, previewId: undo.id, expectedVersion: undo.version, selection: undo.changes.map(row => row.id) }
+  await call('work-integration-undo', { ...decision, commandId: 'cancel', choice: 'cancel' })
+  assert.equal(await text(repo, 'right.txt'), 'right output')
+  await call('work-integration-undo', { ...decision, commandId: 'undo', choice: 'cascade' })
+  await assert.rejects(text(repo, 'right.txt'), { code: 'ENOENT' })
+  assert.equal(git(repo, 'show', ':omitted'), 'private stage')
+  assert.equal(git(repo, 'rev-list', '--count', '--all'), '2')
   await call('worktree-revoke', { commandId: 'revoke', baselineId: baseline.id })
   await assert.rejects(call('worktree-read', { baselineId: baseline.id }), { code: 'WORKTREE_DENIED' })
 })

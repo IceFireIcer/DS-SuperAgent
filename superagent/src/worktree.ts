@@ -49,6 +49,7 @@ export interface WorktreeCheckout {
 
 export class ProductWorktrees {
   private readonly pending = new Map<string, Promise<ExecutionEnvironment>>()
+  private readonly active = new Map<string, ExecutionEnvironment>()
   constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly actor: DesktopSource,
     private readonly sessions: NativeSessions | undefined, private readonly environments: ExecutionEnvironment[],
     private readonly register: (environment: ExecutionEnvironment) => void,
@@ -68,6 +69,14 @@ export class ProductWorktrees {
     if (!this.sessions?.worktreeAvailable?.()) throw new CoreError('WORKTREE_UNAVAILABLE', 'Enable the DSH worktree service or queue writes in the original directory.')
     return this.sessions
   }
+
+  async close() {
+    await Promise.allSettled(this.pending.values())
+    await Promise.allSettled([...this.active.values()].map(row => row.close()))
+    this.active.clear()
+  }
+
+  registered(id: string) { return this.active.get(id) }
 
   async validateIn(tx: AsyncTx, baselineId: string, environmentId?: string) {
     await this.admission(tx)
@@ -120,12 +129,30 @@ export class ProductWorktrees {
         return checkout
       })
       const baseline = await this.storage.transaction(this.instanceId, tx => this.validateIn(tx, baselineId))
+      const fingerprint = digest([baselineId, itemId, payload.acknowledgeLoss])
+      const key = 'restore:' + digest([this.actor.sourceInstanceId, this.actor.actorId, payload.commandId])
+      const prior = await this.storage.transaction(this.instanceId, tx => tx.get<{ fingerprint: string; directory: string }>('worktree-baseline', key))
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'Restore each worktree with its original command identity.')
+        return { baselineId, itemId, directory: prior.directory, environmentId: row.environmentId }
+      }
       await this.service().createWorktree(row.sessionId, baseline.source.root, row.name, baseline.source.commit, row.creation)
+      const priorEnvironment = this.active.get(row.environmentId)
+      if (priorEnvironment) {
+        this.active.delete(row.environmentId)
+        const position = this.environments.indexOf(priorEnvironment)
+        if (position >= 0) this.environments.splice(position, 1)
+        await priorEnvironment.close()
+      }
       await commandTransaction(this.storage, this.instanceId, async tx => {
         await this.validateIn(tx, baselineId)
-        await tx.replace('worktree-checkout', row.id, { ...row, state: 'creating' })
+        const { identity: _identity, ...restoring } = row
+        await tx.replace('worktree-checkout', row.id, { ...restoring, state: 'creating' })
       })
       const environment = await this.ensureForItem(baselineId, itemId)
+      await commandTransaction(this.storage, this.instanceId, async tx => {
+        if (!await tx.get('worktree-baseline', key)) await tx.insert('worktree-baseline', key, { fingerprint, directory: environment.config.root })
+      })
       return { baselineId, itemId, directory: environment.config.root, environmentId: environment.config.id }
     }
     const selected = selection(payload.selected ?? [])
@@ -216,9 +243,8 @@ export class ProductWorktrees {
       if (creation.baseCommit !== baseline.source.commit || creation.repositoryRoot !== baseline.source.root || creation.branch !== checkout.name) throw changed()
       const actual = await repository(creation.path)
       if (actual.repositoryId !== baseline.source.repositoryId || actual.branch !== checkout.name) throw changed()
-      if (checkout.identity && checkout.state !== 'creating') {
-        if (!checkout.identity || actual.identity !== checkout.identity.identity || actual.adminId !== checkout.identity.adminId) throw changed()
-      } else {
+      if (checkout.identity && (actual.identity !== checkout.identity.identity || actual.adminId !== checkout.identity.adminId)) throw changed()
+      if (!checkout.identity || checkout.state === 'creating') {
         if (actual.commit !== baseline.source.commit) throw changed()
         await commandTransaction(this.storage, this.instanceId, async tx => {
           await this.validateIn(tx, baselineId, environmentId)
@@ -228,12 +254,14 @@ export class ProductWorktrees {
       }
       const config = this.environment(baseline.environmentId).config
       const existing = this.environments.find(row => row.config.id === checkout.environmentId)
-      const environment = existing ?? await LocalEnvironment.open({ ...config, id: checkout.environmentId, root: creation.path })
+      const environment = existing ?? await LocalEnvironment.open({ ...config, id: checkout.environmentId, root: creation.path },
+        (argv, signal) => sessions.confineWorktree(creation.path, argv, signal))
       await commandTransaction(this.storage, this.instanceId, async tx => {
         await this.validateIn(tx, baselineId, environmentId)
         await tx.replace('worktree-checkout', checkout.id, { ...checkout, creation, identity: actual, state: 'ready' })
       })
       this.register(environment)
+      this.active.set(environment.config.id, environment)
       return environment
     } catch (error) {
       await commandTransaction(this.storage, this.instanceId, async tx => {
@@ -250,7 +278,12 @@ export class ProductWorktrees {
     for (const row of rows) {
       const baseline = await this.storage.transaction(this.instanceId, tx => this.validateIn(tx, row.baselineId)).catch(() => undefined)
       if (!baseline) continue
-      if (row.creation && !await lstat(row.creation.path).catch(() => undefined)) continue
+      if (row.creation && !await lstat(row.creation.path).catch(() => undefined)) {
+        await commandTransaction(this.storage, this.instanceId, async tx => {
+          await tx.replace('worktree-checkout', row.id, { ...row, state: 'waiting', reason: 'WORKTREE_RESTORE_REVIEW' })
+        })
+        continue
+      }
       await this.ensureForItem(row.baselineId, row.itemId).catch(() => undefined)
     }
   }
@@ -267,27 +300,35 @@ async function checkoutRecords(tx: AsyncTx) {
   return rows
 }
 
+export async function worktreeScopeIn(tx: AsyncTx, brief: MainWorkBrief, itemId: string, trigger: Work['trigger']) {
+  const item = await tx.get<MainWorkItem>('work-item', itemId)
+  const isolation = brief?.isolation
+  if (!isolation || !item || item.workBriefId !== brief.id) throw changed()
+  const baselineId = item.ref && isolation.byRef && Object.hasOwn(isolation.byRef, item.ref) ? isolation.byRef[item.ref]! : isolation.baselineId
+  const baseline = await tx.get<WorktreeBaseline>('worktree-baseline', baselineId)
+  const checkout = await tx.get<WorktreeCheckout>('worktree-checkout', digest([baselineId, item.id]))
+  if (!baseline || baseline.state !== 'active' || baseline.actorId !== trigger.source.actorId
+    || baseline.sourceInstanceId !== trigger.source.sourceInstanceId || checkout?.state !== 'ready'
+    || checkout.itemId !== itemId || checkout.baselineId !== baseline.id || checkout.environmentId !== trigger.environmentId
+    || !checkout.creation || checkout.creation.baseCommit !== baseline.source.commit || !checkout.identity) {
+    throw new CoreError('WORKTREE_DENIED', 'Restore the original authorized worktree identity before continuing.')
+  }
+  return { baseline, checkout, creation: checkout.creation, identity: checkout.identity }
+}
+
 export async function assertWorktreeAssignmentIn(tx: AsyncTx, ticketId: string, trigger: Work['trigger'], environment: ExecutionEnvironment,
   environments: readonly ExecutionEnvironment[]) {
   const link = await tx.get<{ workItemId: string; workBriefId: string }>('work-ticket', ticketId)
   const brief = link && await tx.get<MainWorkBrief>('work-brief', link.workBriefId)
-  const item = link && await tx.get<MainWorkItem>('work-item', link.workItemId)
-  const isolation = brief?.isolation
-  if (!isolation || !item) return false
-  const baselineId = item.ref && isolation.byRef && Object.hasOwn(isolation.byRef, item.ref) ? isolation.byRef[item.ref]! : isolation.baselineId
-  const baseline = await tx.get<WorktreeBaseline>('worktree-baseline', baselineId)
-  const checkout = await tx.get<WorktreeCheckout>('worktree-checkout', digest([baselineId, item.id]))
-  const original = baseline && environments.find(row => row.config.id === baseline.environmentId)
-  if (!baseline || baseline.state !== 'active' || baseline.actorId !== trigger.source.actorId
-    || baseline.sourceInstanceId !== trigger.source.sourceInstanceId || baseline.source.root !== original?.config.root
-    || checkout?.state !== 'ready' || checkout.environmentId !== environment.config.id || checkout.creation?.path !== environment.config.root
-    || checkout.creation.baseCommit !== baseline.source.commit || !checkout.identity || !original) {
-    throw new CoreError('WORKTREE_DENIED', 'Restore the original authorized worktree identity before continuing.')
-  }
+  if (!brief?.isolation || !link) return false
+  const { baseline, checkout, creation, identity } = await worktreeScopeIn(tx, brief, link.workItemId, trigger)
+  const original = environments.find(row => row.config.id === baseline.environmentId)
+  if (!original || baseline.source.root !== original.config.root || checkout.environmentId !== environment.config.id
+    || creation.path !== environment.config.root) throw changed()
   original.authorize({ instanceId: tx.instanceId, actorId: trigger.source.actorId })
   environment.authorize({ instanceId: tx.instanceId, actorId: trigger.source.actorId })
   const actual = await repository(environment.config.root)
-  if (actual.identity !== checkout.identity.identity || actual.adminId !== checkout.identity.adminId
+  if (actual.identity !== identity.identity || actual.adminId !== identity.adminId
     || actual.repositoryId !== baseline.source.repositoryId || actual.branch !== checkout.name) throw changed()
   return true
 }

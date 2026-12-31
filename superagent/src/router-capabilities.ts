@@ -8,6 +8,8 @@ import type { Assignment } from './execution.js'
 import { CoreError, type Work } from './model.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
 import type { AsyncTx, Storage } from './storage.js'
+import { worktreeScopeIn } from './worktree.js'
+import type { EnvironmentLocation } from './environment.js'
 import { assertExpectedPairingIn, type MainWorkBrief, type MainWorkItem, type WorkRouterBinding, type WorkRouterSessionState } from './work-delegation.js'
 
 export type RouterCapabilityPhase = 'planning' | 'dispatch' | 'answer' | 'delivery' | 'status' | 'assessment' | 'classification' | 'preparation'
@@ -85,10 +87,11 @@ async function readScope(tx: AsyncTx, request: RouterCapabilityRequest) {
       throw new CoreError('STALE_ROUTER', 'This Router generation no longer has scheduling authority.')
     }
   }
+  const child = brief?.isolation && trigger && workItemId ? await worktreeScopeIn(tx, brief, workItemId, trigger) : undefined
   if (brief && trigger && (brief.authorization.actorId !== trigger.source.actorId
     || brief.authorization.sourceInstanceId !== trigger.source.sourceInstanceId
     || brief.expectedPairedAt !== trigger.expectedPairedAt
-    || brief.environmentId !== trigger.environmentId || (brief.target ?? 'local-only') !== (trigger.target ?? 'local-only')
+    || (child?.checkout.environmentId ?? brief.environmentId) !== trigger.environmentId || (brief.target ?? 'local-only') !== (trigger.target ?? 'local-only')
     || canonicalJson(brief.workspace ?? null) !== canonicalJson(trigger.workspace ?? null)
     || canonicalJson(brief.capabilities ?? []) !== canonicalJson(trigger.capabilities ?? []))) {
     throw new CoreError('GRANT_DENIED', 'The Ticket and the accepted work have different execution constraints.')
@@ -100,7 +103,11 @@ async function readScope(tx: AsyncTx, request: RouterCapabilityRequest) {
     throw new CoreError('INCOMPLETE_STATE', 'The Assignment belongs to another Ticket.')
   }
   await assertExpectedPairingIn(tx, request.workspaces, brief ?? trigger ?? {}, assigned)
-  const location = assigned?.environment ?? workspace?.environment
+  const location: EnvironmentLocation | undefined = assigned?.environment ?? (child ? { id: child.checkout.environmentId,
+    kind: 'local', root: child.creation.path } : workspace?.environment)
+  if (child && (location?.id !== child.checkout.environmentId || location.root !== child.creation.path)) {
+    throw new CoreError('WORKTREE_CHANGED', 'The Router needs the original authorized worktree.')
+  }
   const environmentId = location?.id ?? brief?.environmentId ?? trigger?.environmentId
   const target = trigger?.target ?? brief?.target ?? 'local-only'
   if (location && (target === 'local-only' && location.kind !== 'local'
@@ -108,9 +115,9 @@ async function readScope(tx: AsyncTx, request: RouterCapabilityRequest) {
     throw new CoreError('ENVIRONMENT_DENIED', 'The Assignment does not match the accepted execution target.')
   }
   if (workspace) {
-    if (!request.workspaces || workspace.environmentId !== environmentId || workspace.environmentId !== (brief ?? trigger)?.environmentId
+    if (!request.workspaces || workspace.environmentId !== (brief ?? trigger)?.environmentId || !child && (workspace.environmentId !== environmentId
       || location?.kind !== workspace.environment.kind || location.root !== workspace.environment.root
-      || location.deviceId !== workspace.environment.deviceId || location.deviceIncarnation !== workspace.environment.deviceIncarnation) {
+      || location.deviceId !== workspace.environment.deviceId || location.deviceIncarnation !== workspace.environment.deviceIncarnation)) {
       throw new CoreError('ENVIRONMENT_DENIED', 'The Router needs the authorized project environment.')
     }
     await request.workspaces.assertCurrentIn(tx, workspace)

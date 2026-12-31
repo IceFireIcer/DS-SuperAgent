@@ -9,6 +9,8 @@ import type { UsageBudgets } from './usage-budgets.js'
 import { readWorkCheckpoints, recordWorkCheckpoint } from './work-checkpoints.js'
 import { ProductWorktrees, type WorktreeEndpoint } from './worktree.js'
 import { jointDeliveryBlockedIn } from './work-integration.js'
+import { dispatchIntegration, type IntegrationAccess, type IntegrationEndpoint } from './work-writeback.js'
+import { dispatchVerification, verificationFields, type VerificationEndpoint } from './work-verification.js'
 import type { SourceClassificationOptions } from './source-classification.js'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { CoreError, identifier, triggerDeliveryTarget, type CommandRecord, type DesktopSource, type EventRecord, type IntakePolicy, type Receipt, type RecordKind, type Source, type SubmitRequest, type Work } from './model.js'
@@ -64,6 +66,7 @@ import { RolePresetStore, type RolePresetApplication } from './role-preset-store
 import { prepareRolePresetApplication, type LegacyPresetCopy, type PresetRole } from './role-presets.js'
 import { WorkerProfileStore } from './worker-profiles.js'
 import { workerModelCatalog } from './worker-model-pool.js'
+import { applyRunBudgetIn, runPresetPreview, type RunPresetApplication, type RunPresetDraft, type RunPresetSave } from './run-presets.js'
 import { draftKey, instructionKey, validateBehaviorChange, type BehaviorChange, type BehaviorInterpreter,
   type BehaviorInstructionRecord, type ConfigDraft } from './config-instructions.js'
 import { DeliveryState, type DeliveryCondition, type DeliveryTarget } from './delivery-state.js'
@@ -200,6 +203,7 @@ export class Engine {
   private readonly initialWorkDirectoryId: string | undefined
   private readonly rolePresets: RolePresetStore
   private readonly workerProfiles: WorkerProfileStore
+  private usageBudgets?: UsageBudgets
   private readonly executionPolicy: ExecutionPolicyStore
   private readonly hostCapabilities: HostCapabilities
   private readonly deliveryState: DeliveryState
@@ -1413,6 +1417,28 @@ export class Engine {
   async worktreeCommand(endpoint: WorktreeEndpoint, request: Record<string, unknown>) {
     await this.assertProductAdmission()
     return this.worktrees.dispatch(endpoint, request)
+  }
+
+  async integrationCommand(endpoint: IntegrationEndpoint | VerificationEndpoint, request: Record<string, unknown>) {
+    await this.assertProductAdmission()
+    const access: IntegrationAccess = {
+      storage: this.storage, instanceId: this.instanceId, actor: this.source, sessions: this.sessions,
+      worktrees: this.worktrees, environments: this.environments, roles: () => this.getRoleConfig(),
+      authorize: async (tx, brief) => {
+        await this.assertHostAdmissionIn(tx)
+        if (brief.workspace) await this.workspaces?.assertCurrentIn(tx, brief.workspace)
+        if (this.processingPaused || await isExecutionPaused(tx, { workBriefId: brief.id })) {
+          throw new CoreError('EXECUTION_PAUSED', 'Resume this work before integrating results.')
+        }
+      },
+      repair: (commandId, brief, conversationId, text) => this.sendMainMessage({ instanceId: this.instanceId,
+        conversationId, commandId, text, ...(brief.environmentId ? { environmentId: brief.environmentId } : {}) }),
+    }
+    const result = Object.hasOwn(verificationFields, endpoint)
+      ? await dispatchVerification(access, endpoint as VerificationEndpoint, request)
+      : await dispatchIntegration(access, endpoint as IntegrationEndpoint, request)
+    if (endpoint === 'work-joint-release') this.effects.wake()
+    return result
   }
 
   async prepareHandoffCopy(command: { commandId: string; ticketId: string; targetEnvironmentId: string;
@@ -2761,6 +2787,7 @@ export class Engine {
   }
 
   configureUsageBudgets(budgets: UsageBudgets) {
+    this.usageBudgets = budgets
     this.sessions?.configureBudgets(budgets)
     this.subagents?.configureBudgets(budgets)
     this.execution?.configureBackground(budgets.background)
@@ -3947,6 +3974,52 @@ export class Engine {
     return workerModelCatalog(this.sessions.context)
   }
 
+  async previewRunPreset(instanceId: string, draft: RunPresetDraft) {
+    this.assertPresetAccess(instanceId)
+    if (!this.usageBudgets || !this.slots || !this.sessions) throw new CoreError('UNAVAILABLE', 'The Host requires model budgets and execution limits.')
+    const [current, catalog] = await Promise.all([this.getRoleConfig(), this.workerModelCatalog(instanceId)])
+    const provider = this.sessions.context.llm
+    const models = await Promise.all(catalog.map(async item => {
+      const info = await provider.resolveModelInfo?.(item.provider, item.model).catch(() => undefined)
+      return { provider: item.provider, model: item.model,
+        ...(info?.context?.contextWindow ? { contextWindow: info.context.contextWindow } : {}),
+        ...(info?.defaultMaxTokens ? { outputTokens: info.defaultMaxTokens } : {}) }
+    }))
+    return runPresetPreview(current, draft, models, this.usageBudgets, this.slots.maxSlots)
+  }
+
+  async applyRunPreset(instanceId: string, input: RunPresetSave, checks: RoleChecks = {}) {
+    this.assertPresetAccess(instanceId, true)
+    const command = structuredClone(input)
+    identifier(command.commandId, 'commandId')
+    const fingerprint = createHash('sha256').update(canonicalJson(['run-preset-v1', command])).digest('hex')
+    const key = this.commandKey(command.commandId)
+    const previous = async (tx: AsyncTx) => {
+      const receipt = await tx.get<{ fingerprint: string; application?: RunPresetApplication }>('work-command', key)
+      if (!receipt) return
+      if (receipt.fingerprint !== fingerprint || !receipt.application) throw new CoreError('IDENTITY_CONFLICT', 'This preset command has different input.')
+      return receipt.application
+    }
+    const prior = await this.storage.transaction(instanceId, previous)
+    if (prior) return prior
+    const preview = await this.previewRunPreset(instanceId, command.draft)
+    if (preview.revision !== command.expectedRevision) throw new CoreError('CONFIG_REVISION_CONFLICT', 'The role configuration changed. Keep this draft and refresh its preview.')
+    const roles = await verifyRoleModels(preview.roles, await this.getRoleConfig(), checks)
+    const result = await commandTransaction(this.storage, instanceId, async tx => {
+      await this.assertHostAdmissionIn(tx)
+      const application = await previous(tx)
+      if (application) return application
+      const budget = await applyRunBudgetIn(tx, preview, command.expectedBudgetRevision)
+      const view = await this.roleConfig.write(tx, command.expectedRevision, roles)
+      const applied: RunPresetApplication = { mode: command.draft.mode, revision: view.revision,
+        budget: { id: budget.id, revision: budget.revision }, appliedAt: Date.now() }
+      await tx.insert('work-command', key, { fingerprint, application: applied })
+      return applied
+    })
+    await this.getRoleConfig()
+    return result
+  }
+
   createWorkerProfile(command: { instanceId: string; commandId: string; profile: unknown }) {
     this.assertPresetAccess(command?.instanceId, true)
     identifier(command.commandId, 'commandId')
@@ -4673,7 +4746,7 @@ export class Engine {
   /** Stops every managed background process range and releases this Host's lease. */
   async shutdown(mode?: 'reset') {
     this.evaluations?.stopClassifications()
-    try { await this.closeMainConversations(); await this.execution?.shutdown(mode) }
+    try { await this.closeMainConversations(); await this.execution?.shutdown(mode); await this.worktrees.close() }
     finally { await this.host.release().catch(() => {}) }
   }
 

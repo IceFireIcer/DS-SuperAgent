@@ -2558,7 +2558,12 @@ export class WorkDelegation {
     const persisted = !!current && projection.outcome?.status === current.status && projection.outcome.reportId === current.reportId
       && projection.outcome.ticketId === receipt.ticketId && projection.outcome.workBriefId === brief.id
       && (projection.outcome.workItemId ?? brief.id) === item.id && projection.outcome.evidence === current.evidence
-    const outcome = persisted ? projection.outcome : current
+    let outcome = persisted ? projection.outcome : current
+    if (outcome?.status === 'success' && brief.delivery && await this.options.storage.transaction(this.options.instanceId,
+      tx => jointDeliveryBlockedIn(tx, receipt.ticketId!))) {
+      outcome = { ...outcome, status: 'waiting', summary: 'The branch has reported its result. Joint delivery is awaiting verification.',
+        nextStep: 'Review the written combination and authorize the joining Ticket.' }
+    }
     const snapshotStatus = this.status(snapshot)
     const { answer } = projection
     const question = snapshot.control?.attention

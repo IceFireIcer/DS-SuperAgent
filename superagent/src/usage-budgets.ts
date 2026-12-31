@@ -332,6 +332,19 @@ export async function templateBudgetIn(tx: AsyncTx, budget: { id: string; revisi
   return view(tx, rule, await records<Reservation>(tx, 'reservation:'), Date.now())
 }
 
+export async function executionBudgetIn(tx: AsyncTx, id: string, expectedRevision: number, limits: { calls: number; concurrency: number }) {
+  const previous = await tx.get<UsageBudgetRule>(kind, 'rule:' + id)
+  const rules = await records<UsageBudgetRule>(tx, 'rule:')
+  if ((previous?.revision ?? 0) !== expectedRevision || previous && (previous.level !== 'purpose' || previous.targetId !== 'execution' || previous.period !== 'day')
+    || rules.some(rule => rule.id !== id && rule.level === 'purpose' && rule.targetId === 'execution' && rule.period === 'day')) {
+    throw new CoreError('CONFIG_REVISION_CONFLICT', 'The execution budget changed. Refresh the preset preview before saving.')
+  }
+  const rule = parseRule({ ...previous, level: 'purpose', targetId: 'execution', period: 'day',
+    limits: { ...previous?.limits, ...limits } }, id, expectedRevision + 1)
+  await put(tx, 'rule:' + id, rule)
+  return rule
+}
+
 function backgroundScope(task: BackgroundTask, request?: UsageBudgetRequest): UsageBudgetScope {
   const purpose = task.purpose ?? (task.stage === 'execution' ? request?.purpose : undefined) ?? task.stage
   validateBudgetPurpose(purpose)

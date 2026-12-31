@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
+import { memoryStorage } from './fixtures/memory-storage.mjs'
+import { completedToolCount, lastUserText } from './input-support.mjs'
+import { reviewSources } from './preparation-review-sources.mjs'
+
+const [{ Engine }, { NativeSessions }, { mountSessionPersistence }, { fileAssetId, environmentFingerprint },
+  { undoImpact, mergeFiles }, { content }] = await reviewSources('engine', 'native-sessions', 'session-persistence',
+  'environment-assets', 'work-writeback', 'worktree-files')
+const address = { instanceId: 'personal', conversationId: 'main' }
+const source = { sourceInstanceId: 'product-desktop', actorId: 'alice', allowedActorIds: ['alice'] }
+
+async function until(check) {
+  for (let i = 0; i < 400; i++) {
+    const value = await check()
+    if (value) return value
+    await delay(15)
+  }
+  assert.fail('Expected a completed, measured Worker artifact.')
+}
+
+test('writeback merges independent edits and keeps user and binary conflicts visible', () => {
+  const file = text => content(Buffer.from(text), false)
+  const base = file('one\ntwo\nthree')
+  const first = file('ONE\ntwo\nthree')
+  const last = file('one\ntwo\nTHREE')
+  assert.deepEqual(mergeFiles(base, first, last), file('ONE\ntwo\nTHREE'))
+  assert.equal(mergeFiles(base, first, file('different\ntwo\nthree')), undefined)
+  assert.equal(mergeFiles(base, null, first), undefined)
+  assert.equal(mergeFiles(file('x\0'), file('x\0a'), file('x\0b')), undefined)
+  assert.deepEqual(mergeFiles(base, first, first), first)
+  assert.deepEqual(mergeFiles(base, base, null), null)
+})
+
+test('undo preview distinguishes direct and transitive work without including adjacent independent work', () => {
+  const rows = [{ id: 'api', dependencies: [{ workItemId: 'schema' }] }, { id: 'docs' },
+    { id: 'ui', dependencies: [{ workItemId: 'api' }] }, { id: 'schema' }]
+  assert.deepEqual(undoImpact(rows, ['schema']), { direct: ['api'], transitive: ['ui'] })
+  assert.deepEqual(undoImpact(rows, ['docs']), { direct: [], transitive: [] })
+})
+
+test('Main results require fresh source-backed checks and explicit independent review on a refactor', async t => {
+  const store = memoryStorage(), logs = memoryStorage()
+  let contents = '# Contract\nversion=1'
+  let fingerprint = 'one'
+  const calls = []
+  const config = { id: 'project', instanceId: address.instanceId, root: process.cwd(), allowedActorIds: ['alice'],
+    permissions: ['read', 'write', 'command'], commands: Object.fromEntries(['build', 'test', 'lint'].map(name =>
+      [name, { argv: ['in-memory', name], timeoutMs: 1000 }])) }
+  const artifact = async path => {
+    const bytes = Buffer.byteLength(contents), sha256 = createHash('sha256').update(contents).digest('hex')
+    return { path, bytes, sha256, reference: { kind: 'artifact', id: fileAssetId(sha256), path, bytes, sha256,
+      environmentId: 'project', environmentKind: 'local', environmentFingerprint: environmentFingerprint('local', { local: fingerprint }) } }
+  }
+  const environment = { kind: 'local', config, authorize() {},
+    async probe() { return { online: true, root: process.cwd(), version: '1', fingerprint, capabilities: config.permissions } },
+    async inspectArtifact(_who, path) { return artifact(path) },
+    async prepare() {
+      return { cwd: process.cwd(), sanitize: value => value, artifact,
+        async invoke(tool, args) {
+          if (tool === 'read_file') return { text: contents }
+          assert.equal(tool, 'run_command')
+          calls.push(args.name)
+          return { exitCode: 0, stdout: 'ok', stderr: '', cancelled: false }
+        } }
+    } }
+  const native = await nativeContext(undefined, function* (request) {
+    const text = lastUserText(request), step = completedToolCount(request)
+    if (request.model === 'router') return yield* routerResponse(request)
+    if (request.model === 'main') {
+      if (!step && text === 'Prepare') return yield* toolResponse('delegate_work', {
+        items: [{ goal: 'Check contract', constraints: 'Read the file.', acceptanceCriteria: 'Confirm the schema version.' }] })
+      return yield* textResponse('Recorded.')
+    }
+    if (request.tools.some(tool => tool.name === 'review_file')) {
+      const { scope } = JSON.parse(text.slice(text.indexOf('{')))
+      if (!step) return yield* toolResponse('review_file', { itemId: scope[0].itemId, path: 'contract.md' })
+      if (step === 1) return yield* toolResponse('conclude_review', { accepted: true, reason: 'Reproduced all three checks.' })
+      return yield* textResponse('Reviewed.')
+    }
+    if (!step) return yield* toolResponse('run_command', { name: 'test' })
+    if (step === 1) return yield* toolResponse('report_ready', { result: 'Contract prepared.', evidence: 'Test passed.', artifacts: 'contract.md' })
+    yield* textResponse('Done.')
+  }, { persistence: ctx => mountSessionPersistence(ctx, logs, 'verify') })
+  const sessions = new NativeSessions(native, { main: { provider: 'mock', model: 'main' },
+    router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  const engine = new Engine(store, address.instanceId, source, { scanIntervalMs: 20, retryDelayMs: 15 }, sessions, [environment])
+  t.after(async () => { await engine.shutdown(); await engine.effects.stop(); await sessions.close(); await native.fiber.dispose() })
+  const { mainId } = await engine.openMain(address)
+  engine.effects.start()
+  await engine.sendMainMessage({ ...address, commandId: 'start', text: 'Prepare' })
+  const card = await until(async () => (await engine.getMainConversation(address)).works?.find(row => row.status === 'success'))
+  const itemId = card.brief.workItemId
+  const base = { ...address, mainId, workBriefId: card.brief.id, itemIds: [itemId], phase: 'candidate' }
+  const run = (commandId, kind, checks) => engine.integrationCommand('work-verify', { ...base, commandId, kind,
+    checks: checks.map(row => ({ itemId, ...row })) })
+  const checks = [{ kind: 'build', command: 'build' }, { kind: 'test', command: 'test' }, { kind: 'static', command: 'lint' }]
+  await assert.rejects(run('partial', 'refactor', checks.slice(0, 1)), { code: 'VERIFICATION_REQUIRED' })
+  const first = await run('first', 'refactor', checks)
+  assert.equal(first.passed, true)
+  assert.ok(first.reviewer.sessionId && first.reviewer.sessionId !== first.reviewer.routerSessionId)
+  assert.deepEqual(calls, ['test', 'build', 'test', 'lint'])
+  assert.equal((await run('second', 'refactor', checks)).reusedFrom, first.id)
+  assert.equal(calls.length, 4)
+  fingerprint = 'two'
+  assert.equal((await run('third', 'refactor', checks)).reason, 'environment-or-grant-changed')
+  assert.equal(calls.length, 7)
+  const document = await run('document', 'document', [{ kind: 'structure', path: 'contract.md', expected: '# Contract' },
+    { kind: 'content', path: 'contract.md', expected: 'version=1' }])
+  assert.equal(document.passed, true)
+  assert.equal((await run('query', 'query', [{ kind: 'source', path: 'contract.md', expected: 'version=2' }])).passed, false)
+  config.permissions = ['command']
+  await assert.rejects(run('lost', 'refactor', checks), { code: 'SOURCE_NOT_AUTHORIZED' })
+  config.permissions = ['read', 'write', 'command']
+  contents = 'later edits'
+  await assert.rejects(run('stale', 'refactor', checks), { code: 'VERIFICATION_STALE' })
+  assert.equal(calls.length, 7)
+})

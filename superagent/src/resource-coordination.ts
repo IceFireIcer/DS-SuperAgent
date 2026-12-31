@@ -205,6 +205,13 @@ async function claimsIn(tx: AsyncTx) {
   return claims.sort((a, b) => a.sequence - b.sequence)
 }
 
+export async function assertUnoccupiedIn(tx: AsyncTx, root: string, path: string) {
+  const target = await writeTarget({ id: 'work-integration', root, kind: 'local' }, { operation: 'write', path })
+  if ((await claimsIn(tx)).some(claim => overlaps(claim, target))) {
+    throw new CoreError('RESOURCE_CONFLICT', 'Wait for the earlier writer to finish, then review the current target and index.')
+  }
+}
+
 async function visibleBlocker(tx: AsyncTx, trigger: Work['trigger'], ticketId: string) {
   const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
   const other = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)

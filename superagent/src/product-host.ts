@@ -15,6 +15,8 @@ import { executionEngineStatus } from './external-delegation.js'
 import { roleSettingsActivity } from './role-settings.js'
 import { workControlFields } from './work-control.js'
 import { worktreeFields } from './worktree.js'
+import { integrationFields } from './work-writeback.js'
+import { verificationFields } from './work-verification.js'
 import { checkDeliveryReceipt, deliverySourceGrant, readDeliveryReview, type DeliveryReviewCommand, type DeliveryReviewOptions,
   type DeliveryReviewRequest } from './delivery-review.js'
 import { ExecutionPauses, executionPauseFields } from './execution-pauses.js'
@@ -87,6 +89,7 @@ import { createProductProviders } from './product-providers.js'
 import { createGatewayRecovery } from './gateway-recovery.js'
 import { ProductWorkspaces, workspaceFields } from './product-workspaces.js'
 import { templateFields, WorkTemplates } from './work-templates.js'
+import { runPresetFields, runPresetModes, type RunPresetDraft } from './run-presets.js'
 import type { ProductUsagePrice } from './product-usage.js'
 
 export interface ProductHostConfig { databasePath?: string; postgres?: PostgresOptions; stateRoot?: string;
@@ -210,6 +213,8 @@ const questionTarget = ['instanceId', 'conversationId', 'workItemId', 'ticketId'
 const answerTarget = [...questionTarget, 'commandId', 'expectedGeneration', 'expectedDirectionVersion']
 const workAddress = ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId']
 const workBoardFields: Record<string, readonly string[]> = {
+  ...integrationFields,
+  ...verificationFields,
   ...workControlFields,
   ...preparationReviewFields,
   ...resultPreviewFields,
@@ -478,7 +483,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
     const [providers, uses, history] = await Promise.all([
       providerCatalog(), engine!.getRecentRoleConfigUses(limit), engine!.getRoleConfigHistory(20),
     ])
-    return { ...current, providers, uses, ...roleSettingsActivity(context, uses),
+    return { ...current, providers, uses, runPresets: runPresetModes, ...roleSettingsActivity(context, uses),
       history: history.length ? history : [{ revision: current.revision, roles: current.roles, updatedAt: current.updatedAt }] }
   }
   const executionOptions = async () => {
@@ -894,6 +899,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (payload.instanceId !== instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This request is outside the authorized Instance.')
         const capabilityEndpoint = Object.hasOwn(capabilityFields, endpoint) ? endpoint as keyof typeof capabilityFields : undefined
         const templateEndpoint = Object.hasOwn(templateFields, endpoint) ? endpoint as keyof typeof templateFields : undefined
+        const runPresetEndpoint = Object.hasOwn(runPresetFields, endpoint) ? endpoint as keyof typeof runPresetFields : undefined
         const indexEndpoint = Object.hasOwn(projectIndexFields, endpoint) ? endpoint as keyof typeof projectIndexFields : undefined
         const workspaceEndpoint = Object.hasOwn(workspaceFields, endpoint) ? endpoint as keyof typeof workspaceFields : undefined
         const pauseEndpoint = Object.hasOwn(executionPauseFields, endpoint) ? endpoint as keyof typeof executionPauseFields : undefined
@@ -910,6 +916,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           ? contextObservationFields[endpoint as keyof typeof contextObservationFields] : undefined)
           ?? (capabilityEndpoint ? capabilityFields[capabilityEndpoint] : undefined)
           ?? (templateEndpoint ? templateFields[templateEndpoint] : undefined)
+          ?? (runPresetEndpoint ? runPresetFields[runPresetEndpoint] : undefined)
           ?? (indexEndpoint ? projectIndexFields[indexEndpoint] : undefined)
           ?? (isOrganizationEndpoint(endpoint) ? organizationFields(endpoint, payload.action) : undefined)
           ?? (workspaceEndpoint ? workspaceFields[workspaceEndpoint] : undefined)
@@ -1027,6 +1034,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (worktreeEndpoint) {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Worktree authorization requires the local product window.')
           return engine!.worktreeCommand(worktreeEndpoint, payload)
+        }
+        if (Object.hasOwn(integrationFields, endpoint) || Object.hasOwn(verificationFields, endpoint)) {
+          if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Integrating and verifying files requires the local product window.')
+          return engine!.integrationCommand(endpoint as keyof typeof integrationFields | keyof typeof verificationFields, payload)
         }
         if (client && (endpoint.startsWith('schedule-') || endpoint.startsWith('scheduled-task-')
           || Object.hasOwn(goalFields, endpoint) || Object.hasOwn(reportFields, endpoint))) {
@@ -1983,6 +1994,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
             throw new CoreError('REFERENCE_STALE', 'The artifact belongs to another work Environment.')
           }
           const owner = environments.find(environment => environment.config.id === reference.environmentId)
+            ?? engine!.worktrees.registered(reference.environmentId)
           if (!owner) throw new CoreError('ENVIRONMENT_DENIED', 'This artifact belongs to an unavailable work directory.')
           const bound = await owner.prepare({ instanceId, actorId })
           if (!bound.readProductAsset) throw new CoreError('ENVIRONMENT_UNSUPPORTED', 'This Environment cannot download the reported artifact.')
@@ -2179,6 +2191,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'settings') return roleSettings(payload.limit === undefined ? 50 : payload.limit as number)
         if (endpoint === 'builtin-plugins') return builtinPlugins(context)
         if (endpoint === 'worker-profile-list') return engine!.listWorkerProfiles(instanceId)
+        if (endpoint === 'preset-run-preview') return engine!.previewRunPreset(instanceId, payload.draft as RunPresetDraft)
+        if (endpoint === 'preset-run-apply') return engine!.applyRunPreset(instanceId, { commandId,
+          draft: payload.draft as RunPresetDraft, expectedRevision: payload.expectedRevision as number,
+          expectedBudgetRevision: payload.expectedBudgetRevision as number }, { verify: verifyRoles })
         if (endpoint === 'worker-engine-status') return executionEngineStatus(context)
         if (endpoint === 'worker-profile-models') return engine!.workerModelCatalog(instanceId)
         if (endpoint === 'worker-profile-create') return engine!.createWorkerProfile({ instanceId, commandId: payload.commandId as string, profile: payload.profile })

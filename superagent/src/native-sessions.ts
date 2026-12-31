@@ -402,6 +402,16 @@ export class NativeSessions {
 
   worktreeAvailable() { return Boolean(this.context.get('worktrees')) }
 
+  // Worker subprocesses receive only their checkout. Publishing is a separate Host-approved operation.
+  async confineWorktree(root: string, argv: readonly string[], signal?: AbortSignal) {
+    const sandbox = this.context.get('sandbox')
+    const policy = this.context.get('sandboxPolicy')
+    if (!sandbox || !policy || policy.resolve().mode === 'read-only') {
+      throw new CoreError('WORKTREE_UNAVAILABLE', 'Worktree commands need an active DSH workspace sandbox. Queue writes in the original directory.')
+    }
+    return (await sandbox.confine(argv, { mode: 'workspace-write', workspaceRoot: root }, signal)).argv
+  }
+
   // The durable creator Session owns the checkout. A same-named branch is never proof of ownership.
   async createWorktree(sessionId: string, root: string, name: string, commit: string, restore?: CreatedWorktree) {
     const service = this.context.get('worktrees')
@@ -879,7 +889,10 @@ export class NativeSessions {
                 await verify()
               } catch (error) { return failAdmission(agent, error) }
               const value = await tool.execute(args, execution.signal, agent)
-              try { assertCurrent() } catch (error) { return failAdmission(agent, error) }
+              try {
+                await request.revalidate?.()
+                await verify()
+              } catch (error) { return failAdmission(agent, error) }
               request.lifecycle?.used(tool.name)
               return value
             },
@@ -941,6 +954,7 @@ export class NativeSessions {
               requireSpace(planContextWindow({ role, windowTokens, nextInputTokens: estimateContextTokens(input),
                 ...(options.maxTokens ? { nextOutputTokens: options.maxTokens, outputCap: options.maxTokens } : {}) }))
             }
+            await request.revalidate?.()
             await verify(true)
             if (inputs) {
               await inputs.validate()

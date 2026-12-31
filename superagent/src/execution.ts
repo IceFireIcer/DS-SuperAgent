@@ -1670,7 +1670,7 @@ export class Execution {
     const artifacts: Artifact[] = []
     let proactiveWrittenBytes = 0
     const hasLocationScope = trigger.workspace || trigger.expectedPairedAt !== undefined
-      || assignment.expectedPairedAt !== undefined || assignment.environmentHandoffId
+      || assignment.expectedPairedAt !== undefined || assignment.environmentHandoffId || assignment.environment?.id.startsWith('worktree-')
     const checkWorkspace = (tx: AsyncTx) => this.assertWorkerLocationIn(tx, trigger, assignment, environment)
     const checkScope = async () => {
       if (hasLocationScope) await this.storage.transaction(this.instanceId, checkWorkspace)

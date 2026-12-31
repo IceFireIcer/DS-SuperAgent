@@ -160,10 +160,11 @@ export class WorkTemplates {
         let workspace: WorkspaceSnapshot | undefined
         const { workspaceId, projectId, environmentId, target } = payload
         if (workspaceId && projectId && environmentId && (target === 'local-only' || target === 'remote-only')) {
-          try { workspace = await this.workspaces.resolveIn(tx, { workspaceId: String(workspaceId), projectId: String(projectId),
-            environmentId: String(environmentId), target }) }
-          catch (error) {
-            if (!(error instanceof CoreError)) throw error
+          try {
+            workspace = await this.workspaces.resolveIn(tx, { workspaceId: String(workspaceId), projectId: String(projectId),
+              environmentId: String(environmentId), target })
+          } catch (error) {
+            if (!(error instanceof CoreError) || !['ENVIRONMENT_DENIED', 'ENVIRONMENT_CHANGED'].includes(error.code)) throw error
           }
         }
         return previewTemplateIn(tx, payload.template as TemplateSelection, payload.text as string, workspace,

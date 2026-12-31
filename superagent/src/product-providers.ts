@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { LlmConfigurableProvider as ProviderEntry, LlmDiscoveredModel, LlmModelDiscoveryRequest } from '@deepseek-ai/dsh-llm'
 import { supportedProtocols } from '@deepseek-ai/dsh-llm-pi-ai'
+import { contextEndpoint } from './role-context.js'
 import { CoreError, identifier } from './model.js'
 
 const PI_AI = 'llm-pi-ai'
@@ -175,6 +176,9 @@ function revisionConflict() {
 }
 
 export function createProductProviders(context: Context) {
+  // An explicit sample establishes only that this particular adapter answered for the selected model.
+  const samples = new Map<string, { revision: number | undefined; destination: string; checkedAt: number;
+    api?: string; endpoint?: string; nonemptyText: true; usageReported: boolean }>()
   const llm = () => context.get('llm')!
   const seams = () => {
     const settings = context.get('settings') as unknown as ProviderSettings | undefined
@@ -320,6 +324,19 @@ export function createProductProviders(context: Context) {
     return api
   }
 
+  const modelFacts = (model: unknown) => {
+    const value = recordOf(model)
+    const contextWindow = value?.contextWindow
+    const maxTokens = value?.maxTokens
+    const input = Array.isArray(value?.inputModalities) ? value.inputModalities
+      : Array.isArray(value?.input) ? value.input : undefined
+    return {
+      ...(Number.isSafeInteger(contextWindow) && Number(contextWindow) > 0 ? { contextWindow: Number(contextWindow) } : {}),
+      ...(Number.isSafeInteger(maxTokens) && Number(maxTokens) > 0 ? { maxTokens: Number(maxTokens) } : {}),
+      ...(input?.every(kind => typeof kind === 'string') && input.length ? { inputModalities: input } : {}),
+    }
+  }
+
   const customProfile = (body: JsonRecord) => {
     const api = checkedProtocol(body.api)
     if (Array.isArray(body.models) && body.models.length > MAX_MODELS) throw invalid(`At most ${MAX_MODELS} models can be kept.`)
@@ -361,11 +378,12 @@ export function createProductProviders(context: Context) {
       const blocked = routeProblem(entry, map)
       const key = blocked ? entry.settingsNs === PI_AI ? { configured: false, writable: true, optional: false } : null
         : await keyView(entry, profile, found.credentials)
-      let models: Array<{ id: string; ref: string; name: string }> = []
+      let models: Array<{ id: string; ref: string; name: string; contextWindow?: number; maxTokens?: number;
+        inputModalities?: unknown[] }> = []
       let problem = blocked ?? (entry.error ? classifyProviderError({ message: entry.error }) : undefined)
       try {
         if (!blocked) models = (await found.llm.listModels(entry.provider)).map(model => ({
-          id: model.id, ref: `${entry.provider}/${model.id}`, name: model.name ?? model.id,
+          id: model.id, ref: `${entry.provider}/${model.id}`, name: model.name ?? model.id, ...modelFacts(model),
         }))
       } catch (error) { problem = classifyProviderError(error) }
       // Configuration is editable even when DSH withholds a model from the live catalog.
@@ -375,15 +393,25 @@ export function createProductProviders(context: Context) {
         if (typeof id !== 'string' || id.trim() === '') return undefined
         const name = typeof recordOf(model)?.name === 'string' && String(recordOf(model)?.name).trim()
           ? String(recordOf(model)?.name).trim() : id
-        return { id, ref: `${entry.provider}/${id}`, name }
-      }).filter((model): model is { id: string; ref: string; name: string } => model !== undefined)
+        return { id, ref: `${entry.provider}/${id}`, name, ...modelFacts(model) }
+      }).filter(model => model !== undefined)
       const byRef = new Map(models.map(model => [model.ref, model]))
       for (const model of declared) if (!byRef.has(model.ref)) byRef.set(model.ref, model)
       const route = routeInfo(entry, profile)
       const editable = entry.settingsNs === PI_AI && profileOf(entry, map, 'user') !== undefined
+      const destination = contextEndpoint(context, entry.provider)
+      const checkedSamples = models.map(model => {
+        const sample = samples.get(JSON.stringify([entry.provider, model.id]))
+        return sample && sample.revision === map.get(PI_AI)?.revision && !routeProblem(entry, map)
+          && sample.destination === destination
+          ? { model: model.id, checkedAt: sample.checkedAt, protocol: sample.api, endpoint: sample.endpoint,
+            nonemptyText: sample.nonemptyText, usageReported: sample.usageReported }
+          : undefined
+      }).filter(sample => sample !== undefined)
       providers.push({
         id: entry.provider, name, ...route, models: [...byRef.values()],
         declaredModels: declared,
+        ...(checkedSamples.length ? { checkedSamples } : {}),
         checkable: checkable(entry) && models.length > 0,
         ...(byRef.size > models.length ? { checkableModels: models } : {}),
         refreshable: !blocked && editable && listableProfile(profile),
@@ -487,6 +515,9 @@ export function createProductProviders(context: Context) {
     if (!profile) throw invalid('The provider is no longer available.')
     const revision = map.get(PI_AI)?.revision
     if (body.revision !== revision) throw revisionConflict()
+    const destination = contextEndpoint(context, provider)
+    const sampleKey = JSON.stringify([provider, model])
+    samples.delete(sampleKey)
     if (profile.api !== undefined) checkedProtocol(profile.api)
     if (profile.baseURL !== undefined) checkEndpoint(profile.baseURL)
     const ref = refOf(profile) ?? (provider === OFFICIAL ? keyRefFor(OFFICIAL) : undefined)
@@ -494,16 +525,19 @@ export function createProductProviders(context: Context) {
     const models = await service.listModels(provider).catch(error => { throw classifyProviderError(error) })
     if (sections(settings).get(PI_AI)?.revision !== revision) throw revisionConflict()
     if (!models.some(candidate => candidate.id === model)) throw missingModel()
+    if (contextEndpoint(context, provider) !== destination) throw revisionConflict()
 
     // Only an explicit check sends this fixed input. Never replay conversation history or try another route.
     let answered = false
     let finished = false
+    let usageReported = false
     let problem: unknown
     try {
       const response = service.stream({ provider, model, signal: AbortSignal.timeout(15_000), maxTokens: 32,
         messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with OK.' }] }] })
       for await (const chunk of response) {
         if (chunk.type === 'block-end' && chunk.block.type === 'text' && chunk.block.text.trim()) answered = true
+        if (chunk.type === 'usage') usageReported = true
         if (chunk.type !== 'finish') continue
         finished = chunk.reason.kind === 'stop' || chunk.reason.kind === 'max-tokens'
         if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted') problem = chunk.reason.failure
@@ -513,7 +547,11 @@ export function createProductProviders(context: Context) {
     if (sections(settings).get(PI_AI)?.revision !== revision) throw revisionConflict()
     if (problem) throw classifyProviderError(problem)
     if (!answered || !finished) throw protocolMismatch()
-    return { provider, model, revision, ...routeInfo(entry, profile) }
+    if (contextEndpoint(context, provider) !== destination) throw revisionConflict()
+    const route = routeInfo(entry, profile)
+    samples.set(sampleKey, { revision, destination, checkedAt: Date.now(), ...(route.api ? { api: route.api } : {}),
+      ...(route.endpoint ? { endpoint: route.endpoint } : {}), nonemptyText: true, usageReported })
+    return { provider, model, revision, ...route }
   }
 
   async function saveProviderModels(body: JsonRecord) {
@@ -580,5 +618,6 @@ export function createProductProviders(context: Context) {
     return map.get(PI_AI)?.revision ?? 0
   }
 
-  return { providerCatalog, setProviderKey, providersView, addProvider, discoverModels, checkProviderModel, saveProviderModels, removeProvider, gatewayRevision }
+  return { providerCatalog, setProviderKey, providersView, addProvider, discoverModels, checkProviderModel,
+    saveProviderModels, removeProvider, gatewayRevision }
 }

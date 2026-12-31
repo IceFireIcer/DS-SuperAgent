@@ -163,6 +163,7 @@ export class AuxiliaryModels {
     }
     const parts: unknown[] = [provider, model, entry?.defaultBaseURL, profile]
     if (nonce) parts.push(entry?.settingsNs, entry?.settingsPath, nonce)
+    if (entry?.baseURLEnv?.length) parts.push(entry.baseURLEnv.map(name => [name, process.env[name] ?? null]))
     return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
   }
 
@@ -407,7 +408,7 @@ export class AuxiliaryModels {
         await this.authorize(pinned)
       }
     })
-    await this.transaction(tx => this.verify(tx, target, 'checkedRoute'))
+    await this.authorize(pinned)
     checkSignal(deadline)
     return { ...target, ...result }
   }

@@ -1,5 +1,6 @@
 import { canonicalJson } from './commands.js'
 import { isExecutionPaused } from './execution-pauses.js'
+import { checkpointBlocker, targetStatus } from './checkpoint-recovery.js'
 import { CoreError, triggerDeliveryTarget, type Work } from './model.js'
 import { operationBlockedIn } from './operation-receipts.js'
 import { resultReviewVersion } from './result-review.js'
@@ -46,7 +47,17 @@ export async function currentResultIn(tx: AsyncTx, brief: MainWorkBrief, itemId:
     || basis.item.workBriefId !== brief.id || basis.ticket.constraint || basis.trigger.eventId !== brief.sourceEventId
     || basis.trigger.source.actorId !== brief.authorization.actorId || basis.trigger.source.sourceInstanceId !== brief.authorization.sourceInstanceId
     || basis.assignment?.state !== 'ended' || basis.intent.reason !== 'ready-report' || basis.intent.state !== 'ready'
+    || await checkpointBlocker(tx, basis) || await targetStatus(tx, basis.trigger)
     || await isExecutionPaused(tx, { ticketId: link.ticketId }) || await operationBlockedIn(tx, link.ticketId)) return
+  if (brief.isolation) {
+    const { byRef, baselineId } = brief.isolation
+    const ref = basis.item.ref
+    const id = ref && byRef && Object.hasOwn(byRef, ref) ? byRef[ref]! : baselineId
+    const baseline = await tx.get<WorktreeBaseline>('worktree-baseline', id)
+    const checkout = await tx.get<import('./worktree.js').WorktreeCheckout>('worktree-checkout', digest([id, itemId]))
+    if (baseline?.state !== 'active' || baseline.actorId !== brief.authorization.actorId || baseline.sourceInstanceId !== brief.authorization.sourceInstanceId
+      || checkout?.state !== 'ready' || checkout.environmentId !== basis.assignment.environment?.id || checkout.creation?.path !== basis.assignment.environment.root) return
+  }
   const report = await tx.get<ReadyReport>('report', link.ticketId)
   if (!report || report.kind !== 'ready' || report.ticketId !== link.ticketId || report.assignmentId !== basis.assignment.id
     || report.directionVersion !== basis.directionVersion || report.sessionId !== basis.assignment.sessionId) return
