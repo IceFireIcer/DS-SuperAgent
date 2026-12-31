@@ -19,7 +19,7 @@ jobs:
           - group: DSH worktree and actual Session directories
             tests: worktree-admission worktree-profile work-verification work-joint
           - group: Provider settings, transfer permissions and budgets
-            tests: endpoint-revalidation run-presets product-providers product-provider-readiness provider-protocols role-context context-model-switch
+            tests: endpoint-revalidation run-presets product-providers product-provider-readiness provider-protocols role-context context-model-switch classification-budget-recovery auxiliary-models
           - group: Concurrent Host epochs and PostgreSQL restart
             tests: host-lease host-process host-takeover host-takeover-process hosted-product-postgres
           - group: Remote device ranges, stop and recovery

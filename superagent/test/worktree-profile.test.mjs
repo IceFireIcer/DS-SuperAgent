@@ -55,20 +55,25 @@ test('the mounted product profile creates from one immutable selected baseline t
   await rename(join(repo, 'old-name'), join(repo, 'new-name'))
   await writeFile(join(repo, 'included'), 'new')
   await writeFile(join(repo, 'omitted'), 'private')
-  const requests = [], models = [], failures = []
+  const requests = [], models = [], prompts = [], failures = []
   const items = ['left', 'right'].map(ref => ({ ref, goal: ref, constraints: 'Use the selected checkout only.',
     acceptanceCriteria: 'Read the selected working version.' }))
-  native = await nativeContext(join(root, 'sessions'), function* (request) {
+  native = await nativeContext(join(root, 'sessions'), function* (input) {
+    // The mounted sandbox adds a user-context reminder after the original task on every model step.
+    const request = { ...input, messages: input.messages.filter(message => message.role !== 'user'
+      || !message.content.some(block => block.type === 'text' && block.text.startsWith('<system-reminder>'))) }
     models.push(request.model)
+    const text = lastUserText(request)
+    prompts.push({ model: request.model, tools: request.tools?.map(tool => tool.name), text: text.slice(0, 180) })
     const tool = request.messages.filter(message => message.role === 'tool').at(-1)
     if (tool?.isError) failures.push(JSON.stringify(tool.content).slice(0, 200))
     const step = completedToolCount(request)
     if (request.model === 'router') return yield* routerResponse(request)
     if (request.model === 'main') {
-      if (!step && lastUserText(request) === 'Start both') return yield* toolResponse('delegate_work', { items })
+      if (!step && text === 'Start both') return yield* toolResponse('delegate_work', { items })
       return yield* textResponse('Recorded.')
     }
-    const ref = lastUserText(request).match(/Goal:\n(left|right)/u)?.[1]
+    const ref = text.match(/Goal:\n(left|right)/u)?.[1]
     if (!step) {
       requests.push(request.sessionId)
       return yield* toolResponse('read_file', { path: 'both.txt' })
@@ -118,7 +123,7 @@ test('the mounted product profile creates from one immutable selected baseline t
     const checkouts = (await call('worktree-read', { baselineId: baseline.id })).checkouts.map(row => [row.state, row.reason])
     const history = await call('history')
     const work = history.works.map(row => [row.receipt?.status, row.receipt?.reason, row.status, row.progress?.reason])
-    return JSON.stringify({ checkouts, work, models: models.slice(-15), failures: failures.slice(-5), starts: starts.length, workers: requests.length })
+    return JSON.stringify({ checkouts, work, models: models.slice(-15), prompts: prompts.slice(-12), failures: failures.slice(-5), starts: starts.length, workers: requests.length })
   })
   assert.deepEqual(starts.map(row => row.from), [commit, commit])
   assert.equal(starts.every(row => row.path === row.cwd), true)

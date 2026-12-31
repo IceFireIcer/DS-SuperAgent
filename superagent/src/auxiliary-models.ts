@@ -51,7 +51,7 @@ export interface AuxiliaryAccess {
   expectedRoute?: string
   allowForward: boolean
   /** Recheck the source or Session grant using this transaction, including the exact destination. */
-  canForward: (tx: AsyncTx, target: AuxiliaryTarget) => boolean | Promise<boolean>
+  canForward: (tx: AsyncTx, target: AuxiliaryTarget, phase?: 'response') => boolean | Promise<boolean>
 }
 
 export type PinnedAuxiliaryAccess = AuxiliaryAccess & { expectedRevision: number; expectedRoute: string }
@@ -408,7 +408,7 @@ export class AuxiliaryModels {
         await this.authorize(pinned)
       }
     })
-    await this.authorize(pinned)
+    await this.authorize({ ...pinned, canForward: (tx, destination) => pinned.canForward(tx, destination, 'response') })
     checkSignal(deadline)
     return { ...target, ...result }
   }

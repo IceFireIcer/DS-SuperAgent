@@ -9,6 +9,11 @@ import * as PiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { nativeContext } from '../dev/native-mock.mjs'
 import { createProductHost, Engine, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
+import { ContextCompaction } from '../dist/context-compaction.js'
+import { OperationPolicy } from '../dist/operation-policy.js'
+import { reviewSources } from './preparation-review-sources.mjs'
+
+const [{ contextEndpoint }] = await reviewSources('role-context')
 
 const chat = { provider: 'fixture-chat', api: 'openai-completions', model: 'family/chat', base: '/chat/v1', path: '/chat/v1/chat/completions' }
 const responses = { provider: 'fixture-responses', api: 'openai-responses', model: 'family/reply', base: '/reply/v1', path: '/reply/v1/responses' }
@@ -182,13 +187,23 @@ test('a rejected model check never sends the sample to a different route or retu
   }
 })
 
+async function allowTransfer(policy, native, instanceId, route, materials) {
+  for (const action of materials) {
+    await policy.dispatch('operation-policy-save', {
+      instanceId, commandId: 'switch-' + route.provider + '-' + action, expectedRevision: 0,
+      level: 'global', capability: 'model-context', resource: contextEndpoint(native, route.provider),
+      action, decision: 'allow', enabled: true,
+    })
+  }
+}
+
 function changeModels(roles, next) {
   return Object.fromEntries(Object.entries(next).map(([role, model]) => [role, { ...roles[role], model }]))
 }
 
 test('saving Roles during Main keeps its tool follow-up on the old route and records the new version next turn',
   { timeout: 30_000 }, async t => {
-    const { host, gateway } = await fixture(t)
+    const { host, gateway, native } = await fixture(t)
     await host.dispatch('open')
     const initial = await host.dispatch('settings', { instanceId })
     const entered = Promise.withResolvers()
@@ -207,6 +222,7 @@ test('saving Roles during Main keeps its tool follow-up on the old route and rec
       assert.equal(saved.revision, initial.revision + 1)
     } finally { release.resolve() }
     assert.equal((await first).status, 'completed')
+    await allowTransfer(host, native, instanceId, responses, ['history', 'tools', 'tool-results', 'memory', 'summary'])
     assert.equal((await host.dispatch('send', { instanceId, commandId: 'after', text: 'Next request.' })).status, 'completed')
     assert.equal(gateway.calls.length, 3)
     assertWire(gateway.calls[0], chat)
@@ -222,6 +238,8 @@ test('independent role Sessions send the saved model IDs on the next turn of eac
   const { native, gateway, root } = await fixture(t)
   const storage = await SqliteStorage.open(join(root, 'roles.sqlite'))
   const sessions = new NativeSessions(native, structuredClone(roleRoutes))
+  sessions.configureCompaction(new ContextCompaction(storage, 'protocols'))
+  const policy = new OperationPolicy(storage, 'protocols')
   const engine = new Engine(storage, 'protocols', { sourceInstanceId: 'fixture', actorId: 'owner', allowedActorIds: ['owner'] }, {}, sessions)
   try {
     const run = async (role, route) => {
@@ -236,6 +254,9 @@ test('independent role Sessions send the saved model IDs on the next turn of eac
     const saved = await engine.updateRoleConfig({ commandId: 'change-each-role', expectedRevision: initial.revision,
       roles: changeModels(initial.roles, nextRoutes) })
     assert.equal(saved.revision, initial.revision + 1)
+    await assert.rejects(run('main', responses), { code: 'CONTEXT_TRANSFER_DENIED' })
+    assert.equal(gateway.calls.length, 3)
+    for (const route of routes) await allowTransfer(policy, native, 'protocols', route, ['history'])
     await run('main', responses)
     await run('router', messages)
     await run('worker', chat)

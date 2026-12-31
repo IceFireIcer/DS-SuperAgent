@@ -21,7 +21,7 @@ async function until(check, reason) {
     if (result) return result
     await delay(50)
   }
-  assert.fail(reason)
+  assert.fail(typeof reason === 'function' ? await reason() : reason)
 }
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim()
@@ -56,9 +56,16 @@ test('joint release waits for the real two-repository check, recovers partial wr
   const items = ['backend', 'frontend', 'join'].map(ref => ({ ref, goal: ref, constraints: 'Use only the assigned checkout.',
     acceptanceCriteria: 'Read the written version.' }))
   const notifications = []
-  context = await nativeContext(join(root, 'sessions'), function* (options) {
+  const prompts = []
+  context = await nativeContext(join(root, 'sessions'), function* (input) {
+    // Sandbox policy appends a context-only user message even when the real task is a Router notice.
+    const options = { ...input, messages: input.messages.filter(message => message.role !== 'user'
+      || !message.content.some(block => block.type === 'text' && block.text.startsWith('<system-reminder>'))) }
     const step = completedToolCount(options)
     const text = lastUserText(options)
+    const result = options.messages.filter(message => message.role === 'tool').at(-1)
+    prompts.push({ model: options.model, tools: options.tools?.map(tool => tool.name), text: text.slice(0, 180),
+      error: result?.isError ? JSON.stringify(result.content).slice(0, 180) : undefined })
     if (options.model === 'router') return yield* routerResponse(options)
     if (options.model === 'main') {
       if (!step && text === 'Join both') return yield* toolResponse('delegate_work', { items })
@@ -94,7 +101,11 @@ test('joint release waits for the real two-repository check, recovers partial wr
   const cards = await until(async () => {
     const { works } = await call('history')
     return works?.length === 3 && works.every(row => row.progress?.report && row.status === 'waiting') && works
-  }, 'The three original Worker reports did not reach joint verification.')
+  }, async () => {
+    const { works } = await call('history')
+    return 'Joint verification did not receive the three reports. ' + JSON.stringify({ prompts: prompts.slice(-16),
+      works: works.map(row => [row.status, row.receipt?.reason, row.progress?.reason]), notifications: notifications.length })
+  })
   const { mainId } = await host.dispatch('open')
   const address = { conversationId: 'main', mainId, workBriefId: cards[0].brief.id }
   const { items: plan } = await call('work-plan-read', { conversationId: 'main', workBriefId: address.workBriefId })
