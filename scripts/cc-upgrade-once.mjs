@@ -150,19 +150,33 @@ function fixture(action) {
 }
 
 function versions() {
-  const { createRequire } = require('node:module')
-  const { execFileSync } = require('node:child_process')
+  const { execFileSync, spawnSync } = require('node:child_process')
   const fs = require('node:fs')
-  const resolve = createRequire('/data/profiles/web/package.json').resolve
-  const pkg = require(resolve('ds-superagent/package.json'))
+  const pkg = require('/data/profiles/web/node_modules/ds-superagent/package.json')
   const dsh = execFileSync('dsh', ['--version'], { encoding: 'utf8' }).match(/\d+\.\d+\.\d+[-+.\w]*/u)?.[0]
   const lock = fs.readFileSync('/data/profiles/web/pnpm-lock.yaml', 'utf8')
   const components = {}
-  for (const suffix of ['agent', 'agent-loop', 'session', 'tools', 'tool-registry-native']) {
+  const suffixes = ['agent', 'agent-loop', 'session', 'tools', 'tool-registry-native']
+  const names = suffixes.map(suffix => '@deepseek-ai/dsh-' + suffix)
+  const list = spawnSync('npm', ['ls', '--offline', '--global', '--all', '--json', ...names], {
+    encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000,
+  })
+  const inventory = new Map()
+  function inspect(node) {
+    for (const [name, pkg] of Object.entries(node.dependencies ?? {})) {
+      if (names.includes(name) && pkg.version) {
+        if (!inventory.has(name)) inventory.set(name, new Set())
+        inventory.get(name).add(pkg.version)
+      }
+      inspect(pkg)
+    }
+  }
+  if (list.stdout?.trim()) inspect(JSON.parse(list.stdout))
+  for (const suffix of suffixes) {
     const name = '@deepseek-ai/dsh-' + suffix
-    const matches = [...new Set(lock.split(name + '@').slice(1).map(part => part.match(/^[\d.]+[-+.\w]*/u)?.[0]).filter(Boolean))]
-    if (matches.length !== 1 || matches[0] !== dsh) throw new Error()
-    components[suffix] = matches[0]
+    const fromProfile = lock.split(name + '@').slice(1).map(part => part.match(/^[\d.]+[-+.\w]*/u)?.[0]).filter(Boolean)
+    const matches = new Set([...fromProfile, ...inventory.get(name) ?? []])
+    components[suffix] = { versions: [...matches], profile: !!fromProfile.length, cli: inventory.has(name), peer: pkg.peerDependencies[name] }
   }
   return { product: pkg.version, plugin: pkg.name, dsh, components, node: process.version }
 }
@@ -423,6 +437,9 @@ async function run(phase, image, saved = {}) {
   const expected = image === published ? '1.8.2' : JSON.parse(readFileSync(new URL('../superagent/package.json', import.meta.url))).version
   if (actual.product !== expected || actual.plugin !== 'ds-superagent') throw new Error('Incorrect product version')
   console.log(phase, JSON.stringify(actual))
+  if (!actual.dsh || Object.values(actual.components).some(item => item.versions.some(version => version !== actual.dsh))) {
+    throw new Error('Profile and CLI versions disagree')
+  }
   const source = '(' + exercise + ')().catch(() => process.exit(1))'
   const check = docker(['exec', '-i', sidecar, 'node', '-e', source], JSON.stringify({ phase, saved, login }), true)
   for (const line of check.stderr.split('\n')) if (line.startsWith(phase + ' ')) console.log(line)

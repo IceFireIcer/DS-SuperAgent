@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
-import { networkInterfaces, tmpdir } from 'node:os'
+import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -23,7 +23,8 @@ if (process.argv[2] !== '--isolated') {
   // Keep the checked-in Cordis family together when adding the published providers.
   execFileSync('npm', ['install', '--no-save', '--ignore-scripts', '--no-fund', '--no-audit',
     '--prefer-offline', ...packages], { cwd: project, stdio: 'inherit', timeout: 240000 })
-  const root = await mkdtemp(join(tmpdir(), 'cc-engines-'))
+  const root = await mkdtemp(join(process.env.RUNNER_TEMP, 'cc-engines-'))
+  await mkdir(join(root, 'scratch'))
   const helper = [
     'import os, subprocess, sys',
     'uid, gid, root, node, script = sys.argv[1:]',
@@ -32,7 +33,7 @@ if (process.argv[2] !== '--isolated') {
     'os.setgid(int(gid))',
     'os.setuid(int(uid))',
     'os.chdir(root)',
-    'env={"PATH":os.path.dirname(node)+":/usr/bin:/bin", "HOME":root, "TMPDIR":root, "LANG":"C.UTF-8", "CI":"true"}',
+    'env={"PATH":os.path.dirname(node)+":/usr/bin:/bin", "HOME":root, "TMPDIR":os.path.join(root,"scratch"), "LANG":"C.UTF-8", "CI":"true"}',
     'os.execve(node,[node,"--experimental-import-meta-resolve",script,"--isolated"],env)',
   ].join('\n')
   execFileSync('sudo', ['-n', 'unshare', '--net', '--', '/usr/bin/python3', '-I', '-c', helper,
@@ -54,7 +55,7 @@ const file = 'review.txt'
 const cwd = join(root, 'case')
 const modelChecks = new Map()
 const pending = new Map()
-for (const name of ['case', 'profile', 'parent', 'codex', 'claude', 'sdk']) await mkdir(join(root, name))
+for (const name of ['case', 'profile', 'parent', 'codex', 'codex-other', 'claude', 'sdk']) await mkdir(join(root, name))
 process.env.DSH_HOME = join(root, 'profile')
 const { nativeContext, textResponse } = await import('../superagent/dev/native-mock.mjs')
 const { sendMockReply } = await import('../superagent/dsh/dev/mock-llm.mjs')
@@ -128,6 +129,7 @@ const config = ['model_provider = "cc_fixture"', 'model = "gpt-5.4"', 'sandbox_m
   'approval_policy = "never"', 'web_search = "disabled"', '[model_providers.cc_fixture]',
   'name = "CC Fixture"', 'base_url = "' + addr + '/codex/v1"', 'wire_api = "responses"', 'requires_openai_auth = false'].join('\n')
 await writeFile(join(root, 'codex', 'config.toml'), config)
+await writeFile(join(root, 'codex-other', 'config.toml'), config)
 const sdk = { profile: 'sdk', dshHome: join(root, 'sdk'), provider: 'deepseek-official', model: 'deepseek-flash', maxTokens: 128,
   env: { DEEPSEEK_BASE_URL: addr + '/sdk', DEEPSEEK_API_KEY: 'loopback-only', DSH_TELEMETRY_DISABLED: '1' } }
 const claude = { permissionMode: 'dontAsk', model: 'claude-sonnet-4-6', env: { ANTHROPIC_BASE_URL: addr + '/claude',
@@ -223,6 +225,8 @@ try {
   }
   const edit = await imported('@deepseek-ai/dsh-subagent-claude-code')
   await native.plugin(edit.default ?? edit, { ...claude, providerName: 'claude-edit', permissionMode: 'acceptEdits' })
+  const other = await imported('@deepseek-ai/dsh-subagent-codex')
+  await native.plugin(other.default ?? other, { ...codex, providerName: 'codex-other', env: { CODEX_HOME: join(root, 'codex-other') } })
   parent = await native.agents.create({ sessionId: SessionId('cc-worker-' + randomUUID()), meta: { cwd },
     agentOptions: { provider: 'mock', model: 'fixture-parent' } })
   output('admission', executionEngineStatus(native))
@@ -263,7 +267,7 @@ try {
     let notify
     const started = new Promise(resolve => { notify = resolve })
     pending.set('codex-cancel', notify)
-    const [accepted, cancelled] = await Promise.all([launch('codex', task), launch('codex', task + ' CC-CANCEL-ME')])
+    const [accepted, cancelled] = await Promise.all([launch('codex', task), launch('codex-other', task + ' CC-CANCEL-ME')])
     assert.notEqual(accepted.childId, cancelled.childId)
     await Promise.race([started, delay(9000)])
     const responses = await Promise.allSettled([outcome('codex-A', accepted), outcome('codex-B', cancelled, true)])
