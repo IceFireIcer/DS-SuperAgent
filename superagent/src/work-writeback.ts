@@ -91,7 +91,7 @@ export interface UndoEffect {
   compensationReceipt?: string
   compensation: 'separate-approval' | 'verify-outcome' | 'unavailable' | 'compensated'
 }
-interface RepairDelegation extends MainRunResult {
+export interface RepairDelegation extends MainRunResult {
   workBriefId: string
 }
 export interface RepairEvidence {

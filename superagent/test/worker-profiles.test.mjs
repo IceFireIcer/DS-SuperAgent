@@ -20,7 +20,7 @@ const profile = { id: 'review', name: 'Review', engine: 'dsh', instructions: 'Ch
 const request = { instanceId, environmentId: 'project', commandId: 'delegate', text: 'Review the contract.' }
 const ref = { profileId: profile.id, revision: 1 }
 
-async function setup(t, { withDirectory = true } = {}) {
+async function setup(t, { withDirectory = true, credentials } = {}) {
   const statePath = fileURLToPath(new URL('../dist/' + randomUUID() + '.sqlite', import.meta.url))
   const sessionPath = fileURLToPath(new URL('../dist/' + randomUUID() + '.sqlite', import.meta.url))
   const storage = await SqliteStorage.open(statePath)
@@ -45,7 +45,7 @@ async function setup(t, { withDirectory = true } = {}) {
   const sessions = new NativeSessions(context, { main: model('main'), router: model('router'), worker: model('worker'), mainCwd: directory })
   const engine = new Engine(storage, instanceId, { kind: 'desktop', sourceInstanceId: 'product-desktop', actorId,
     allowedActorIds: [actorId] }, { scanIntervalMs: 20, retryDelayMs: 20 }, sessions, withDirectory ? [local] : [])
-  const capabilities = engine.configureCapabilityLibrary()
+  const capabilities = engine.configureCapabilityLibrary(credentials)
   t.after(async () => {
     await engine.effects.stop()
     await engine.shutdown()
@@ -137,6 +137,50 @@ test('a missing approved candidate reaches only the original Main card, and decl
   assert.equal((await capabilities.dispatch('capability-list', { instanceId })).items.length, 0)
   await assert.rejects(capabilities.dispatch('capability-request-list', { instanceId }, true), { code: 'SOURCE_NOT_AUTHORIZED' })
   assert.equal(requests.find(item => item.id === draft.id).decision, 'approved')
+})
+
+test('an approved MCP request tracks the live work credential and cannot keep a revoked handle', async t => {
+  const credentials = { use: (_request, consume) => consume('') }
+  const { engine, capabilities, storage, wait, observed } = await setup(t, { credentials })
+  const resource = { id: 'review-tool', instanceId, revision: 1, status: 'active', grants: [] }
+  await storage.transaction(instanceId, tx => tx.insert('resource-credential', resource.id, resource))
+  const call = (endpoint, args) => capabilities.dispatch('capability-' + endpoint, { instanceId, commandId: endpoint, ...args })
+  const { id } = await call('save', { name: 'Review service', expectedRevision: 0, definition: { kind: 'mcp',
+    tool: { serverName: 'review', toolName: 'check', url: 'https://example.invalid/mcp', resourceId: resource.id } } })
+  await call('bind', { id, expectedRevision: 1, enabled: true, scope: { role: 'worker', environmentId: 'project' } })
+  await call('approve', { id, expectedRevision: 2, approved: true })
+  await engine.createWorkerProfile({ instanceId, commandId: 'create', profile: { ...profile, mcp: [id] } })
+  await engine.sendMainMessage({ ...request, workerProfiles: [ref] })
+  const card = await wait(async () => (await engine.getMainConversation({ instanceId })).works.find(item => item.control?.attention))
+  const { ticketId, workItemId, assignment, attention } = card.control
+  assert.equal(attention.reason, 'credential')
+  await engine.answerMainAttention({ instanceId, commandId: 'request-mcp', workItemId, ticketId,
+    expectedGeneration: assignment.generation, attentionId: attention.id, attentionVersion: attention.version, text: attention.options[0] })
+  await wait(() => observed.some(row => row.model === 'review-model'))
+  const view = async () => (await capabilities.dispatch('capability-request-list', { instanceId })).requests.find(row => row.work?.ticketId === ticketId)
+  const pending = { installation: 'complete', enablement: 'complete', resourceGrant: 'pending', actionGrant: 'pending' }
+  assert.deepEqual((await view()).stages, pending)
+  const scope = { role: 'worker', workItemId, environmentId: 'project' }
+  const grant = { id: 'tool-grant', scope, purposes: ['tool'] }
+  const change = (revision, grants) => storage.transaction(instanceId, tx => tx.replace('resource-credential', resource.id,
+    { ...resource, revision, grants }))
+  await change(2, [{ ...grant, scope: { ...scope, workItemId: 'other' } }])
+  assert.deepEqual((await view()).stages, pending)
+  await change(3, [grant])
+  assert.deepEqual((await view()).stages, { ...pending, resourceGrant: 'complete', actionGrant: 'complete' })
+  for (const role of ['main', 'router']) {
+    assert.deepEqual((await capabilities.dispatch('capability-resolve', { instanceId, scope: { role } })).items, [])
+  }
+  const runtime = await capabilities.runtime({ ...scope, requestedIds: [id] })
+  const handle = runtime.bindings[0]
+  const use = { instanceId, resourceId: resource.id, ...scope, purpose: 'tool' }
+  assert.equal(await handle.credentials.use(use, async () => 'allowed'), 'allowed')
+  await change(4, [])
+  assert.deepEqual((await view()).stages, pending)
+  await assert.rejects(handle.credentials.use(use, () => assert.fail('Revoked tool was called.')), { code: 'GRANT_DENIED' })
+  await call('policy', { id, expectedRevision: 3, enabled: true, policy: { level: 'global', mode: 'disabled' } })
+  assert.equal((await view()).stages.enablement, 'pending')
+  assert.match((await view()).blocker, /current capability version/u)
 })
 
 test('a saved profile cannot supply a missing working directory', async t => {

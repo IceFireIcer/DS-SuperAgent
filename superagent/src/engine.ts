@@ -547,8 +547,13 @@ export class Engine {
             && currentTicket?.id === ticketId && !currentTicket.constraint && submitted.directionVersion === currentTicket.directionVersion
             && assignment?.ticketId === ticketId && submitted.assignmentId === assignment.id && submitted.sessionId === assignment.sessionId
             ? submitted : undefined
-          const handoffCopy = await storage.transaction(instanceId,
-            tx => loadHandoffCopy(tx, ticketId))
+          const { handoffCopy, nodeControl, destinations } = await storage.transaction(instanceId, async tx => ({
+            handoffCopy: await loadHandoffCopy(tx, ticketId),
+            nodeControl: assignment?.nodeId && await this.workerNodes.controlIn(tx, ticketId, assignment.nodeId),
+            destinations: assignment?.nodeId && assignment.state === 'running'
+              ? await this.workerNodes.handoffDestinationsIn(tx, ticketId, assignment.nodeId) : undefined,
+          }))
+          const mayStart = !assignment?.nodeId || !!nodeControl && nodeControl.start
           const handoffRecord = conversation.environmentHandoff?.state === 'completed' && handoffCopy
             && handoffCopy.assignmentId === assignment?.id
             && handoffCopy.preparedAt > (conversation.environmentHandoff.completedAt ?? 0)
@@ -562,6 +567,8 @@ export class Engine {
               message: 'The requesting actor no longer has access to this work.' }] : []),
             ...(this.processingPaused ? [{ code: 'processing-paused',
               message: 'Processing is paused, so a handoff cannot start.' }] : []),
+            ...(destinations && !destinations.size ? [{ code: 'target-ineligible',
+              message: 'Verify the original run and an approved destination Worker node.' }] : []),
             ...(!currentTicket || currentTicket.state !== 'open' ? [{ code: 'ticket-ended',
               message: 'The Ticket is not open.' }] : []),
             ...(activeStop ? [{ code: 'ticket-stopping', message: 'The Ticket has an active stop request.' }] : []),
@@ -579,7 +586,8 @@ export class Engine {
           ]
           const canHandoff = handoffBoundaryBlockers.length === 0 && !handoffActive
           const handoffTargets = canHandoff ? this.environments
-            .filter(environment => environment.config.id !== assignment?.environment?.id)
+            .filter(environment => environment.config.id !== assignment?.environment?.id
+              && (!destinations || destinations.has(environment.config.id)))
             .filter(environment => {
               try {
                 environment.authorize({ instanceId, actorId: this.source.actorId })
@@ -627,9 +635,9 @@ export class Engine {
             permissions: {
               actorId: this.source.actorId,
               canStop: actorAllowed && !['ready', 'stopped', 'stopping'].includes(status),
-              canResume: actorAllowed && stop?.state === 'stopped' && !stop.pendingDeviceConfirmation
+              canResume: actorAllowed && mayStart && stop?.state === 'stopped' && !stop.pendingDeviceConfirmation
                 && stop.cancellationConfirmedAt !== undefined && attention?.status !== 'waiting',
-              canRetry: actorAllowed && status !== 'unknown' && (conversation.reason === 'worker-idle'
+              canRetry: actorAllowed && mayStart && status !== 'unknown' && (conversation.reason === 'worker-idle'
                 || conversation.reason === 'recovery-blocked' || conversation.reason === 'recovery-exhausted'),
               canAnswer: attention?.status === 'waiting' && unavailable === undefined,
               canHandoff,
@@ -3281,7 +3289,7 @@ export class Engine {
     const canCommand = (this.source.intake?.allowedRequesterIds ?? this.source.allowedActorIds).includes(this.source.actorId)
       && (!client || client.revokedAt === undefined && !!grant?.capabilities.includes('command'))
     return dispatchWorkControl(endpoint, payload, { instanceId: this.instanceId, storage: this.storage,
-      actorId: this.source.actorId, clientId: client?.id, remote: !!client, canCommand, execution: this.execution,
+      actorId: this.source.actorId, clientId: client?.id, remote: !!client, canCommand, execution: this.execution, workerNodes: this.workerNodes,
       assertAdmissionIn: tx => this.assertHostAdmissionIn(tx),
       canRead: trigger => this.canReadTicket(trigger),
       bindingIn: async (tx, target) => (await this.conversationIndexIn(tx, target.conversationId)).binding })

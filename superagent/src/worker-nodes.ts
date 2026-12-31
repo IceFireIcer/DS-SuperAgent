@@ -371,6 +371,27 @@ export class WorkerNodes {
     })
   }
 
+  async handoffDestinationsIn(tx: AsyncTx, ticketId: string, nodeId: string) {
+    const source = await tx.get<WorkerNodeBinding>('worker-node-event', 'binding:' + ticketId)
+    const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+    const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+    const target = trigger?.workerNode
+    const destinations = new Set<string>()
+    if (!source || source.nodeId !== nodeId || !target || target.nodeId || trigger?.source.actorId !== this.actorId
+      || trigger.target !== 'remote-only' || source.projectId !== trigger.workspace?.projectId
+      || await tx.get('worker-node-event', 'active:' + ticketId)) return destinations
+    try { await this.assertCurrentIn(tx, source, true) } catch { return destinations }
+    for (const node of await rows<Registration>(tx, 'worker-node')) {
+      if (node.environmentId === source.environmentId || node.projectId !== source.projectId
+        || node.endpoint !== target.endpoint || !sameModel(node.model, source.model)
+        || target.candidates && !target.candidates.includes(node.nodeId)
+        || !source.permissions.every(permission => node.permissions.includes(permission))) continue
+      try { await this.assertCurrentIn(tx, node) } catch { continue }
+      destinations.add(node.environmentId)
+    }
+    return destinations
+  }
+
   async controlIn(tx: AsyncTx, ticketId: string, nodeId: string) {
     const node = await tx.get<WorkerNodeBinding>('worker-node-event', 'binding:' + ticketId)
     const current = await tx.get<Registration>('worker-node', nodeId)
@@ -382,7 +403,7 @@ export class WorkerNodes {
       if (!pair || !matches(pair, node)) return denied
       if (current.status !== 'active' || current.approvedRevision > node.revision) return { ...denied, check: true }
       await this.assertCurrentIn(tx, node, true)
-      return { start: true, check: true, revision: current.revision }
+      return { start: node.revision === current.revision, check: true, revision: current.revision }
     } catch { return denied }
   }
 

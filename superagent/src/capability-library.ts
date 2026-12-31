@@ -377,6 +377,36 @@ export class CapabilityLibrary {
       ? [{ kind: definition.kind, name }] : [])
   }
 
+  private async reviewedStages(tx: AsyncTx, request: ExtensionRequest): Promise<ExtensionRequest> {
+    const { work, candidate } = request
+    if (!work || request.decision !== 'approved' || request.stages.installation !== 'complete'
+      || candidate.kind === 'agent-plugin' || candidate.source !== 'Local capability library') return request
+    const { capabilityId, workItemId, ticketId } = work
+    const link = await tx.get<{ ticketId: string }>('work-item-ticket', workItemId)
+    const assignment = await tx.get<Assignment>('assignment', ticketId)
+    const current = await tx.get<Capability>('capability-definition', capabilityId)
+    if (!current || current.revision !== work.revision || current.definition.kind !== candidate.kind || current.name !== candidate.name
+      || link?.ticketId !== ticketId || !assignment || (assignment.environment?.id ?? 'No working directory') !== request.environment) {
+      return { ...request, blocker: 'Review the current capability version and work environment before using this request.' }
+    }
+    // Read the same plan as the Worker. The review itself cannot bind a tool or grant a credential.
+    let status: CapabilityStatus | undefined
+    try {
+      const { statuses } = await this.plan(tx, { role: 'worker', workItemId, userSelectedIds: [capabilityId] })
+      status = statuses.find(item => item.id === capabilityId)
+    } catch (error) {
+      if (error instanceof CoreError && error.code === 'WORKTREE_DENIED') return { ...request, blocker: 'Restore the original work environment.' }
+      throw error
+    }
+    if (!status) return request
+    const resource = !!status.binding && (candidate.kind === 'skill' || !!status.credential)
+    const permitted = resource && status.enabled && status.authorized && status.discoverable
+    const stages: ExtensionRequest['stages'] = { ...request.stages, enablement: status.enabled ? 'complete' : 'pending',
+      resourceGrant: resource ? 'complete' : 'pending', actionGrant: permitted ? 'complete' : 'pending' }
+    const availability = ['connection', 'missing tool'].includes(request.blocker) ? request.blocker : ''
+    return { ...request, stages, blocker: permitted ? availability : status.reason ?? request.blocker }
+  }
+
   async runtime(request: CapabilityRuntimeScope, profile?: WorkerProfile) {
     const scope = runtimeScopeOf(request, true)
     const initial = await this.storage.transaction(this.instanceId, tx => this.plan(tx, scope, undefined, profile))
@@ -648,7 +678,9 @@ export class CapabilityLibrary {
         let after: string | undefined
         do {
           const page = await tx.scan<ExtensionReceipt>('capability-command', { limit: 100, ...(after ? { after } : {}) })
-          requests.push(...page.items.flatMap(item => item.value.fingerprint === 'extension-request-record' ? [item.value.result] : []))
+          for (const { value } of page.items) {
+            if (value.fingerprint === 'extension-request-record') requests.push(await this.reviewedStages(tx, value.result))
+          }
           after = page.cursor
         } while (after)
         return { requests: requests.sort((a, b) => b.createdAt - a.createdAt) }

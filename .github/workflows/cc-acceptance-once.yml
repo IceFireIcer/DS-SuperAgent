@@ -131,7 +131,7 @@ jobs:
           - group: Original board, report history and decisions
             tests: work-timeline work-history work-board work-graph decision-center
           - group: Role capability grants and provider activation
-            tests: capability-settings capability-library capability-lifecycle router-capabilities worker-mcp-credential
+            tests: capability-settings capability-library capability-lifecycle capability-locations capability-policy router-capabilities worker-mcp-credential
           - group: Dependencies, Worker messages and independent delivery
             tests: main-parallel-delegation worker-messages work-dependencies work-checkpoints resource-coordination work-templates
           - group: Product execution costs, questions and interrupted reports

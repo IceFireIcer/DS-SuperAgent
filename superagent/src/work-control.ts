@@ -23,6 +23,8 @@ import { dependencyState } from './work-dependencies.js'
 import { workerModelRoutingIn } from './worker-model-pool.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkReceipt, MainWorkSplit } from './work-delegation.js'
 import { mcpBlockIn } from './worker-mcp-calls.js'
+import { currentNodeRunIn } from './worker-node-execution.js'
+import type { WorkerNodes } from './worker-nodes.js'
 
 const addressFields = ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId'] as const
 export const workControlFields = {
@@ -46,6 +48,7 @@ interface Options {
   canRead(trigger: Work['trigger']): boolean
   canCommand: boolean
   execution: ExecutionControl | undefined
+  workerNodes?: WorkerNodes
   remote: boolean
 }
 interface Pending {
@@ -158,6 +161,21 @@ async function pendingWork(tx: AsyncTx, ticketId: string, assignment: Assignment
   const remote = new Map(receipts.map(row => [row.operationId, row]))
   const versions: unknown[] = receipts.map(row => [row.operationId, row.revision, row.state, row.decision, row.decidedAt,
     row.generation, row.fingerprint, row.externalReceipt])
+  if (assignment?.nodeId) {
+    const run = await currentNodeRunIn(tx, ticketId)
+    if (run) {
+      const current = run.actorId === actorId && run.assignmentId === assignment.id && run.generation === assignment.generation
+        && run.nodeId === assignment.nodeId && run.sessionId === assignment.sessionId
+      const state = !current || run.state === 'unknown' ? 'unknown' : stop ? 'cancelling'
+        : run.state === 'starting' ? 'starting' : 'running'
+      add({ kind: 'turn', id: current ? run.runId : assignment.id, state })
+      versions.push([run.runId, run.assignmentId, run.generation, state, run.failure])
+      if (current) {
+        lastReceiptAt = run.lastContact ?? 0
+        canCheck = !!stop?.pendingDeviceConfirmation && stop.assignmentId === assignment.id
+      }
+    }
+  }
   const jobs = await jobSnapshotIn(tx, ticketId)
   for (const job of jobs) {
     const device = job.environmentKind === 'remote' || !!job.remote
@@ -325,7 +343,11 @@ async function snapshot(tx: AsyncTx, target: Target, options: Options, write = f
   const diagnosis = await workConditions(tx, work, pending, holds)
   const handoff = await loadEnvironmentHandoff(tx, target.ticketId)
   if (handoff && isEnvironmentHandoffActive(handoff)) inFlight.push({ kind: 'handoff', id: handoff.id, state: 'running' })
-  if (assignment && intent.reason === 'worker-running') inFlight.push({ kind: 'turn', id: assignment.id, state: 'running' })
+  if (assignment && intent.reason === 'worker-running' && !inFlight.some(row => row.kind === 'turn')) {
+    inFlight.push({ kind: 'turn', id: assignment.id, state: 'running' })
+  }
+  const node = assignment?.nodeId ? await options.workerNodes?.controlIn(tx, ticket.id, assignment.nodeId) : undefined
+  if (assignment?.nodeId) versions.push([assignment.nodeId, node])
   const paused = await workPausedIn(tx, target, trigger.source.sourceInstanceId)
   const layers = await pauseVersions(tx, target, brief, trigger)
   const lease = await tx.get<HostLeaseRecord>('host-lease', hostLeaseKey(tx.instanceId))
@@ -340,14 +362,16 @@ async function snapshot(tx: AsyncTx, target: Target, options: Options, write = f
   const unknown = inFlight.some(item => item.state === 'unknown') || (manualStop
     ? !boundStop || stop.state === 'stopped' && !confirmed : await operationBlockedIn(tx, target.ticketId))
   const mayAct = canCommand && !!options.execution && admitted
-  const quiet = mayAct && !paused && !waiting && !unknown && !inFlight.length && !holds.conditions.length && intent.reason !== 'environment-waiting'
+  const quiet = mayAct && (!assignment?.nodeId || node?.start === true) && !paused && !waiting && !unknown
+    && !inFlight.length && !holds.conditions.length && intent.reason !== 'environment-waiting'
     && ticket.state === 'open' && intent.state !== 'ready'
   const permissions = {
     stop: mayAct && !manualStop && ticket.state === 'open' && intent.state !== 'ready',
     resume: quiet && confirmed,
     retry: quiet && !manualStop && !ticket.constraint && !!assignment && assignment.state !== 'stopping'
       && ['worker-idle', 'recovery-blocked', 'recovery-exhausted'].includes(intent.reason),
-    reconcile: mayAct && canCheck && (waitingDevice && boundStop || !manualStop && !ticket.constraint),
+    reconcile: mayAct && canCheck && (!assignment?.nodeId || node?.check === true)
+      && (waitingDevice && boundStop || !manualStop && !ticket.constraint),
   }
   const ticketVersion = ticket.directionVersion ?? 1
   const revision = digest([target, ticketVersion, ticket.state, ticket.constraint, ticket.triggerId, trigger.expectedPairedAt,
