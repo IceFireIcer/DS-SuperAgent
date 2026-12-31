@@ -24,6 +24,23 @@ jobs:
           directory: superagent
       - run: npm run build --prefix superagent
       - run: node scripts/cc-magpie-once.mjs
+  settings:
+    name: Presets, capability settings and translations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - run: npm run build --prefix superagent
+      - working-directory: superagent
+        run: node --test dsh/test/product-presets.test.js dsh/test/capability-settings.test.js dsh/test/i18n.test.js
   extension:
     name: Official plugin installation and activation after restart
     runs-on: ubuntu-24.04
@@ -44,7 +61,15 @@ jobs:
           directory: app
       - run: node scripts/cc-extensions-once.mjs
   desktop:
-    name: Electron Main, work and decision history
+    name: Electron ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: Main, work and decision history
+            flag: ''
+          - suite: Presets and extension review
+            flag: --presets
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -64,7 +89,7 @@ jobs:
       - run: npm run runtime --prefix app
       - name: Prepare the ephemeral runner for Chromium user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: xvfb-run -a -s '-screen 0 1680x1050x24' node scripts/cc-electron-once.mjs
+      - run: xvfb-run -a -s '-screen 0 1680x1050x24' node scripts/cc-electron-once.mjs ${{ matrix.flag }}
   upgrade:
     name: Published Linux volume upgrade and reverse proxy
     runs-on: ubuntu-24.04

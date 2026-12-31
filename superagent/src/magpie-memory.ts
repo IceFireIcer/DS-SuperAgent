@@ -17,9 +17,7 @@ export interface MagpieMemoryService {
 
 export interface KeywordRow { scope_key: string; source: string; revision: number; content: string }
 export type KeywordOperation = 'query' | 'write' | 'read' | 'delete'
-export interface KeywordConnection {
-  run(operation: KeywordOperation, args: (string | number)[], revalidate?: () => Promise<void>): Promise<KeywordRow[]>
-}
+export type KeywordRun = (operation: KeywordOperation, args: (string | number)[], revalidate?: () => Promise<void>) => Promise<KeywordRow[]>
 interface ExportRecord { source: string; revision: number; fingerprint: string; remoteId?: string; state: 'pending' | 'saved' }
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const unavailable = () => new CoreError('UNAVAILABLE', 'The configured Magpie service could not verify its version, scope or keyword memory.')
@@ -42,6 +40,7 @@ export function supportedMagpieMemory(service: MagpieMemoryService) {
   if (service?.method !== 'magpie-keyword' || service.version !== '0.1.8096' || service.billing !== 'self-hosted-unmetered'
     || typeof service.password !== 'function' || ![service.id, service.account].every(value => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,63}$/u.test(value))
     || typeof service.projectId !== 'string' || !/^project-[a-zA-Z0-9_.-]{1,200}$/u.test(service.projectId)
+    || typeof service.projectKey !== 'string' || typeof service.endpoint !== 'string'
     || !/^github[.]com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/u.test(service.projectKey)) return false
   try {
     const url = new URL(service.endpoint)
@@ -50,8 +49,20 @@ export function supportedMagpieMemory(service: MagpieMemoryService) {
   } catch { return false }
 }
 
+async function boundedBody(response: Response, limit: number) {
+  if (!response.ok || !response.body || Number(response.headers.get('content-length') ?? 0) > limit) throw unavailable()
+  const chunks: Uint8Array[] = []
+  let bytes = 0
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength
+    if (bytes > limit) throw unavailable()
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
 /** Only the explicitly configured keyword protocol is enabled. The service has no revision cursor or physical delete tool. */
-export class MagpieKeywordMemory implements KeywordConnection {
+export class MagpieKeywordMemory {
   private readonly namespace: string
   private readonly recordPrefix: string
   private session?: string
@@ -82,24 +93,16 @@ export class MagpieKeywordMemory implements KeywordConnection {
           ...(this.session ? { 'Mcp-Session-Id': this.session } : {}) },
         body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) })
     } catch { throw unavailable() }
-    if (!response.ok || Number(response.headers.get('content-length') ?? 0) > 256000) throw unavailable()
+    const body = await boundedBody(response, 256000)
     const session = response.headers.get('Mcp-Session-Id')
     if (session) this.session = session
-    const chunks: Uint8Array[] = []
-    let bytes = 0
-    for await (const chunk of response.body!) {
-      bytes += chunk.byteLength
-      if (bytes > 256000) throw unavailable()
-      chunks.push(chunk)
-    }
-    const body = Buffer.concat(chunks).toString('utf8')
     let message
     try {
       const lines = body.split(/\r?\n/u).filter(line => line.startsWith('data: '))
       message = JSON.parse(lines.length ? lines.at(-1)!.slice(6) : body)
     } catch { throw unavailable() }
     if (message?.id !== id || message.jsonrpc !== '2.0' || message.error || message.result?.isError || !message.result) throw unavailable()
-    return message.result as { serverInfo?: { name?: string; version?: string }; tools?: { name: string }[];
+    return message.result as { protocolVersion?: string; serverInfo?: { name?: string; version?: string }; tools?: { name: string }[];
       structuredContent?: { server?: { name?: string; version?: string }; project?: { key?: string; scope?: string } };
       content?: { type: string; text?: string }[] }
   }
@@ -111,12 +114,13 @@ export class MagpieKeywordMemory implements KeywordConnection {
   async verify() {
     const identity = await fetch(new URL('/v1/magpie/limit', this.service.endpoint), { redirect: 'error', signal: AbortSignal.timeout(7000),
       headers: { authorization: 'Bearer ' + await this.secret() } })
-    if (!identity.ok || Number(identity.headers.get('content-length') ?? 0) > 65536) throw unavailable()
-    const info = await identity.json() as { key?: string; full?: boolean; heldTo?: string[] }
-    if (info.key !== this.service.account || info.full || !info.heldTo?.includes('models')) throw denied()
-    const { serverInfo } = await this.rpc('initialize', { protocolVersion: '2024-11-05',
+    const info = JSON.parse(await boundedBody(identity, 65536))
+    // The verified MCP-only combination is the server's public representation of gateway-key models none.
+    if (info?.key !== this.service.account || info.full || !Array.isArray(info.models)
+      || info.models.length !== 1 || info.models[0] !== '-') throw denied()
+    const { serverInfo, protocolVersion } = await this.rpc('initialize', { protocolVersion: '2024-11-05',
       capabilities: {}, clientInfo: { name: 'ds-superagent', version: '1' } })
-    if (serverInfo?.name !== 'magpie-memory' || serverInfo.version !== this.service.version) throw unavailable()
+    if (protocolVersion !== '2024-11-05' || serverInfo?.name !== 'magpie-memory' || serverInfo.version !== this.service.version) throw unavailable()
     const listed = await this.rpc('tools/list', {})
     if (!['memory_search', 'memory_save', 'memory_forget', 'memory_context'].every(name => listed.tools?.some(tool => tool.name === name))) throw unavailable()
     const current = (await this.tool('memory_context', {})).structuredContent

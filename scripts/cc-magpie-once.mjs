@@ -233,8 +233,17 @@ try {
       revision++
     } })
   const instanceId = 'magpie-verified'
+  let holdCredential
   const service = { id: 'magpie-notes', account: 'cc-memory', endpoint: publicOrigin + '/mcp/magpie/memory',
-    projectKey, version, method: 'magpie-keyword', billing: 'self-hosted-unmetered', password: async () => memoryKey }
+    projectKey, version, method: 'magpie-keyword', billing: 'self-hosted-unmetered', password: async () => {
+      if (holdCredential && received.length > holdCredential.baseline && received.at(-1)?.params?.name === 'memory_context') {
+        const gate = holdCredential
+        holdCredential = undefined
+        gate.entered.resolve()
+        await gate.release.promise
+      }
+      return memoryKey
+    } }
   const config = { databasePath: join(root, 'data', 'product.sqlite'), instanceId, actorId: 'owner', workspaceRoot,
     main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' }, externalMemory: [service] }
   host = await createProductHost(native, { ...config, externalMemory: [] })
@@ -283,6 +292,7 @@ try {
   assert.equal(denyModel.status, 403)
   const identity = await (await fetch(publicOrigin + '/v1/magpie/limit', { headers: headers(memoryKey) })).json()
   assert.equal(identity.key, service.account)
+  assert.deepEqual(identity.models, ['-'])
   const services = await call('memory-external-services')
   assert.equal(services[0].method, 'magpie-keyword')
   const selected = { serviceId: service.id, account: service.account, destination: service.endpoint }
@@ -296,7 +306,7 @@ try {
   await waitUntil(async () => (await call('history')).works?.some(item => item.status === 'success'))
   const work = (await call('history')).works.find(item => item.status === 'success')
   assert.equal(work.brief.workspace.projectId, project.id)
-  const { binding } = await call('main-conversation-create', { commandId: 'second' })
+  const { binding } = await call('main-conversation-create', { commandId: randomUUID() })
   const conversationId = binding.conversationId
   const query = { ...selected, ...projectScope, conversationId, transfer: true, maxBytes: 65536, maxAttempts: 1, operation: 'query', keyword: 'fuchsia' }
   const grant = request => call('memory-external-authorize', { commandId: randomUUID(), request })
@@ -320,6 +330,17 @@ try {
   const exportRequest = note => ({ ...fields, conversationId: 'main', operation: 'write', entryId: note.id, revision: note.revision })
   await assert.rejects(grant({ ...exportRequest(shared[0]), maxBytes: 140 }), { code: 'MEMORY_DENIED' })
   await assert.rejects(grant({ ...query, projectId: 'project-other' }), { code: 'MEMORY_DENIED' })
+  const cancelled = await save('CC revoked approval', { kind: 'shared', main: true, conversationIds: [conversationId], workItemIds: [] })
+  const request = exportRequest(cancelled)
+  const authorized = await grant(request)
+  const gate = { baseline: received.length, entered: Promise.withResolvers(), release: Promise.withResolvers() }
+  holdCredential = gate
+  const blocked = call('memory-external-run', { grantId: authorized.grantId, request })
+  await Promise.race([gate.entered.promise, blocked.then(() => assert.fail('Expected a held credential.'))])
+  await call('memory-external-revoke', { grantId: authorized.grantId })
+  gate.release.resolve()
+  await assert.rejects(blocked, { code: 'MEMORY_DENIED' })
+  assert.equal(received.filter(row => row.params?.name === 'memory_save').length, 0)
   for (const note of shared) {
     const saved = await execute(exportRequest(note))
     const lastSave = received.findLast(row => row.params?.name === 'memory_save')
@@ -331,7 +352,7 @@ try {
   const republished = await call('memory-share', { commandId: 'reshare', id: correction.id,
     expectedRevision: correction.revision, main: true, conversationIds: [conversationId], workItemIds: [] })
   await execute(exportRequest(republished))
-  output('memory-export', { approvedWrites: 11, privateRejected: true, revisionRequiresApproval: true, encodedBudgetChecked: true })
+  output('memory-export', { approvedWrites: 11, privateRejected: true, revisionRequiresApproval: true, encodedBudgetChecked: true, preSendRevocation: true })
   const first = await execute(query)
   assert.equal(first.items.length, 8)
   assert.ok(first.cursor)

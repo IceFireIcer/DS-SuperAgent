@@ -29,7 +29,7 @@ export function contextEndpoint(context: Context, provider: string) {
 
 type Material = 'history' | 'memory' | 'attachments' | 'tool-results' | 'summary' | 'tools'
 interface SourceScope { workItemId?: string; projectId?: string; workspaceId?: string }
-interface Origin { endpoint: string; materials: Material[]; scopes?: SourceScope[] }
+interface Origin { endpoint: string; lastEndpoint?: string; materials: Material[]; scopes?: SourceScope[] }
 
 function materialKinds(request: NativeSessionRequest, history: readonly SessionEvent[]) {
   const kinds = new Set<Material>(['history'])
@@ -119,9 +119,13 @@ export class RoleContextAccess {
           if (foreign && !explicit || (foreign || restricted) && auth.decision !== 'allow') throw denied(kind, target)
         }
       }
-      if (phase !== 'dispatch') return
-      const next = { endpoint: foreign ? 'mixed' : endpoint, materials: [...kinds], scopes: [...scopes.values()] }
-      if (saved?.endpoint === next.endpoint && saved.materials.length === next.materials.length && saved.scopes?.length === next.scopes.length) return
+      // Mixed provenance still needs permission on every send. Track the last actual destination separately
+      // so an unchanged endpoint can keep its authorized tool history across restarts.
+      if (phase !== 'dispatch') return !!origin && (origin.lastEndpoint ?? origin.endpoint) !== target
+      const next = { endpoint: foreign ? 'mixed' : endpoint, ...(foreign ? { lastEndpoint: endpoint } : {}),
+        materials: [...kinds], scopes: [...scopes.values()] }
+      if (saved?.endpoint === next.endpoint && saved.lastEndpoint === next.lastEndpoint
+        && saved.materials.length === next.materials.length && saved.scopes?.length === next.scopes.length) return
       if (!tx) this.local.set(id, next)
       else if (saved) await tx.replace('context-evidence', id, next)
       else await tx.insert('context-evidence', id, next)

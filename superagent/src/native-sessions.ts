@@ -793,14 +793,15 @@ export class NativeSessions {
     const outputCap = Math.min(tokenCount(info?.defaultMaxTokens) || Infinity, agentOptions.maxTokens ?? Infinity)
     const history = persisted ? await this.readSessionEvents(request.sessionId) ?? [] : []
     const prior = history.findLast(event => event.type === 'request/context')?.data
-    const switched = !!prior && (prior.provider !== route.provider || prior.model !== route.model)
     const access = (this.compaction?.roleAccess ?? this.localAccess).bind(request, history, route.provider, endpoint, queuedEndpoint, persisted?.header.parentSession)
     const verify = async (dispatch = false) => {
       assertCurrent()
-      await access.verify(dispatch)
+      const endpointChanged = await access.verify(dispatch)
       assertCurrent()
+      return endpointChanged
     }
-    await verify()
+    const endpointChanged = await verify()
+    const switched = !!prior && (prior.provider !== route.provider || prior.model !== route.model || endpointChanged === true)
     const visible = new Set(foldSurface(history).nodes)
     const surface = history.filter(event => visible.has(event.seq))
     const attachments = surface.flatMap(event => event.type === 'user/message' ? [...event.data.content]

@@ -40,6 +40,7 @@ const productEndpoints = new Set(`
   memory-access-read memory-grant memory-proposals memory-decide
   preset-list preset-create preset-preview preset-select preset-apply preset-application-read preset-applications
   preset-preview-read preset-imports preset-import-read
+  preset-run-preview preset-run-apply
   proactive-rules proactive-control proactive-list proactive-read proactive-artifact proactive-work-artifact
   proactive-save proactive-pause proactive-stop schedule-list schedule-read schedule-create schedule-cancel
   schedule-source-read schedule-source-set
@@ -48,6 +49,7 @@ const productEndpoints = new Set(`
   phone-status phone-set phone-pair phone-pair-cancel phone-remove
   capability-list capability-resolve capability-save capability-delete capability-approve capability-bind capability-policy capability-select
   worker-profile-list worker-profile-create worker-profile-update capability-request-list
+  capability-request-review capability-request-install capability-request-verify capability-request-enable
   operation-policy-list operation-policy-save operation-policy-delete operation-authorization
   operation-approval-list operation-approval-decide operation-approval-revoke
   channel-receipts connector-registry connector-save connector-auth connector-import mailbox-account mailbox-rule mailbox-reply im-accounts

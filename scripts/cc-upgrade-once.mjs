@@ -67,7 +67,8 @@ async function serve() {
       const index = prompts.findLastIndex((prompt, i) => prompt && !/^(You are repeating the exact same tool call|Repeated tool call detected:)/u.test(prompt)
         && (prompt.includes('CC new direction') || !blocks(body.messages[i]).some(part => part.type === 'tool_result')))
       const text = prompts[index] ?? ''
-      const taskLabel = !text.includes('[Work update]') && text.match(/CC (?:stop|steer|correct|new direction|active|plan|job)|PREVIEW parallel delivery/u)?.[0]
+      // A stopped request can share the final user content block with its replacement.
+      const taskLabel = !text.includes('[Work update]') && text.match(/CC (?:stop|steer|replace|ordinary|correct|new direction|active|plan|job)|PREVIEW parallel delivery/gu)?.at(-1)
       const completed = body.messages.slice(index + 1).flatMap(blocks).filter(part => part.type === 'tool_result').length
       const id = crypto.randomUUID()
       const invoke = (name, input) => ({ type: 'tool_use', id, name, input })
@@ -81,7 +82,7 @@ async function serve() {
           hold(taskLabel)
           await gate.promise
           block = invoke('read_work_evidence', { workItemId: 'unknown', kind: 'report' })
-        } else if (text.includes('CC new direction')) {
+        } else if (taskLabel === 'CC new direction') {
           stats.corrected++
           block = { type: 'text', text: 'Correction received.' }
         } else if (taskLabel === 'CC active' && !completed) {

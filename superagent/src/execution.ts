@@ -155,7 +155,7 @@ function resumableIntent(intent: Work['intent']) {
 
 interface WorkerTurnRequest {
   ticketId: string
-  effectId: string
+  effectId?: string
   jobResultVersion?: string
   assignmentId?: string
   inputId?: string
@@ -524,7 +524,8 @@ export class Execution {
     // boundary before sending, so a lost delivery is resumed instead of duplicated.
     const relay = async (effect: Effect): Promise<EffectResult> => {
       try {
-        const admitted = await this.worker({ ticketId: String(effect.payload.ticketId), effectId: digest([effect.id, effect.generation]),
+        const admitted = await this.worker({ ticketId: String(effect.payload.ticketId),
+          ...(effect.id && effect.generation ? { effectId: digest([effect.id, effect.generation]) } : {}),
           ...(typeof effect.payload.assignmentId === 'string' ? { assignmentId: effect.payload.assignmentId } : {}),
           ...(typeof effect.payload.inputId === 'string' ? { inputId: effect.payload.inputId } : {}),
           resume: effect.payload.resume === true, takeover: effect.payload.takeover === true, status: effect.payload.status === true,
@@ -1549,8 +1550,13 @@ export class Execution {
         if (!handoff || handoff.id !== environmentHandoffId || handoff.state !== 'completed'
           || handoff.targetAssignmentId !== assignment.id || handoff.targetGeneration !== assignment.generation
           || assignment.environmentHandoffId !== handoff.id || !sameHandoffLocation(assignment.environment, handoff.target)
-          || handoff.targetPairedAt !== undefined && assignment.expectedPairedAt !== handoff.targetPairedAt
-          || handoff.promptStartedAt !== undefined) return { outcome: 'stale' as const }
+          || handoff.targetPairedAt !== undefined && assignment.expectedPairedAt !== handoff.targetPairedAt) return { outcome: 'stale' as const }
+        if (handoff.promptStartedAt !== undefined) {
+          // A new prompt is forbidden, but a replacement Host must still poll the already-started target.
+          const run = assignment.nodeId && await currentNodeRunIn(transaction, ticketId)
+          if (!run || run.effectId !== request.effectId || run.assignmentId !== assignment.id || run.nodeId !== assignment.nodeId
+            || run.generation !== assignment.generation || run.sessionId !== assignment.sessionId) return { outcome: 'stale' as const }
+        }
       } else if (isHandoffPromptPending(handoff, assignment.id)) {
         return { outcome: 'waiting' as const }
       }
@@ -1594,7 +1600,9 @@ export class Execution {
       const activation = cause === 'status' ? 'status' : cause === 'background' ? 'background' : cause === 'followup' ? 'followup'
         : cause === 'launch' ? 'launch' : 'resume'
       if (!await this.admitSlot(transaction, assignment, { ticketId, activation })) return { outcome: 'waiting' as const }
-      if (environmentHandoffId) await saveEnvironmentHandoffIn(transaction, { ...handoff!, promptStartedAt: Date.now() })
+      if (environmentHandoffId && handoff && handoff.promptStartedAt === undefined) {
+        await saveEnvironmentHandoffIn(transaction, { ...handoff, promptStartedAt: Date.now() })
+      }
       assignment = { ...assignment, state: 'running', configurationRevision: activeConfig.revision }
       await this.saveAssignment(transaction, assignment)
       await transaction.replace('intent', ticketId, { ...intent, state: 'running', reason: 'worker-running' })
@@ -1727,7 +1735,7 @@ export class Execution {
   private async runTurn({ ticketId, turnId, effectId, directionVersion, mandateId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
     profile, selected, bindings, library, workItemId, budgetContinuation }: {
     selected: WorkerProfileEntry | undefined
-    turnId: string; effectId: string; directionVersion: number; mandateId: string
+    turnId: string; effectId: string | undefined; directionVersion: number; mandateId: string
     library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined; workItemId: string | undefined
     budgetContinuation: boolean
     ticketId: string; assignment: Assignment; trigger: Work['trigger']; environment: ExecutionEnvironment | undefined; input: WorkInput | undefined
@@ -2942,7 +2950,7 @@ export class Execution {
       },
     ] satisfies NativeTool[]).filter(tool => !trigger.proactive || ['read_context', 'read_proactive_source', 'read_file', 'write_file', 'glob', 'grep', 'report_ready'].includes(tool.name)) }
       if (trigger.workerNode) {
-        if (!this.nodeExecution || !assignment.nodeId) throw new CoreError('ENVIRONMENT_DENIED', 'The Worker node is unavailable.')
+        if (!this.nodeExecution || !assignment.nodeId || !effectId) throw new CoreError('ENVIRONMENT_DENIED', 'A Worker node requires its original relay identity.')
         outcome = await this.nodeExecution.run({ assignment, effectId, request, toolFacts, ...(input ? { inputId: input.id } : {}),
           revalidateIn: async tx => {
             await this.assertHostAdmissionIn(tx)

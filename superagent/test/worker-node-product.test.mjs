@@ -170,7 +170,7 @@ function workAddress(work) {
     expectedTicketVersion: work.control.ticketVersion, expectedGeneration: work.control.assignment.generation }
 }
 
-test('the original Main appends to a running node, accepts its answer and stops only the selected work',
+test('the original Main appends to the running node and receives the revised report once',
   { skip: process.platform !== 'linux', timeout: integrationBudget(150_000) }, async t => {
     const goal = 'CC correct this node work'
     const { call, pair, waitFor, notices, hostWorkerCalls, done } = await mount(t, { items: [item(goal)] })
@@ -200,11 +200,18 @@ test('the original Main appends to a running node, accepts its answer and stops 
     assert.equal(peer.toolRequests.filter(row => row.name === 'report_ready').length, 2)
     await waitUntil(() => notices.length === 1, 'The correction did not reach its original Main exactly once.')
     const { mainId } = await call('open')
-    const other = await call('main-conversation-create', { commandId: 'other-main' })
+    const other = await call('main-conversation-create')
     const otherHistory = await call('history', { conversationId: other.conversationId })
     assert.equal(otherHistory.works.length, 0)
     await assert.rejects(call('work-follow-up', { ...follow, commandId: 'wrong-main', conversationId: other.conversationId }), { code: 'TICKET_VERSION_CONFLICT' })
 
+    t.diagnostic(JSON.stringify({ mainId, corrected: result.receipt.ticketId, node: peer.pid,
+      report: consumed.delivery.reportId, generation: consumed.delivery.firstRequest.generation, delivered: notices.length }))
+    assert.deepEqual(hostWorkerCalls, [])
+  })
+
+test('the original Main answers the precise question and the node reports only that answer',
+  { skip: process.platform !== 'linux', timeout: integrationBudget(95_000) }, async t => {
     const questionGoal = 'CC ask edition'
     // A separately isolated Main proves that no previous work enters the answered node.
     const question = await mount(t, { items: [item(questionGoal)] })
@@ -226,6 +233,13 @@ test('the original Main appends to a running node, accepts its answer and stops 
     assert.ok(questionPeer.modelRequests.every(row => !row.texts.some(text => text.includes('CC corrected input'))))
     await waitUntil(() => question.notices.length === 1, 'The answered work did not return to its Main once.')
 
+    t.diagnostic(JSON.stringify({ answered: answered.receipt.ticketId, input: answer.input.id,
+      node: questionPeer.pid, delivered: question.notices.length }))
+    assert.deepEqual(question.hostWorkerCalls, [])
+  })
+
+test('the original Main stops the selected active generation before its first write',
+  { skip: process.platform !== 'linux', timeout: integrationBudget(95_000) }, async t => {
     const stopGoal = 'CC stopped work'
     const stopping = await mount(t, { items: [item(stopGoal)] })
     const stopPeer = await stopping.pair('stop-node', 1, { gate: 'first-model', scenario: 'interaction', observe: true })
@@ -246,9 +260,9 @@ test('the original Main appends to a running node, accepts its answer and stops 
     assert.equal(stopPeer.toolRequests.length, 0)
     await assert.rejects(access(join(stopPeer.root, 'stopped.txt')))
     assert.equal(stopping.notices.length, 0)
-    assert.deepEqual([...hostWorkerCalls, ...question.hostWorkerCalls, ...stopping.hostWorkerCalls], [])
-    t.diagnostic(JSON.stringify({ mainId, corrected: result.receipt.ticketId, answered: answered.receipt.ticketId,
-      stopped: stopped.receipt.ticketId, nodes: [peer.pid, questionPeer.pid, stopPeer.pid] }))
+    assert.deepEqual(stopping.hostWorkerCalls, [])
+    t.diagnostic(JSON.stringify({ stopped: stopped.receipt.ticketId, node: stopPeer.pid,
+      generation: active.control.assignment.generation, confirmed: stopped.control.stop.cancellationConfirmedAt }))
   })
 
 test('the center delivers each independent node result once and releases one verified joint combination',

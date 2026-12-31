@@ -1,6 +1,10 @@
 export const CAPABILITY_SETTINGS_CSS = `
 .bt-capabilities,.bt-computer-settings{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
 .bt-capabilities form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.bt-extension-request{padding:12px 16px;overflow-wrap:anywhere}
+.bt-extension-request+.bt-extension-request{border-top:1px solid var(--bt-line)}
+.bt-extension-request summary{cursor:pointer;font-weight:550}
+.bt-extension-request[open] summary,.bt-extension-request .bt-ps-description{margin-bottom:10px}
 .bt-capabilities>.bt-ps-actions{justify-content:space-between}
 .bt-capabilities .bt-ps-empty .bt-soft{margin-top:12px}
 .bt-capabilities .bt-ps-row+.bt-ps-row{border-top:1px solid var(--bt-line)}

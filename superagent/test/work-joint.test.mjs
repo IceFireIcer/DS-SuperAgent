@@ -12,7 +12,6 @@ import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import Worktrees from '@deepseek-ai/dsh-experimental-worktree'
 import { createProductHost } from '../dist/index.js'
-import { digest } from '../dist/operation-approval.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { completedToolCount, lastUserText } from './input-support.mjs'
@@ -277,10 +276,11 @@ test('joint release waits for the real two-repository check, recovers partial wr
   const storage = await SqliteStorage.open(join(state, 'work.sqlite'))
   try {
     await storage.transaction('personal', async tx => {
-      const key = 'receipt:' + digest(pushed.operationId)
-      const { externalReceipt, ...operation } = await tx.get('operation-receipt', key)
-      assert.equal(externalReceipt.digest, digest(pushed))
-      await tx.replace('operation-receipt', key, { ...operation, state: 'unknown' })
+      const { items } = await tx.scan('operation-receipt', { after: 'receipt:', limit: 100 })
+      const { id, value } = items.find(row => row.value.operationId === pushed.operationId)
+      const { externalReceipt, ...operation } = value
+      assert.equal(externalReceipt.kind, 'adapter')
+      await tx.replace('operation-receipt', id, { ...operation, state: 'unknown' })
     })
   } finally { await storage.close() }
   git(backend, 'remote', 'remove', 'reviewed')

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Client } from 'pg'
-import { MagpieKeywordMemory, magpieExportBytes, supportedMagpieMemory, type MagpieMemoryService, type KeywordOperation } from './magpie-memory.js'
+import { MagpieKeywordMemory, magpieExportBytes, supportedMagpieMemory, type MagpieMemoryService,
+  type KeywordOperation, type KeywordRun, type KeywordRow as Row } from './magpie-memory.js'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier } from './model.js'
 import type { ProductMemory } from './product-memory.js'
@@ -58,7 +59,6 @@ type Selection = { operation: 'query'; keyword: string; after?: string }
 type Request = Selection & ExternalMemoryScope & {
   serviceId: string; account: string; destination: string; transfer: true; maxBytes: number; maxAttempts: number
 }
-type Row = { scope_key: string; source: string; revision: number; content: string }
 const denied = () => new CoreError('MEMORY_DENIED', 'Review the external service, scope, data and transfer budget again.')
 const unavailable = () => new CoreError('UNAVAILABLE', 'The configured keyword service could not verify this operation.')
 const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex')
@@ -135,11 +135,11 @@ const write = `INSERT INTO public.ds_keyword_memory AS existing (scope_key, sour
   RETURNING scope_key, source, revision, content`
 
 async function withAccount<T>(service: ExternalMemoryService, storage: Storage, instanceId: string,
-  use: (run: (operation: KeywordOperation, args: (string | number)[], revalidate?: () => Promise<void>) => Promise<Row[]>, operations: Selection['operation'][], deletable: boolean) => Promise<T>) {
+  use: (run: KeywordRun, operations: Selection['operation'][], deletable: boolean) => Promise<T>) {
   if (service.method === 'magpie-keyword') {
     const adapter = new MagpieKeywordMemory(service, storage, instanceId)
     await adapter.verify()
-    return use((operation, args, revalidate) => adapter.run(operation, args, revalidate), ['query', 'write'], false)
+    return use(adapter.run.bind(adapter), ['query', 'write'], false)
   }
   const client = new Client({ host: service.host, port: service.port, user: service.account, database: service.database,
     ssl: service.ssl, password: service.password, connectionTimeoutMillis: 5000, statement_timeout: 5000, query_timeout: 6000,

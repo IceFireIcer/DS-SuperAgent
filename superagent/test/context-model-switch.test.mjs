@@ -210,6 +210,39 @@ test('a restarted session requires destination-specific grants and rejects a cha
   assert.equal(calls.length, 2)
 })
 
+test('the same provider and model rebuild once when their URL changes and retain new authorized tools on restart', async t => {
+  const { open, calls, state, grant, evidence } = await fixture(t, options => {
+    const text = lastUserText(options)
+    if (!completedToolCount(options) && text === 'Check the original endpoint.') return toolResponse('inspect', {}, 'old-endpoint')
+    if (!completedToolCount(options) && text === 'Check the new endpoint.') return toolResponse('inspect', {}, 'new-endpoint')
+    return textResponse('Checked.')
+  })
+  const turn = { role: 'main', sessionId: 'same-model', evidence: evidence('main', 'same-model'),
+    tools: [{ name: 'inspect', description: 'Check this endpoint.', parameters: {}, execute: async () => state.baseURL }] }
+  const original = open(remote)
+  const firstURL = state.baseURL
+  await original.run({ ...turn, text: 'Check the original endpoint.' })
+  assert.equal(calls.length, 2)
+  assert.ok(JSON.stringify(calls[1].messages).includes(firstURL))
+  await original.close()
+  state.baseURL = 'https://replacement.invalid/v1'
+  const next = open(remote)
+  const request = { ...turn, text: 'Check the new endpoint.' }
+  await assert.rejects(next.run(request), denied)
+  assert.equal(calls.length, 2)
+  await grant('*')
+  await next.run(request)
+  assert.equal(calls.length, 4)
+  assert.ok(calls.slice(2).every(call => call.endpoint === state.baseURL && call.provider === remote.provider && call.model === remote.model))
+  assert.doesNotMatch(JSON.stringify(calls.slice(2)), /old-endpoint|first[.]invalid/u)
+  assert.match(JSON.stringify(calls.at(-1).messages), /new-endpoint/u)
+  await next.close()
+  await open(remote).run({ ...turn, text: 'Continue the authorized review.' })
+  assert.equal(calls.length, 5)
+  assert.match(JSON.stringify(calls.at(-1).messages), /new-endpoint/u)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1).messages), /old-endpoint|first[.]invalid/u)
+})
+
 test('history permission cannot forward checkpoint facts, tool output or attachments', async t => {
   const { sessions, calls, grant, evidence } = await fixture(t, options => {
     if (options.model === 'wide' && !completedToolCount(options)) return toolResponse('inspect', {}, 'previous-call')

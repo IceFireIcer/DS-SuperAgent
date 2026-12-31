@@ -141,12 +141,7 @@ async function outages(t) {
   assert.equal((await stat(file, { bigint: true })).mtimeNs, before.mtimeNs)
 }
 
-async function takeover(t, stop) {
-  const { directory, peer, proxy } = await fixture(t, stop ? 'before-write' : 'after-write')
-  const setup = await openHost(directory, 'setup')
-  const selection = await register(setup.call, { ...peer, endpoint: proxy.endpoint })
-  await setup.close()
-  // Only the stable node and model identifiers cross IPC. The old and replacement Hosts use the same isolated profile.
+function interruptibleHost(t, directory) {
   const original = fork(new URL(import.meta.url), ['node-host', directory], {
     execArgv: [], windowsHide: true, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
   })
@@ -155,7 +150,17 @@ async function takeover(t, stop) {
     if (original.connected) original.kill('SIGKILL')
     await exit
   })
-  original.send(selection)
+  return { original, exit }
+}
+
+async function takeover(t, stop) {
+  const { directory, peer, proxy } = await fixture(t, stop ? 'before-write' : 'after-write')
+  const setup = await openHost(directory, 'setup')
+  const selection = await register(setup.call, { ...peer, endpoint: proxy.endpoint })
+  await setup.close()
+  // The old and replacement Hosts use the same isolated profile and stable node identities.
+  const { original, exit } = interruptibleHost(t, directory)
+  original.send({ selection })
   await until(() => peer.gates.length, 'an in-flight Worker in the first Host')
   const first = peer.snapshots[0]
   const file = join(peer.root, 'output.txt')
@@ -266,6 +271,7 @@ async function retire(t, revoke) {
     assert.equal(after.history[0].state, 'stopped')
     assert.equal(after.history[0].physicalSessionId, first.physicalSessionId)
     assert.equal(after.selectable, false)
+    assert.equal((await card(call)).control.permissions.canResume, false)
     assert.equal((await call('product-usage')).roles.worker.totalTokens, 18)
   }
   assert.equal(peer.snapshots.filter(entry => entry.operation === 'start').length, 1)
@@ -285,22 +291,7 @@ async function baseline(root) {
   return (await git('rev-parse', 'HEAD')).stdout.trim()
 }
 
-async function handoff(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'node-handoff-'))
-  await mkdir(join(directory, 'workspace'))
-  await mkdir(join(directory, 'data'))
-  const device = environmentId => openWorkerDevice(t, { directory, instanceId, actorId, environmentId,
-    observe: true, scenario: 'handoff-' + environmentId })
-  const source = await device('source')
-  const target = await device('target')
-  const commit = await baseline(source.root)
-  assert.equal(await baseline(target.root), commit)
-  const host = await openHost(directory, 'migration')
-  t.after(async () => { await host.close(); await rm(directory, { recursive: true, force: true }) })
-  const { call } = host
-  const from = await register(call, source)
-  const to = await register(call, target)
-  assert.equal(from.endpoint, to.endpoint)
+async function moveWork(call, directory, { from, to, commit }) {
   const control = (action, expectedRevision) => call('worker-node-control', { commandId: action + '-target',
     action, nodeId: to.nodeId, expectedRevision })
   await control('pause', 1)
@@ -310,35 +301,70 @@ async function handoff(t) {
     return current?.status === 'failed' && current.control.assignment && current
   }, 'a completed source turn before handoff')
   const original = work.control.assignment
-  const first = source.snapshots.find(entry => entry.state === 'completed')
-  assert.equal(original.generation, first.generation)
-  assert.equal(work.executionLocation.id, source.environmentId)
-  const sourceFile = join(source.root, 'output.txt')
+  assert.equal(work.executionLocation.id, 'source')
+  const sourceFile = join(directory, 'source', 'output.txt')
   assert.equal(await readFile(sourceFile, 'utf8'), 'worker result')
   const before = await stat(sourceFile, { bigint: true })
   const address = { workItemId: work.control.workItemId, ticketId: work.control.ticketId, expectedGeneration: original.generation }
-  const move = { ...address, targetEnvironmentId: target.environmentId }
+  const move = { ...address, targetEnvironmentId: 'target' }
   const prepared = await call('work-handoff-prepare', { ...move, commandId: 'prepare' })
   assert.equal(prepared.status, 'prepared', JSON.stringify(prepared.blockers))
   assert.equal(prepared.baseCommit, commit)
   assert.deepEqual(prepared.files.map(file => file.path), ['output.txt'])
-  await copyFile(sourceFile, join(target.root, 'output.txt'))
+  await copyFile(sourceFile, join(directory, 'target', 'output.txt'))
   const verified = await call('work-handoff-verify', { ...address, commandId: 'verify' })
   assert.equal(verified.status, 'verified', JSON.stringify(verified.blockers))
   const request = { ...move, commandId: 'migrate', reason: 'Continue from the verified work copy.' }
   const paused = await call('work-handoff', { ...request, commandId: 'paused-target' })
   assert.equal(paused.state, 'blocked')
   assert.ok(paused.blockers.some(item => item.code === 'target-ineligible'))
-  assert.equal(target.modelRequests.length, 0)
+  const pausedNode = (await call('worker-node-list')).nodes.find(entry => entry.nodeId === to.nodeId)
+  assert.equal(pausedNode.work.length + pausedNode.history.length, 0)
   await control('resume', 2)
   const moved = await call('work-handoff', request)
   assert.equal(moved.state, 'completed', JSON.stringify(moved.blockers))
+  return { request, original, moved, modifiedAt: before.mtimeNs.toString() }
+}
+
+async function handoff(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'node-handoff-'))
+  await mkdir(join(directory, 'workspace'))
+  await mkdir(join(directory, 'data'))
+  const device = environmentId => openWorkerDevice(t, { directory, instanceId, actorId, environmentId,
+    observe: true, scenario: 'handoff-' + environmentId, gate: environmentId === 'target' ? 'after-write' : undefined })
+  const source = await device('source')
+  const target = await device('target')
+  const commit = await baseline(source.root)
+  assert.equal(await baseline(target.root), commit)
+  const setup = await openHost(directory, 'setup')
+  const from = await register(setup.call, source)
+  const to = await register(setup.call, target)
+  await setup.close()
+  assert.equal(from.endpoint, to.endpoint)
+  const { original: child, exit } = interruptibleHost(t, directory)
+  const ready = once(child, 'message')
+  child.send({ migration: { from, to, commit } })
+  const progress = await Promise.race([ready, exit])
+  assert.ok(progress[0]?.moved, 'The original Host must confirm the switch before interruption.')
+  const { request, original, moved, modifiedAt } = progress[0]
+  const first = source.snapshots.find(entry => entry.state === 'completed')
+  assert.equal(original.generation, first.generation)
+  await until(() => target.gates.length, 'the first write on the successor')
+  const destination = join(target.root, 'final.txt')
+  const written = await stat(destination, { bigint: true })
+  child.kill('SIGKILL')
+  await exit
+  await sleep(1400)
+  const replacement = await openHost(directory, 'adopting')
+  t.after(async () => { await replacement.close(); await rm(directory, { recursive: true, force: true }) })
+  const { call } = replacement
   assert.equal((await call('work-handoff', request)).id, moved.id)
+  target.release()
   const result = await until(async () => {
     const current = await card(call)
     return current?.status === 'success' && current
   }, 'delivery on the original Main work card')
-  assert.equal(result.receipt.ticketId, address.ticketId)
+  assert.equal(result.receipt.ticketId, request.ticketId)
   assert.equal(result.executionLocation.id, target.environmentId)
   assert.equal(result.control.assignment.generation, moved.targetGeneration)
   assert.equal(result.control.assignment.sessionId, original.sessionId)
@@ -353,20 +379,24 @@ async function handoff(t) {
   assert.equal(source.toolRequests.filter(entry => entry.name === 'write_file').length, 1)
   assert.equal(target.toolRequests.filter(entry => entry.name === 'write_file').length, 1)
   assert.equal(target.toolRequests.filter(entry => entry.name === 'report_ready').length, 1)
-  assert.equal((await stat(sourceFile, { bigint: true })).mtimeNs, before.mtimeNs)
-  assert.equal(await readFile(join(target.root, 'final.txt'), 'utf8'), 'handoff result')
+  assert.equal((await stat(join(source.root, 'output.txt'), { bigint: true })).mtimeNs, BigInt(modifiedAt))
+  assert.equal((await stat(destination, { bigint: true })).mtimeNs, written.mtimeNs)
+  assert.equal(await readFile(destination, 'utf8'), 'handoff result')
+  assert.ok(target.snapshots.some(entry => entry.operation === 'poll' && BigInt(entry.hostEpoch) > BigInt(successor.hostEpoch)))
   await assert.rejects(access(join(source.root, 'final.txt')), { code: 'ENOENT' })
   const totalTokens = (await call('product-usage')).roles.worker.totalTokens
   assert.equal(totalTokens, 162)
-  t.diagnostic(JSON.stringify({ ticket: address.ticketId, sourcePid: first.pid, sourceSession: first.physicalSessionId,
+  t.diagnostic(JSON.stringify({ ticket: request.ticketId, sourcePid: first.pid, sourceSession: first.physicalSessionId,
     ended: first.endedAt, targetPid: successor.pid, targetSession: successor.physicalSessionId, started: successor.startedAt,
     handoffId: moved.id, totalTokens }))
 }
 
 if (process.argv[2] === 'node-host' && process.send) {
-  const workerNode = once(process, 'message')
+  const command = once(process, 'message')
   const host = await openHost(process.argv[3], 'interrupted')
-  await submit(host.call, (await workerNode)[0])
+  const [{ selection, migration }] = await command
+  if (migration) process.send(await moveWork(host.call, process.argv[3], migration))
+  else await submit(host.call, selection)
 } else {
   const options = { skip: process.platform !== 'linux', timeout: integrationBudget(80_000) }
   test('Main recovers four lost node responses using one physical Worker and the original write', options, outages)
@@ -374,5 +404,5 @@ if (process.argv[2] === 'node-host' && process.send) {
   test('an offline stop during Host takeover fences the old generation before one confirmed successor', options, t => takeover(t, true))
   test('removing a disconnected node only permits cancellation and accounting for the old run', options, t => retire(t, false))
   test('revoking an offline pairing keeps its run unresolved and blocks resumption', options, t => retire(t, true))
-  test('a verified copy authorizes one physical successor on another Linux node', options, handoff)
+  test('a verified copy authorizes one physical successor through another Host takeover on the target node', options, handoff)
 }
