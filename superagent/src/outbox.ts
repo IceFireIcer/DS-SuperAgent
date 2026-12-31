@@ -13,10 +13,12 @@ import type { DeliveryState } from './delivery-state.js'
 import { associatedInput, type WorkInputs } from './work-inputs.js'
 import type { MainSourceHandoff } from './main-source.js'
 import type { FeishuSourceReply } from './feishu-delivery.js'
+import { deliverPeriodicReport } from './periodic-reports.js'
 import { mainResultReply, type MainWorkBrief } from './work-delegation.js'
 import { operationBlockedIn } from './operation-receipts.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { dependencyState } from './work-dependencies.js'
+import { jointDeliveryBlockedIn } from './work-integration.js'
 
 interface MainReplyRecord extends FeishuSourceReply {
   handoffId: string
@@ -75,6 +77,7 @@ export class Outbox {
       return { type: 'unknown', reason: 'READ_ONLY_INSPECTION_UNAVAILABLE' }
     }
     if (effect.payload.type === 'main-source-reply') return this.deliverMainReply(effect, context, reconciling)
+    if (effect.payload.type === 'periodic-report') return deliverPeriodicReport(this.storage, this.instanceId, effect, context, reconciling, this.channel)
     const ticketId = String(effect.payload.ticketId)
     const deliveryId = typeof effect.payload.deliveryId === 'string' ? effect.payload.deliveryId : undefined
     const prepared = await this.storage.transaction(this.instanceId, async transaction => {
@@ -165,6 +168,7 @@ export class Outbox {
   private async dispatchBlocked(tx: AsyncTx, delivery: Delivery, trigger: Work['trigger']) {
     const { ticketId } = delivery
     if (delivery.purpose === 'result' && (await dependencyState(tx, ticketId)).blocked) return true
+    if (delivery.purpose === 'result' && await jointDeliveryBlockedIn(tx, ticketId, true)) return true
     if (await isExecutionPaused(tx, { ticketId }) || await operationBlockedIn(tx, ticketId)) return true
     const sources = new Set([trigger.source.sourceInstanceId, delivery.destination.sourceInstanceId])
     for (const id of sources) {

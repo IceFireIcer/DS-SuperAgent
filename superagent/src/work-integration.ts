@@ -1,0 +1,102 @@
+import { canonicalJson } from './commands.js'
+import { isExecutionPaused } from './execution-pauses.js'
+import { CoreError, triggerDeliveryTarget, type Work } from './model.js'
+import { operationBlockedIn } from './operation-receipts.js'
+import { resultReviewVersion } from './result-review.js'
+import type { AsyncTx } from './storage.js'
+import { checkpointBasis } from './work-checkpoints.js'
+import type { MainWorkBrief, MainWorkItem } from './work-delegation.js'
+import type { ReadyReport } from './execution.js'
+import { digest, git, readContent, repository } from './worktree-files.js'
+import type { WorktreeBaseline } from './worktree.js'
+
+export interface JointPlan {
+  workBriefId: string
+  joinId: string
+  memberIds: string[]
+  release?: {
+    reviewId: string
+    approvalId: string
+    version: string
+    audience: string
+    roots: { baselineId: string; version: string; paths: string[] }[]
+  }
+}
+
+export async function bindJointPlanIn(tx: AsyncTx, brief: MainWorkBrief, items: MainWorkItem[]) {
+  if (!brief.delivery) return
+  const byRef = new Map(items.filter(item => item.ref).map(item => [item.ref, item.id]))
+  const memberIds = brief.delivery.memberRefs.map(ref => byRef.get(ref))
+  const joinId = byRef.get(brief.delivery.joinRef)
+  if (!joinId || memberIds.some(id => !id) || new Set([...memberIds, joinId]).size !== memberIds.length + 1) {
+    throw new CoreError('INVALID_INPUT', 'Choose distinct accepted members and one joining item.')
+  }
+  const plan: JointPlan = { workBriefId: brief.id, joinId, memberIds: memberIds as string[] }
+  const existing = await tx.get<JointPlan>('work-joint', brief.id)
+  if (!existing) await tx.insert('work-joint', brief.id, plan)
+  else if (existing.joinId !== joinId || canonicalJson(existing.memberIds) !== canonicalJson(memberIds)) {
+    throw new CoreError('IDENTITY_CONFLICT', 'The accepted joint delivery plan changed.')
+  }
+}
+
+export async function currentResultIn(tx: AsyncTx, brief: MainWorkBrief, itemId: string) {
+  const link = await tx.get<{ ticketId: string; workBriefId: string; workItemId: string }>('work-item-ticket', itemId)
+  const basis = link && await checkpointBasis(tx, link.ticketId)
+  if (!link || link.workBriefId !== brief.id || link.workItemId !== itemId || basis?.item?.id !== itemId
+    || basis.item.workBriefId !== brief.id || basis.ticket.constraint || basis.trigger.eventId !== brief.sourceEventId
+    || basis.trigger.source.actorId !== brief.authorization.actorId || basis.trigger.source.sourceInstanceId !== brief.authorization.sourceInstanceId
+    || basis.assignment?.state !== 'ended' || basis.intent.reason !== 'ready-report' || basis.intent.state !== 'ready'
+    || await isExecutionPaused(tx, { ticketId: link.ticketId }) || await operationBlockedIn(tx, link.ticketId)) return
+  const report = await tx.get<ReadyReport>('report', link.ticketId)
+  if (!report || report.kind !== 'ready' || report.ticketId !== link.ticketId || report.assignmentId !== basis.assignment.id
+    || report.directionVersion !== basis.directionVersion || report.sessionId !== basis.assignment.sessionId) return
+  const version = digest([basis.targetVersion, basis.directionVersion, basis.assignment.generation,
+    basis.assignment.environment ?? null, report.id, resultReviewVersion(report), basis.item.acceptanceCriteria])
+  return { basis, report, version, item: basis.item, assignment: basis.assignment }
+}
+
+export async function jointVersionIn(tx: AsyncTx, brief: MainWorkBrief, plan: JointPlan) {
+  const versions: string[] = []
+  for (const itemId of [...plan.memberIds, plan.joinId]) {
+    const proof = await currentResultIn(tx, brief, itemId)
+    if (!proof) return
+    versions.push(proof.version)
+  }
+  return digest([brief.id, brief.mainId, brief.authorization, versions])
+}
+
+export async function targetVersion(root: string, paths: string[]) {
+  const index = (await git(root, ['ls-files', '--stage', '-z'])).toString('base64')
+  const files = []
+  for (const path of paths) {
+    const file = await readContent(root, path)
+    files.push([path, file?.sha256 ?? null, file?.executable ?? null])
+  }
+  return digest([await repository(root), index, files])
+}
+
+// A reference to a different delegation never turns that producer into a member of this delivery.
+export async function jointDeliveryBlockedIn(tx: AsyncTx, ticketId: string, inspectFiles = false) {
+  const link = await tx.get<{ workBriefId: string; workItemId: string }>('work-ticket', ticketId)
+  if (!link) return false
+  const plan = await tx.get<JointPlan>('work-joint', link.workBriefId)
+  if (!plan) return false
+  if (plan.memberIds.includes(link.workItemId)) return true
+  if (plan.joinId !== link.workItemId) return false
+  const release = plan.release
+  if (!release) return true
+  const brief = await tx.get<MainWorkBrief>('work-brief', link.workBriefId)
+  const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+  const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+  if (!brief?.delivery || !trigger || digest(triggerDeliveryTarget(trigger)) !== release.audience
+    || await jointVersionIn(tx, brief, plan) !== release.version) return true
+  const review = await tx.get<{ passed: boolean; jointVersion?: string }>('work-verification', release.reviewId)
+  if (!review?.passed || review.jointVersion !== release.version) return true
+  for (const root of release.roots) {
+    const baseline = await tx.get<WorktreeBaseline>('worktree-baseline', root.baselineId)
+    if (baseline?.state !== 'active' || baseline.actorId !== brief.authorization.actorId
+      || baseline.sourceInstanceId !== brief.authorization.sourceInstanceId) return true
+    if (inspectFiles && await targetVersion(baseline.source.root, root.paths).catch(() => undefined) !== root.version) return true
+  }
+  return false
+}

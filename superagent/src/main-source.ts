@@ -10,6 +10,7 @@ import { sourceAttachmentView, type ProductAttachmentView, type SourceAttachment
 export type MainSourceHandoffState = 'pending' | 'presented' | 'delegated' | 'discarded'
 
 export interface MainSourceHandoff {
+  goal?: import('./goal-scope.js').GoalStep
   id: string
   version: 1
   instanceId: string

@@ -2,7 +2,7 @@ import type { ContextObservations } from './context-observations.js'
 import type { ContextPressureInput } from './context-pressure.js'
 import { installAgentTools } from './native-tool-registry.js'
 import { renderRoleInstructions } from './instruction-history.js'
-import { foldSurface } from '@deepseek-ai/dsh-session-store'
+import { foldSurface, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { contextEndpoint, RoleContextAccess } from './role-context.js'
 import { WorkerModelRouting, type PoolRequest } from './worker-model-pool.js'
 import { prepareContextRecall } from './context-recall.js'
@@ -16,6 +16,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { aborted, isDeepStrictEqual } from 'node:util'
 import type { Agent, AgentHandle, AgentOptions } from '@deepseek-ai/dsh-agent'
+import type { CreatedWorktree } from '@deepseek-ai/dsh-experimental-worktree'
 import { MessageId, ReasoningEffortId, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed, SessionId, SessionLogOffset, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistenceNotFoundError, type SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
@@ -397,6 +398,38 @@ export class NativeSessions {
   async persistedSession(sessionId: string) {
     const snapshot = await this.context.get('sessionPersistence')?.stat(SessionId(sessionId))
     return snapshot && this.sessionMetadata(snapshot)
+  }
+
+  worktreeAvailable() { return Boolean(this.context.get('worktrees')) }
+
+  // The durable creator Session owns the checkout. A same-named branch is never proof of ownership.
+  async createWorktree(sessionId: string, root: string, name: string, commit: string, restore?: CreatedWorktree) {
+    const service = this.context.get('worktrees')
+    if (!service) throw new CoreError('WORKTREE_UNAVAILABLE', 'Enable the DSH worktree service or queue writes in the original directory.')
+    const id = SessionId(sessionId)
+    const persisted = await this.context.sessionPersistence.stat(id)
+    if (persisted && (persisted.header.parentSession || persisted.header.cwd !== root)) {
+      throw new CoreError('WORKTREE_CHANGED', 'The recorded worktree owner changed. Review the retained checkout.')
+    }
+    const handle = persisted ? await this.context.agents.resume({ resumeSessionId: id })
+      : await this.context.agents.create({ sessionId: id, meta: { cwd: root } })
+    try {
+      const creation = (await handle.agent.session.readEvents()).map(pluginRecordOf)
+        .find(event => event?.type === 'plugin:worktree/created' && handle.agent.session.isOwnSeq(event.seq))
+      const owned = creation ? (await import('@deepseek-ai/dsh-experimental-worktree')).createdWorktreeSchema.parse(creation.data) : undefined
+      if (owned && (owned.repositoryRoot !== root || owned.branch !== name || owned.baseCommit !== commit)) {
+        throw new CoreError('WORKTREE_CHANGED', 'The DSH creation receipt belongs to a different checkout.')
+      }
+      if (restore) {
+        if (!owned || owned.path !== restore.path) throw new CoreError('WORKTREE_CHANGED', 'Restore needs the original DSH creation receipt.')
+        await service.restore(handle.agent, owned)
+      }
+      const result = owned ?? await service.create(handle.agent, { name, from: commit })
+      if (!await this.context.sessions.flush(handle.agent.session)) {
+        throw new CoreError('PERSISTENCE_REQUIRED', 'The worktree creation receipt is unconfirmed. Retain the directory for review.')
+      }
+      return result
+    } finally { await handle.dispose() }
   }
 
   private async sessionMetadata(snapshot: SessionPersistenceSnapshot) {

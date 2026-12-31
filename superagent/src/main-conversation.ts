@@ -15,6 +15,8 @@ import type { AsyncTx, Storage } from './storage.js'
 import type { RoleProfile } from './config.js'
 import type { ContextRef } from './context.js'
 import { planFields, planInstructions, planReferences } from './work-dependencies.js'
+import { workPlanOptions, type WorkPlanOptions } from './work-plan-options.js'
+import { previewTemplateIn, type TemplateSelection, type TemplatePlan } from './work-templates.js'
 import type { MainWorkCard, MainWorkFollowUpView, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
 import type { MainSourceHandoff, MainSourceView } from './main-source.js'
 import { authorizedScheduleEvent } from './product-schedules.js'
@@ -88,7 +90,8 @@ export interface MainCorrection {
   mode: 'pending' | 'same-turn' | 'followup'
   firstRequest?: StepReceipt
 }
-interface MainCommand {
+interface MainCommand extends WorkPlanOptions {
+  template?: TemplatePlan
   fingerprint: string
   workerProfiles?: WorkerSelections
   asyncAcceptance?: true
@@ -175,7 +178,8 @@ export interface MainHealth {
 }
 export interface MainAddress { instanceId: string; conversationId?: string }
 export interface MainInputAddress extends MainAddress { commandId: string; clientId?: string }
-export interface MainSend extends MainInputAddress { workspaceId?: string; projectId?: string; text: string; environmentId?: string; expectedPairedAt?: number; target?: ExecutionTarget;
+export interface MainSend extends MainInputAddress, WorkPlanOptions { workspaceId?: string; projectId?: string; text: string; environmentId?: string; expectedPairedAt?: number; target?: ExecutionTarget;
+  template?: TemplateSelection
   workerProfiles?: WorkerSelections
   work?: Pick<WorkDirectionCommand, 'workItemId' | 'ticketId' | 'expectedTicketVersion' | 'expectedGeneration'>
   attachments?: string[]; nativeRequestId?: SessionRequestId; mode?: MainCommand['mode']; replyTo?: string }
@@ -1180,7 +1184,7 @@ export class MainConversation {
         identifier(request.work.ticketId, 'ticketId')
         if (request.work.expectedTicketVersion === undefined) throw new CoreError('INVALID_INPUT', 'Choose the current Ticket version.')
       }
-      if (request.environmentId || request.attachments || request.workerProfiles || request.target || request.workspaceId
+      if (request.environmentId || request.attachments || request.workerProfiles || request.delivery || request.isolation || request.target || request.workspaceId
         || request.projectId || request.nativeRequestId) throw new CoreError('INVALID_INPUT', 'Correct a reply using its message ID and text.')
     } else if (request.work !== undefined || request.replyTo !== undefined || request.mode !== undefined && !['queue', 'steer'].includes(request.mode)) {
       throw new CoreError('INVALID_INPUT', 'Choose queue, steer or correct for this Main input.')
@@ -1189,12 +1193,21 @@ export class MainConversation {
       || !request.text.trim() && !request.attachments?.length) throw new CoreError('INVALID_INPUT', 'Send text or an authorized attachment within the Main message limit.')
     if (request.attachments !== undefined && (!Array.isArray(request.attachments) || request.attachments.length > 10
       || request.attachments.some(id => typeof id !== 'string'))) throw new CoreError('INVALID_INPUT', 'Choose at most ten attachment references.')
-    if (request.workerProfiles !== undefined && request.clientId) {
+    if ((request.workerProfiles !== undefined || request.delivery !== undefined || request.isolation !== undefined) && request.clientId) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Choose Worker Profiles in the local Main conversation.')
     }
     const workerProfiles = structuredClone(request.workerProfiles)
+    const selection = structuredClone(request.template)
+    if (selection !== undefined && (request.clientId || request.nativeRequestId || request.mode === 'correct'
+      || !request.projectId || !request.workspaceId || !request.environmentId || !request.target || request.target === 'auto'
+      || request.delivery || selection?.confirmed !== true)) {
+      throw new CoreError('GRANT_DENIED', 'Confirm the selected template revision, explicit project, execution target and budget in the local Main conversation.')
+    }
+    const planOptions = workPlanOptions(request)
     const fingerprint = createHash('sha256').update(canonicalJson([request.instanceId, request.text, request.attachments ?? [],
       ...(workerProfiles === undefined ? [] : [{ workerProfiles }]),
+      ...(selection === undefined ? [] : [{ template: selection }]),
+      ...(Object.keys(planOptions).length ? [planOptions] : []),
       ...(request.environmentId === undefined ? [] : [request.environmentId]),
       ...(request.target === undefined ? [] : [request.target]),
       ...(request.clientId === undefined ? [] : [request.clientId]),
@@ -1266,6 +1279,8 @@ export class MainConversation {
         if (!environmentId) throw new CoreError('ENVIRONMENT_DENIED', 'Choose an authorized directory for this Worker Profile.')
         await validateWorkerSelections(root, workerProfiles)
       }
+      const template = selection && await previewTemplateIn(root, selection, request.text, workspace, workerProfiles, this.source.hostCapabilities)
+      if (template?.gaps.length) throw new CoreError('TEMPLATE_REQUIREMENTS', 'Resolve these requirements before sending. ' + template.gaps.join(', '))
       const references = request.attachments?.length ? await this.attachments?.resolve(tx, { instanceId: this.instanceId,
         actorId: this.source.actorId, ...(request.clientId ? { clientId: request.clientId } : {}),
         environmentId: environmentId ?? '', ids: request.attachments }) : undefined
@@ -1285,7 +1300,8 @@ export class MainConversation {
         ...(retryFailed ? {} : { asyncAcceptance: true }),
         inputDigest: createHash('sha256').update(request.text.trim()).digest('hex'), status: 'queued', updatedAt: Date.now(),
         environmentId, target, ...(workspace ? { workspace } : {}),
-        ...(workerProfiles ? { workerProfiles } : {}),
+        ...(workerProfiles ? { workerProfiles } : {}), ...planOptions,
+        ...(template ? { template: template.plan, ...(template.plan.delivery ? { delivery: template.plan.delivery } : {}) } : {}),
         ...(expectedPairedAt === undefined ? {} : { expectedPairedAt }),
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
         ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
@@ -1545,6 +1561,9 @@ export class MainConversation {
       ...this.referencedProgress(binding, command, originalUserText),
       { name: 'delegate_work', description: 'Create one durable WorkBrief for one to four independent items on the execution target selected by the user. Give every item a clear goal, strict constraints and observable acceptance criteria. When attachments are present, assign their exact IDs to each item with attachmentIds; an item without attachments uses an empty array. Set capabilities to browser, mcp or office when the request requires one. Use pathGrants only for exact absolute paths and operations the user explicitly authorized for this task; never infer or expand them, and ask before adding access that the user has not granted. The Router cannot expand these grants. The Router decides and establishes the Tickets; this tool does not mean any Worker started or completed.'
           + planInstructions
+          + (command.template ? ' Delegate the following user-confirmed template steps unchanged. Keep this order and use only the granted capabilities. ' + JSON.stringify(command.template.items) : '')
+          + (command.delivery ? ' Preserve these user-selected joint delivery item references exactly and include all branch items plus the joining item. ' + JSON.stringify(command.delivery) : '')
+          + (command.isolation?.byRef ? ' Preserve these item references for the user-selected repository baselines. ' + JSON.stringify(Object.keys(command.isolation.byRef)) : '')
           + (command.workerProfiles ? ' Preserve the requested item order. The user selected a Worker Profile for item ' + command.workerProfiles.length + '. If the request has fewer items, ask the user to clarify before delegating.' : '')
           + (command.attachmentIds?.length ? ` Available attachments: ${JSON.stringify(command.attachmentIds.map((id, index) => ({ id, name: command.assets?.[index]?.name ?? '' })))}.` : ''),
         parameters: delegationParameters,
@@ -1552,7 +1571,7 @@ export class MainConversation {
           const work = this.work?.()
           const target = command.target ?? 'local-only'
           if (!work || target === 'local-only' && !command.environmentId) return JSON.stringify({ status: 'rejected', code: 'DELEGATION_UNAVAILABLE', ticketCreated: false, message: 'No authorized execution target was selected for this input; no work was started.' })
-          const items = Array.isArray(args.items) ? args.items.map(item => {
+          const items = command.template?.items ?? (Array.isArray(args.items) ? args.items.map(item => {
             const value = item && typeof item === 'object' ? item as Record<string, unknown> : {}
             return {
               goal: value.goal,
@@ -1561,7 +1580,7 @@ export class MainConversation {
               ...(value.attachmentIds === undefined ? {} : { attachmentIds: value.attachmentIds }),
               ...planReferences(value),
             }
-          }) as MainWorkIntent[] : undefined
+          }) as MainWorkIntent[] : undefined)
           if (command.assets?.length && items && items.length > 1
             && items.some(item => !Array.isArray(item.attachmentIds))) {
             return JSON.stringify({ status: 'rejected', code: 'ATTACHMENT_SCOPE_AMBIGUOUS', ticketCreated: false,
@@ -1569,7 +1588,8 @@ export class MainConversation {
           }
           await checkAttachments()
           await this.checkAutomation(binding)
-          const capabilities = validateRequiredCapabilities(args.capabilities)
+          if (command.template && args.pathGrants !== undefined) throw new CoreError('GRANT_DENIED', 'Use the reviewed destination Environment for this template.')
+          const capabilities = command.template?.capabilities ?? validateRequiredCapabilities(args.capabilities)
           const content = command.content?.filter(block => block.type !== 'text')
           if (command.attachmentIds?.length && (command.assets?.length !== command.attachmentIds.length
             || content?.length !== command.attachmentIds.length)) {
@@ -1584,6 +1604,8 @@ export class MainConversation {
             ...(items ? { items } : { goal: args.goal ?? '', constraints: args.constraints ?? '', acceptanceCriteria: args.acceptanceCriteria ?? '' }),
             configurationRevision, target, ...(capabilities?.length ? { capabilities } : {}),
             ...(command.workerProfiles ? { workerProfiles: command.workerProfiles } : {}),
+            ...(command.template ? { template: { id: command.template.id, revision: command.template.revision, budget: command.template.budget } } : {}),
+            ...workPlanOptions(command),
             ...(args.pathGrants === undefined ? {} : { pathGrants: args.pathGrants }),
             ...(command.workspace ? { workspace: command.workspace } : {}),
             ...(command.expectedPairedAt === undefined ? {} : { expectedPairedAt: command.expectedPairedAt }),
@@ -1714,7 +1736,9 @@ export class MainConversation {
         const workspace = await this.checkAutomation(binding, true, handoff)
         const attachments = handoff.attachments?.map(({ id, asset, content }) => ({ id, asset,
           ...(content.type === 'image' ? { image: content.attachment } : {}) }))
-        const capabilities = validateRequiredCapabilities(args.capabilities)
+        const capabilities = handoff.goal ? [] : validateRequiredCapabilities(args.capabilities)
+        const selection = handoff.goal ? { items: [handoff.goal.intent] }
+          : items ? { items } : { goal: args.goal ?? '', constraints: args.constraints ?? '', acceptanceCriteria: args.acceptanceCriteria ?? '' }
         const brief = await work.create({
           commandId: `main-source-work:${handoff.id}`,
           mainId: binding.mainId,
@@ -1725,7 +1749,7 @@ export class MainConversation {
           sourceHandoffId: handoff.id,
           ...(workspace ? { workspace, environmentId: workspace.environmentId, target: workspace.target } : {}),
           ...(attachments?.length ? { attachments, environmentId: handoff.environmentId } : {}),
-          ...(items ? { items } : { goal: args.goal ?? '', constraints: args.constraints ?? '', acceptanceCriteria: args.acceptanceCriteria ?? '' }),
+          ...selection,
           configurationRevision, ...(capabilities?.length ? { capabilities } : {}),
         })
         return JSON.stringify(await work.query(binding.mainId, { workBriefId: brief.id }))
@@ -1855,7 +1879,8 @@ export class MainConversation {
               ...(handoff.attachments ? { attachments: handoff.attachments.map(({ id, name, kind }) => ({ id, name, kind })) } : {}),
             })}`
         const result = await this.sessions!.run({ role: 'main', sessionId: prepared.sessionId, messageId: prepared.turnMessageId, signal,
-          usageScope: { lane: 'background', ...(workspace ? { workspaceId: workspace.workspaceId, projectId: workspace.projectId } : {}) },
+          usageScope: { lane: 'background', ...(workspace ? { workspaceId: workspace.workspaceId, projectId: workspace.projectId } : {}),
+            ...(handoff.goal ? { goalId: handoff.goal.goalId } : {}) },
           ...(!fromIm ? { evidence: this.mainEvidence(binding) } : {}), phase: 'source',
           timeoutMs: 15_000, requireExisting: !!workspace || !fromIm && prepared.sessionGeneration > 0,
           ...(workspace ? { cwd: workspace.directory } : {}),

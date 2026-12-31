@@ -7,6 +7,7 @@ import type { WorkerProfile } from './worker-profiles.js'
 import type { ProfileResume } from './work-inputs.js'
 import type { builtinPlugins } from './builtin-plugin-settings.js'
 import { CapabilityLifecycle } from './capability-lifecycle.js'
+import { ExtensionInstallations, type ExtensionInstaller } from './extension-installation.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { authorizationRevision, matches, planCapabilities, policyOf, type Capability, type CapabilityGrant, type ScopeChange,
@@ -60,10 +61,13 @@ export const capabilityFields = {
   'capability-request': extensionRequestFields,
   'capability-request-list': ['instanceId'],
   'capability-request-review': [...appFields, 'approved'],
+  'capability-request-install': appFields,
+  'capability-request-verify': appFields,
+  'capability-request-enable': appFields,
   'capability-request-stage': [...appFields, 'stage', 'completed'],
 } as const
 
-interface ExtensionRequest {
+export interface ExtensionRequest {
   work?: { mainId: string; workItemId: string; ticketId: string; actorId: string; attentionId: string; capabilityId: string; revision?: number }
   id: string
   instanceId: string
@@ -98,7 +102,9 @@ function extensionRequest(value: Record<string, unknown>, instanceId: string): E
     purpose: text(value.purpose, 'an extension purpose', 4096), environment: text(value.environment, 'an execution environment', 512),
     permissions, requiresRestart: value.requiresRestart, decision: 'pending',
     stages: { installation: 'blocked', enablement: 'pending', resourceGrant: 'pending', actionGrant: 'pending' },
-    blocker: 'The public DSH plugin inventory exposes list only. An authorized provider install and verification API is required.',
+    blocker: candidate.kind === 'agent-plugin'
+      ? 'Review this exact Profile bundle, then request installation through the public DSH plugin manager.'
+      : 'A verified provider install and activation API for this capability is required. The DSH bundle installer accepts Profile bundles only.',
     createdAt: now, updatedAt: now }
 }
 
@@ -288,9 +294,12 @@ async function memberships(tx: AsyncTx, scope: CapabilityRuntimeScope) {
 }
 
 export class CapabilityLibrary {
+  private readonly installations: ExtensionInstallations
   constructor(private readonly storage: Storage, private readonly instanceId: string,
     private readonly assertHost: (tx: AsyncTx) => Promise<void>, private readonly credentials?: WorkerMcpBinding['credentials'],
-    private readonly inventory?: PluginInventory) {}
+    private readonly inventory?: PluginInventory, manager: () => ExtensionInstaller | undefined = () => undefined) {
+    this.installations = new ExtensionInstallations(storage, instanceId, assertHost, manager)
+  }
 
   private async catalog(tx: AsyncTx) {
     const rows: StoredCapability[] = []
@@ -619,6 +628,9 @@ export class CapabilityLibrary {
     if (action.startsWith('capability-request') && summaryOnly) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Extension requests require the local product window.')
     }
+    if (action === 'capability-request-install') return this.installations.dispatch('install', payload)
+    if (action === 'capability-request-verify') return this.installations.dispatch('verify', payload)
+    if (action === 'capability-request-enable') return this.installations.dispatch('enable', payload)
     if (action === 'capability-request-list') {
       return this.storage.transaction(this.instanceId, async tx => {
         const requests: ExtensionRequest[] = []
@@ -665,7 +677,7 @@ export class CapabilityLibrary {
             }
             if (result.decision !== 'approved') throw new CoreError('GRANT_DENIED', 'Review the extension request before recording a stage.')
             if (result.stages.installation !== 'complete') throw new CoreError('UNAVAILABLE', result.blocker)
-            result.stages[payload.stage as 'enablement' | 'resourceGrant' | 'actionGrant'] = 'complete'
+            throw new CoreError('GRANT_DENIED', 'Verify enablement through the provider. Use the resource and action permission settings for additional grants.')
           }
         }
         if (create) await tx.insert('capability-command', extensionRequestKey(result.id), { fingerprint: 'extension-request-record', result } satisfies ExtensionReceipt)

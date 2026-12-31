@@ -7,6 +7,8 @@ import { isExecutionPaused } from './execution-pauses.js'
 import { dependencyState, revisePlan, type PlanRevisionRequest } from './work-dependencies.js'
 import type { UsageBudgets } from './usage-budgets.js'
 import { readWorkCheckpoints, recordWorkCheckpoint } from './work-checkpoints.js'
+import { ProductWorktrees, type WorktreeEndpoint } from './worktree.js'
+import { jointDeliveryBlockedIn } from './work-integration.js'
 import type { SourceClassificationOptions } from './source-classification.js'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { CoreError, identifier, triggerDeliveryTarget, type CommandRecord, type DesktopSource, type EventRecord, type IntakePolicy, type Receipt, type RecordKind, type Source, type SubmitRequest, type Work } from './model.js'
@@ -107,6 +109,9 @@ import { readWorkBoard, type WorkBoardRequest } from './work-board.js'
 import { MainSourceHandoffs, type MainSourceDeliveryPage, type MainSourceDeliveryView, type MainSourceHandoff, type MainSourceView } from './main-source.js'
 import { ensureAutomation, linkAutomationTicketIn, requireAutomationIn, type AutomationGuard, type AutomationOwner } from './automation-main.js'
 import { automationTarget, type AutomationTarget } from './product-workspaces.js'
+import { goalActiveIn } from './goal-scope.js'
+import { ProductGoals, type GoalRound } from './product-goals.js'
+import { PeriodicReports } from './periodic-reports.js'
 import { ProductSchedules, authorizedScheduleEvent, currentOccurrenceIn, scheduledOccurrenceKey, type ScheduleFamily,
   type ProductSchedule, type ScheduleCreate, type ScheduleTarget, type ScheduledOccurrence } from './product-schedules.js'
 import type { ProactiveWorkRecord } from './proactive-work.js'
@@ -164,8 +169,11 @@ export class Engine {
   private readonly workDelegation?: WorkDelegation
   private readonly runtimeBoard?: Pick<WorkDelegation, 'boardPage'>
   private readonly workObservations: WorkObservations | undefined
+  readonly worktrees: ProductWorktrees
   private readonly mainSources: MainSourceHandoffs
   private readonly schedules: ProductSchedules
+  private readonly goals: ProductGoals
+  private readonly periodicReports: PeriodicReports
   private readonly memory: ProductMemory
   private readonly slots: Slots | undefined
   private readonly jobs: Jobs | undefined
@@ -433,6 +441,14 @@ export class Engine {
       : { ...effectsOptions, owner: effectsOptions.owner ?? source.sourceInstanceId })
     this.configureEffectsGate()
     this.deliveries = new Deliveries(storage, instanceId, this.effects, Date.now)
+    const goalOptions: import('./product-goals.js').GoalOptions = {
+      ensure: (target, guard) => this.ensureAutomationMain(target, guard),
+      authorizeIn: (tx, owner) => this.automationOwnerIn(tx, owner),
+      canReadTicket: trigger => this.canReadTicket(trigger), deliveries: this.deliveries,
+    }
+    this.goals = new ProductGoals(storage, instanceId, source.actorId, source.sourceInstanceId, goalOptions)
+    this.periodicReports = new PeriodicReports(storage, instanceId, source.actorId,
+      { ...goalOptions, usage: this.productUsage, effects: this.effects, board: () => this.workBoardOptions() })
     this.inputs = new WorkInputs(storage, instanceId, this.source, this.sourceEvents, (tx, request) => this.effects.enqueue(tx, request), Date.now,
       async (tx, event) => await this.imSourceAuthority?.(tx, event) ?? false)
     this.outbox = new Outbox(storage, instanceId, this.deliveries, this.sourceEvents, this.deliveryState, this.inputs, deliveryOptions.channel)
@@ -455,6 +471,8 @@ export class Engine {
       (tx, eventId, evaluationId) => this.inputs.consumeRequeue(tx, eventId, evaluationId),
       (tx, eventId, evaluationId) => this.inputs.releaseRequeue(tx, eventId, evaluationId)) : undefined
     this.environments = [...environments]
+    this.worktrees = new ProductWorktrees(storage, instanceId, source, sessions, this.environments,
+      environment => this.registerWorkDirectory(environment), tx => this.assertHostAdmissionIn(tx))
     if (new Set(environments.map(environment => environment.config.id)).size !== environments.length) throw new CoreError('INVALID_CONFIG', 'Local Environment IDs must be unique within an Engine.')
     this.slots = sessions ? new Slots(storage, instanceId, randomUUID(), slotOptions, Date.now) : undefined
     const jobRuntimeToken = randomUUID()
@@ -502,6 +520,7 @@ export class Engine {
         environmentKind: id => this.environments.find(candidate => candidate.config.id === id
           && candidate.config.instanceId === instanceId && candidate.config.allowedActorIds.includes(source.actorId))?.kind,
         createTicket: (brief, item, binding) => this.createDelegatedWorkItem(brief, item, binding),
+        validateBaselineIn: (tx, id, environmentId) => this.worktrees.validateIn(tx, id, environmentId),
         readTicket: async ticketId => {
           const { conversation, ticket: currentTicket, deliveries } = await this.conversationSnapshot(ticketId, mode)
           const submitted = conversation.reports[0]
@@ -1017,9 +1036,34 @@ export class Engine {
       return { sourceEventId: event.id, source: event.source, authorId: event.authorId, eventId: event.objectId,
         ...(event.threadId ? { threadId: event.threadId } : {}), nativeVersion: event.version, reference: handoff.reference }
     }) : undefined
+    const byRef = brief.isolation?.byRef
+    const override = item.ref && byRef && Object.hasOwn(byRef, item.ref) ? byRef[item.ref] : undefined
+    const baselineId = override ?? brief.isolation?.baselineId
+    const parentId = override ? undefined : brief.environmentId
+    const authorize = async (tx: AsyncTx) => {
+      if (binding) {
+        const state = await tx.get<import('./work-delegation.js').WorkRouterSessionState>('work-router-state', binding.routerSessionId)
+        if (!state || state.sessionId !== binding.sessionId || state.generation !== binding.generation || state.pendingHandoffId) {
+          throw new CoreError('STALE_ROUTER', 'This Router generation no longer has scheduling authority.')
+        }
+      }
+      await this.sourceEvents.requireDirectMode(tx)
+      await this.assertHostAdmissionIn(tx)
+      if (await isExecutionPaused(tx, { workBriefId: brief.id, workItemId: item.id })) {
+        throw new CoreError('EXECUTION_PAUSED', 'Resume this work before establishing its Ticket.')
+      }
+      if (brief.workspace) await this.workspaces?.assertCurrentIn(tx, brief.workspace)
+      await assertExpectedPairingIn(tx, this.workspaces, brief)
+      if (baselineId) await this.worktrees.validateIn(tx, baselineId, parentId)
+    }
+    let environmentId = brief.environmentId
+    if (baselineId) {
+      await this.storage.transaction(this.instanceId, authorize)
+      environmentId = (await this.worktrees.ensureForItem(baselineId, item.id, parentId)).config.id
+    }
     const trigger: Work['trigger'] = { id: triggerId, instanceId: this.instanceId, source, eventId: brief.sourceEventId,
       text, ...(brief.workspace ? { workspace: brief.workspace } : {}),
-      ...(brief.environmentId ? { environmentId: brief.environmentId } : {}), target: brief.target ?? 'local-only',
+      ...(environmentId ? { environmentId } : {}), target: brief.target ?? 'local-only',
       ...(brief.expectedPairedAt === undefined ? {} : { expectedPairedAt: brief.expectedPairedAt }),
       targetSource: brief.environmentId ? 'explicit' : 'ticket',
       ...(brief.pathGrants?.length ? { pathGrants: structuredClone(brief.pathGrants), pathGrantVersion: 1 } : {}),
@@ -1028,27 +1072,16 @@ export class Engine {
     const commandId = `main-work-ticket:${brief.id}:${item.id}`
     const fingerprint = `sha256:main-work-item-${brief.attachments ? 'v2' : 'v1'}:${createHash('sha256').update(canonicalJson([
       this.instanceId, source, brief.sourceEventId, item.id, item.goal, item.constraints, item.acceptanceCriteria,
-      brief.environmentId ?? null, brief.target ?? 'local-only', brief.capabilities ?? [],
+      environmentId ?? null, brief.target ?? 'local-only', brief.capabilities ?? [],
+      ...(baselineId ? [{ baselineId }] : []), ...(brief.delivery ? [brief.delivery] : []),
       deliveryOrigin?.sourceEventId ?? null, ...(brief.workspace ? [brief.workspace] : []), ...(brief.attachments ? [item.attachmentIds, resources, images] : []),
       ...(brief.pathGrants?.length ? [brief.pathGrants] : []),
       ...(brief.expectedPairedAt === undefined ? [] : [{ expectedPairedAt: brief.expectedPairedAt }]),
     ])).digest('hex')}`
     return commandTransaction(this.storage, this.instanceId, async transaction => {
-      if (binding) {
-        const state = await transaction.get<import('./work-delegation.js').WorkRouterSessionState>('work-router-state', binding.routerSessionId)
-        if (!state || state.sessionId !== binding.sessionId || state.generation !== binding.generation || state.pendingHandoffId) {
-          throw new CoreError('STALE_ROUTER', 'This Router generation no longer has scheduling authority.')
-        }
-      }
-      await this.sourceEvents.requireDirectMode(transaction)
+      await authorize(transaction)
       const existing = await transaction.get<CommandRecord>('command', commandId)
       if (existing) return this.replay(existing, fingerprint, 'command')
-      await this.assertHostAdmissionIn(transaction)
-      if (await isExecutionPaused(transaction, { workBriefId: brief.id, workItemId: item.id })) {
-        throw new CoreError('EXECUTION_PAUSED', 'Resume this work before establishing its Ticket.')
-      }
-      if (brief.workspace) await this.workspaces?.assertCurrentIn(transaction, brief.workspace)
-      await assertExpectedPairingIn(transaction, this.workspaces, brief)
       if (deliveryOrigin?.source.kind === 'im') {
         const event = await transaction.get<SourceEvent>('source-event', deliveryOrigin.sourceEventId)
         if (!event || !await this.imSourceAuthority?.(transaction, event)) {
@@ -1375,6 +1408,11 @@ export class Engine {
       || current?.verifiedAt !== previous?.verifiedAt || current?.patch.sha256 !== previous?.patch.sha256) {
       throw new CoreError('HANDOFF_STALE', 'The selected work copy changed during inspection.')
     }
+  }
+
+  async worktreeCommand(endpoint: WorktreeEndpoint, request: Record<string, unknown>) {
+    await this.assertProductAdmission()
+    return this.worktrees.dispatch(endpoint, request)
   }
 
   async prepareHandoffCopy(command: { commandId: string; ticketId: string; targetEnvironmentId: string;
@@ -1846,6 +1884,7 @@ export class Engine {
       await this.main.initializeSession(await this.openMain({ instanceId: this.instanceId }))
     }
     if (!acquired.previous && !await this.storage.transaction(this.instanceId, transaction => this.hostTakeoverPending(transaction))) {
+      if (initializeMain) await this.worktrees.recover()
       return acquired.lease
     }
     // A concurrent renewal can see the pending epoch while its owner is still reconciling jobs.
@@ -1865,6 +1904,7 @@ export class Engine {
     await this.execution.takeOverHost({ epoch: acquired.lease.epoch,
       ...(acquired.previous ? { previousHostId: acquired.previous.hostId, previousEpoch: acquired.previous.epoch,
         previousToken: acquired.previous.token } : {}) })
+    await this.worktrees.recover()
     if (!this.processingPaused) {
       try { await this.recoverInterruptedHandoffs() }
       catch { /* A blocked handoff stays visible without holding ordinary Input recovery. */ }
@@ -1949,8 +1989,11 @@ export class Engine {
         const update = typeof payload.updateId === 'string'
           ? (await tx.get<import('./work-delegation.js').MainWorkNotification>('work-update', payload.updateId))?.update : undefined
         const source = typeof payload.handoffId === 'string' ? await this.mainSources.get(tx, payload.handoffId) : undefined
+        if (source?.goal && !await goalActiveIn(tx, source.goal)) return true
         const ticketId = typeof payload.ticketId === 'string' ? payload.ticketId : update?.ticketId
         const workBriefId = typeof payload.workBriefId === 'string' ? payload.workBriefId : update?.workBriefId
+        if (ticketId && (payload.type === 'report-ready' || payload.purpose === 'result' || update?.status === 'success')
+          && await jointDeliveryBlockedIn(tx, ticketId)) return true
         if (ticketId && (payload.type === 'request-accepted' || payload.type === 'report-ready' || payload.purpose === 'result'
           || stream === 'relay') && (await dependencyState(tx, ticketId)).blocked) {
           const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
@@ -2772,13 +2815,14 @@ export class Engine {
     this.execution?.configureWorkScopes(workspaces, operations)
   }
 
-  configureCapabilityLibrary(credentials?: WorkerMcpBinding['credentials'], inventory?: PluginInventory) {
+  configureCapabilityLibrary(credentials?: WorkerMcpBinding['credentials'], inventory?: PluginInventory,
+    manager?: () => import('./extension-installation.js').ExtensionInstaller | undefined) {
     if ((this.source.kind ?? 'desktop') !== 'desktop' || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Capability settings require an authorized product actor.')
     }
     this.assertAuthoringActor()
     if (this.capabilityLibrary) return this.capabilityLibrary
-    this.capabilityLibrary = new CapabilityLibrary(this.storage, this.instanceId, tx => this.assertHostAdmissionIn(tx), credentials, inventory)
+    this.capabilityLibrary = new CapabilityLibrary(this.storage, this.instanceId, tx => this.assertHostAdmissionIn(tx), credentials, inventory, manager)
     this.execution?.configureCapabilities(this.capabilityLibrary)
     return this.capabilityLibrary
   }
@@ -2866,6 +2910,13 @@ export class Engine {
   }
   closeBrowserResources() { return this.browserResources?.close() ?? Promise.resolve() }
 
+  async dispatchGoal(endpoint: string, payload: Record<string, unknown>) {
+    this.requireProductScheduleActor()
+    await this.assertHostAdmission()
+    if (endpoint.startsWith('report-')) return this.periodicReports.dispatch(endpoint, payload)
+    return this.goals.dispatch(endpoint, payload)
+  }
+
   async createSchedule(request: ScheduleCreate, family: ScheduleFamily = 'calendar') {
     this.requireProductScheduleActor()
     if (request?.target?.kind === 'main' && !request.target.workspaceId) await this.main.open({ instanceId: request.instanceId })
@@ -2880,6 +2931,10 @@ export class Engine {
   setScheduleSource(request: { instanceId: string; commandId: string; enabled: boolean }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.setSource(request, family) }
   async tickSchedules(now?: number) {
     this.requireProductScheduleActor()
+    if (!this.processingPaused && (await this.schedules.sourceState({ instanceId: this.instanceId })).enabled) {
+      await this.goals.tick(now)
+      await this.periodicReports.tick(now)
+    }
     const result = await this.schedules.tick(now)
     if (this.proactive) await this.reconcileProactiveCandidates()
     return result
@@ -2933,7 +2988,16 @@ export class Engine {
         }
         const handoff = await this.mainSources.create(tx, { event, mainId: binding.mainId,
           commandId: `schedule-handoff:${event.id}`, authorizedBy: this.source.actorId })
-        if (owner) await tx.replace('main-source-handoff', handoff.id, { ...handoff, automation: owner, environmentId: owner.environmentId })
+        if (owner) await tx.replace('main-source-handoff', handoff.id, { ...handoff, automation: owner, environmentId: owner.environmentId,
+          ...(current.goal ? { goal: current.goal } : {}) })
+        if (current.goal) {
+          const round = await tx.get<GoalRound>('product-goal-round', current.goal.roundId)
+          if (!round || round.ruleId !== current.ruleId || round.goalId !== current.goal.goalId
+            || round.revision !== current.goal.revision || round.handoffId && round.handoffId !== handoff.id) {
+            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The planned goal check changed.')
+          }
+          await tx.replace('product-goal-round', round.roundId, { ...round, handoffId: handoff.id })
+        }
         await this.effects.enqueue(tx, { key: `handoff:${handoff.id}`, stream: 'notice', scope: `main:${binding.mainId}`,
           payload: { type: 'main-source-handoff', handoffId: handoff.id } })
         state = { status: 'accepted', handoffId: handoff.id, ...(owner && { automation: owner, conversationId: owner.conversationId, mainId: owner.mainId }) }
@@ -3326,8 +3390,14 @@ export class Engine {
       if (tickets.has(job.ticketId) || this.jobs.hasLiveRange(job.id)) continue
       if (!devices.has(job.environmentId)) devices.set(job.environmentId, await online(job.environmentId))
       if (!devices.get(job.environmentId)) continue
-      await this.assertHostAdmission()
-      await this.execution.reconcileRemoteWork(job.ticketId)
+      try {
+        await this.assertHostAdmission()
+        await this.execution.reconcileRemoteWork(job.ticketId)
+      } catch (error) {
+        // A probe belongs to the expired epoch. The replacement will inspect the original job.
+        if (error instanceof CoreError && (error.code === 'HOST_LEASED' || error.code === 'HOST_LEASE_EXPIRED')) return
+        throw error
+      }
       tickets.add(job.ticketId)
     }
   }

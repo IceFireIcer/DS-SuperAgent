@@ -203,6 +203,15 @@ function pageOf(rows: Row[], request: WorkBoardRequest, identity: string) {
     ...(last && start + items.length < sorted.length ? { cursor: token(last, 'next') } : {}) }
 }
 
+export async function reportWorkIn(tx: AsyncTx, options: BoardOptions, workspaceId: string, projectId: string) {
+  const request: WorkBoardRequest = { instanceId: tx.instanceId, scope: 'all' }
+  const scope = await navigationScope(tx, options.actorId)
+  const available = await origins(tx, scope, request, options)
+  const rows = await collect(tx, request, options, { actorId: options.actorId, sourceInstanceId: options.sourceInstanceId,
+    deliveries: options.deliveries, writable: false, canAnswer: false }, available)
+  return rows.filter(row => row.workspaceId === workspaceId && row.projectId === projectId)
+}
+
 // Compute counts and page boundaries from the same authorized transaction. Only the visible page needs notes.
 export async function readWorkBoard(request: WorkBoardRequest, options: BoardOptions) {
   validate(request)

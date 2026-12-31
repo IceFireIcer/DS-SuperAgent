@@ -223,6 +223,8 @@ test('concurrent deliveries share a preparation and Ticket across restart, late 
   await assert.rejects(transaction(tx => proactive.incidentReplyIn(tx, primary.id, feishu.id)), { code: 'SOURCE_NOT_AUTHORIZED' })
   await pauseWork(false)
   await context.setScheduleEnabled(false)
+  assert.equal(await proactive.readIncident(scheduled.run.id), undefined)
+  assert.equal((await proactive.readIncident(primary.id)).evidence.length, 2)
   const original = primary.eventId === github.id ? github : feishu
   const alternate = primary.eventId === github.id ? feishu : github
   context.denied.set(original.source.sourceInstanceId, 'GRANT_DENIED')

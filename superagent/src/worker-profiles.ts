@@ -51,7 +51,7 @@ function validateProfile(value: unknown): WorkerProfile {
     || requiredActions.some(action => !['read', 'write', 'command'].includes(action)))) {
     throw new CoreError('INVALID_INPUT', 'Select required Worker actions without granting them.')
   }
-  if (engine !== undefined && engine !== 'dsh') throw new CoreError('UNAVAILABLE', 'Select the native DSH Worker engine.')
+  if (engine !== undefined && engine !== 'dsh') throw new CoreError('UNAVAILABLE', 'This engine has no verified independent Worker admission. Inspect worker-engine-status for its public API blockers.')
   if (!model || typeof model !== 'object' || Array.isArray(model)
     || !(model.mode === 'follow-worker' && Object.keys(model).length === 1
       || model.mode === 'fixed' && Object.keys(model).every(key => key === 'mode' || key === 'route')

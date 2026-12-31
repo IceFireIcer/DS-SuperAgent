@@ -13,6 +13,7 @@ import { estimateContextTokens } from './context-window.js'
 import { BackgroundWork } from './background.js'
 import type { RoleModel } from './config.js'
 import { installAgentTools } from './native-tool-registry.js'
+import { requireNativeDelegation } from './external-delegation.js'
 
 export type SubagentState = 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 export type SubagentPhase = 'registered' | 'starting' | 'running' | 'cleanup' | 'settled'
@@ -429,8 +430,9 @@ export class Subagents {
   // The leaf result is a tool response to the direct parent. Only that parent's own outcome wakes the Worker.
   private nestedTool(entry: LiveChild, guard: () => Promise<void>): NativeTool {
     return { name: 'delegate_subagent', description: 'Delegate one bounded leaf task and return its checked outcome within this deadline.',
-      parameters: { task: { type: 'string', required: true } },
+      parameters: { task: { type: 'string', required: true }, engine: { type: 'string' } },
       execute: async (args, signal) => {
+        requireNativeDelegation(args.engine)
         const parent = entry.handle?.agent
         if (!parent || entry.stopping || signal.aborted) throw new CoreError('SUBAGENT_CANCELLED', 'The parent has stopped.')
         const { ticketId, assignmentId, generation, mandateId } = entry.record

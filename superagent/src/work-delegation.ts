@@ -30,8 +30,13 @@ import type { ExecutionSelectionView } from './execution-target.js'
 import { validateRequiredCapabilities, type CapabilityId } from './capability-locations.js'
 import type { ProductViewAnswer, ProductViewCard } from './product-views.js'
 import { normalizePathGrants } from './path-grants.js'
-import { dependencyState } from './work-dependencies.js'
-import { planFields, planInstructions, planReferences, resolvePlanReferences, validatePlan, type PlanRequirement, type WorkDependency } from './work-dependencies.js'
+import { bindJointPlanIn, jointDeliveryBlockedIn } from './work-integration.js'
+import { workPlanOptions, validateWorkPlanOptions, type WorkPlanOptions } from './work-plan-options.js'
+import type { TemplatePlan } from './work-templates.js'
+import { templateBudgetIn } from './usage-budgets.js'
+import { assertGoalItemsIn } from './goal-scope.js'
+import { dependencyState, planFields, planInstructions, planReferences, resolvePlanReferences, validatePlan,
+  type PlanRequirement, type WorkDependency } from './work-dependencies.js'
 
 export async function assertExpectedPairingIn(tx: AsyncTx, workspaces: Pick<ProductWorkspaces, 'assertPairingIn'> | undefined,
   { environmentId, expectedPairedAt, source, authorization }: Pick<MainWorkBrief, 'environmentId' | 'expectedPairedAt'>
@@ -85,7 +90,8 @@ export interface MainWorkAttachment {
   image?: ImageAttachmentRef
 }
 
-export interface MainWorkBrief {
+export interface MainWorkBrief extends WorkPlanOptions {
+  template?: Pick<TemplatePlan, 'id' | 'revision' | 'budget'>
   workerProfiles?: WorkerSelections
   id: string
   version: 1
@@ -179,6 +185,7 @@ async function isCurrentMainReport(tx: AsyncTx, ticketId: string, reportId: stri
     && !!assignment.sessionId && report.sessionId === assignment.sessionId
     && intent?.ticketId === ticketId && intent.state === 'ready' && intent.reason === 'ready-report'
     && !(await dependencyState(tx, ticketId)).blocked
+    && !await jointDeliveryBlockedIn(tx, ticketId, true)
 }
 
 /** Resolve only a completed Main reply for this exact current work result. */
@@ -199,6 +206,7 @@ export async function mainResultReply(tx: AsyncTx, ticketId: string, reportId: s
   return completedMainUpdateReply(tx, brief, update.id)
 }
 export interface MainWorkCardBrief extends MainWorkIntent {
+  template?: NonNullable<MainWorkBrief['template']>
   workerProfile?: WorkerProfileRef
   id: string
   workItemId: string
@@ -269,7 +277,8 @@ export interface MainEvidenceCard extends ContextCard {
   factsTruncated: boolean
 }
 
-export interface MainWorkRequest {
+export interface MainWorkRequest extends WorkPlanOptions {
+  template?: NonNullable<MainWorkBrief['template']>
   workerProfiles?: WorkerSelections
   commandId: string
   mainId: string
@@ -555,6 +564,7 @@ export interface WorkDelegationOptions {
   defaultEnvironmentId?: (transaction: AsyncTx) => Promise<string | undefined>
   environmentRoot?: (environmentId: string) => string | undefined
   environmentKind?: (environmentId: string) => EnvironmentKind | undefined
+  validateBaselineIn?: (transaction: AsyncTx, baselineId: string, environmentId?: string) => Promise<unknown>
   workspaces?: () => ProductWorkspaces | undefined
   now?: () => number
   createTicket(brief: MainWorkBrief, item: MainWorkItem, binding?: WorkRouterBinding): Promise<{ ticketId: string }>
@@ -640,7 +650,7 @@ function workIntents(items: unknown, label = 'Each work item', hasAttachments = 
 }
 
 function requestIntents(request: MainWorkRequest) {
-  if (request.items !== undefined) return workIntents(request.items, 'Each work item', !!request.attachments?.length, !!request.workerProfiles)
+  if (request.items !== undefined) return workIntents(request.items, 'Each work item', !!request.attachments?.length, !!request.workerProfiles || !!request.template)
   return workIntents([{ goal: request.goal, constraints: request.constraints, acceptanceCriteria: request.acceptanceCriteria }])
 }
 
@@ -1007,7 +1017,7 @@ export class WorkDelegation {
   async create(request: MainWorkRequest) {
     if (!request || Object.keys(request).some(key => !['commandId', 'mainId', 'mainSessionId', 'routerSessionId', 'mainMessageId', 'originalUserText',
       'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'workspace', 'environmentId', 'expectedPairedAt', 'pathGrants', 'target', 'capabilities',
-      'resources', 'images', 'attachments', 'attachmentClientId', 'workerProfiles'].includes(key))) {
+      'resources', 'images', 'attachments', 'attachmentClientId', 'workerProfiles', 'template', 'delivery', 'isolation'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'A Main delegation accepts only its source and independent work items.')
     }
     if (request.items !== undefined && (request.goal !== undefined || request.constraints !== undefined || request.acceptanceCriteria !== undefined)) {
@@ -1078,7 +1088,12 @@ export class WorkDelegation {
       || !originalUserText.trim() && !resources?.length && !attachments?.length) {
       throw new CoreError('INVALID_INPUT', 'The original Main request needs text or authorized attachments within the message limit.')
     }
+    const planOptions = workPlanOptions(request)
     let requestedItems = requestIntents(request)
+    validateWorkPlanOptions(planOptions, requestedItems)
+    if (request.sourceHandoffId && Object.keys(planOptions).length) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Select worktree and joint delivery options in the original Main request.')
+    }
     if (request.workerProfiles && (request.workerProfiles.length > requestedItems.length || request.sourceHandoffId)) {
       throw new CoreError('INVALID_INPUT', 'Each selected Worker Profile needs its own item in the original Main request.')
     }
@@ -1130,6 +1145,10 @@ export class WorkDelegation {
       if (mismatchedTarget) {
         throw new CoreError('ENVIRONMENT_DENIED', 'The selected Environment does not match the work target.')
       }
+      if (planOptions.isolation && (target !== 'local-only' || environmentKind !== 'local' || !environmentId
+        || attachments?.length || resources?.length || pathGrants?.length)) {
+        throw new CoreError('ENVIRONMENT_DENIED', 'Use a local repository baseline and select the files to include in the isolated checkout.')
+      }
       if (pathGrants?.length && environmentKind !== 'local') {
         throw new CoreError('ENVIRONMENT_DENIED', 'Path grants apply only to an explicit local execution Environment.')
       }
@@ -1147,6 +1166,8 @@ export class WorkDelegation {
       const briefInput = [this.options.instanceId, request.mainId,
         request.mainSessionId, request.routerSessionId, request.mainMessageId, originalUserText, fingerprintItems,
         ...(request.workerProfiles ? [{ workerProfiles: request.workerProfiles }] : []),
+        ...(request.template ? [{ template: request.template }] : []),
+        ...(Object.keys(planOptions).length ? [planOptions] : []),
         environmentId ?? null, target, capabilities, request.configurationRevision, request.sourceHandoffId ?? null, resources ?? [], images ?? [],
         ...(attachments ? [attachments] : []), ...(request.attachmentClientId ? [request.attachmentClientId] : []),
         ...(request.workspace ? [request.workspace] : []), ...(pathGrants?.length ? [pathGrants] : []),
@@ -1169,6 +1190,7 @@ export class WorkDelegation {
             originalUserText.trim(), formerItems, environmentId ?? null, request.configurationRevision,
             request.sourceHandoffId ?? null, formerResources, formerImages])).digest('hex')
           if (expectedPairedAt !== undefined || oldBrief?.expectedPairedAt !== undefined
+            || request.delivery || oldBrief?.delivery || request.isolation || oldBrief?.isolation
             || request.workerProfiles || oldBrief?.workerProfiles || request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
             || pathGrants?.length && !oldBrief?.pathGrants
             || existing.fingerprint !== formerFingerprint && existing.fingerprint !== legacyFingerprint) {
@@ -1179,6 +1201,13 @@ export class WorkDelegation {
         return oldBrief
       }
       await assertExpectedPairingIn(transaction, this.options.workspaces?.(), request)
+      if (planOptions.isolation) {
+        if (!this.options.validateBaselineIn) throw new CoreError('WORKTREE_UNAVAILABLE', 'Enable worktrees or queue writes in the authorized directory.')
+        await this.options.validateBaselineIn(transaction, planOptions.isolation.baselineId, environmentId)
+        for (const id of new Set(Object.values(planOptions.isolation.byRef ?? {}))) {
+          await this.options.validateBaselineIn(transaction, id)
+        }
+      }
       const id = randomUUID()
       if (request.sourceHandoffId) {
         if (!sourceHandoff || sourceHandoff.instanceId !== this.options.instanceId || sourceHandoff.mainId !== request.mainId
@@ -1190,6 +1219,12 @@ export class WorkDelegation {
           JSON.stringify(['policy-state', sourceHandoff.sourceInstanceId]))
         const scheduled = sourceEvent?.source.kind === 'schedule'
           ? await authorizedScheduleEvent(transaction, sourceEvent, this.options.source.actorId, 'main').catch(() => undefined) : undefined
+        if (scheduled?.goal) {
+          if (capabilities.length || !sourceHandoff.goal || scheduled.goal.roundId !== sourceHandoff.goal.roundId) {
+            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'A goal check cannot expand its original authority.')
+          }
+          await assertGoalItemsIn(transaction, scheduled.goal, requestedItems)
+        }
         if (!sourceEvent || !await isCurrentSourceEvent(transaction, sourceEvent) || sourceEvent.authorId !== sourceHandoff.authorId || sourceEvent.source.sourceInstanceId !== sourceHandoff.sourceInstanceId
           || (sourceEvent.source.kind === 'schedule' ? !scheduled : !policy?.configuration.allowedRequesterIds.includes(sourceEvent.authorId))
           || sourceEvent.source.kind === 'im' && !await this.options.authorizeImSource?.(transaction, sourceEvent)) {
@@ -1207,8 +1242,15 @@ export class WorkDelegation {
       }
       if (attachments) await this.checkAttachments(transaction, attachments, environmentId!, sourceHandoff?.sourceActorId ?? this.options.source.actorId,
         request.attachmentClientId)
+      if (request.template) {
+        const balance = request.workspace && await templateBudgetIn(transaction, request.template.budget, request.workspace)
+        if (!balance || Object.values(balance.remaining).some(value => value === 0)) {
+          throw new CoreError('TEMPLATE_REQUIREMENTS', 'The reviewed template budget changed or is exhausted.')
+        }
+      }
       const brief: MainWorkBrief = { id, version: 1, instanceId: this.options.instanceId,
-        ...(request.workerProfiles ? { workerProfiles: request.workerProfiles } : {}),
+        ...(request.template ? { template: request.template } : {}),
+        ...(request.workerProfiles ? { workerProfiles: request.workerProfiles } : {}), ...planOptions,
         mainId: request.mainId, mainSessionId: request.mainSessionId, routerSessionId: request.routerSessionId,
         mainMessageId: request.mainMessageId, originalUserText, ...(resources ? { resources } : {}), ...(images ? { images } : {}),
         ...(attachments ? { attachments, attachmentOwner: { actorId: sourceHandoff?.sourceActorId ?? this.options.source.actorId,
@@ -1286,7 +1328,7 @@ export class WorkDelegation {
       execute: async (args, callSignal) => {
         callSignal.throwIfAborted()
         if (!routerBinding) throw new CoreError('STALE_ROUTER', 'The Router turn has no active generation binding.')
-        const items = workIntents(args.items, 'Router work item', !!brief.attachments?.length, !!brief.workerProfiles)
+        const items = workIntents(args.items, 'Router work item', !!brief.attachments?.length, !!brief.workerProfiles || !!brief.template)
         const decision = await this.persistSplit(brief, items, routerBinding, validatePlan)
         await this.establishPlan(decision.brief, decision.items, callSignal, routerBinding)
         return JSON.stringify(await this.plan(brief.mainId, brief.id))
@@ -1559,7 +1601,9 @@ export class WorkDelegation {
 
   private async persistSplit(brief: MainWorkBrief, suggestions: MainWorkIntent[], binding: WorkRouterBinding,
     revalidateIn?: (tx: AsyncTx) => Promise<void>) {
-    if (brief.requestedItems?.some(item => item.dependsOn) && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
+    validateWorkPlanOptions(brief, suggestions)
+    if ((brief.template || brief.delivery || brief.isolation || brief.requestedItems?.some(item => item.dependsOn))
+      && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
       throw new CoreError('INVALID_INPUT', 'Preserve the explicit prerequisites and work items agreed with Main.')
     }
     if (brief.workerProfiles && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
@@ -1576,7 +1620,11 @@ export class WorkDelegation {
     return commandTransaction(this.options.storage, this.options.instanceId, async tx => {
       await this.assertRouterGeneration(tx, binding)
       await revalidateIn?.(tx)
-      const prior = await tx.get<MainWorkSplit>('work-split', brief.id)
+        if (brief.sourceHandoffId) {
+          const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', brief.sourceHandoffId)
+          if (handoff?.goal) await assertGoalItemsIn(tx, handoff.goal, suggestions)
+        }
+        const prior = await tx.get<MainWorkSplit>('work-split', brief.id)
       const persistedSourceEventId = prior?.sourceEventId ?? sourceEventId
       const normalizedBrief: MainWorkBrief = brief.sourceEventId === persistedSourceEventId ? brief
         : { ...brief, sourceEventId: persistedSourceEventId }
@@ -1591,6 +1639,7 @@ export class WorkDelegation {
       const items: MainWorkItem[] = suggestions.map((item, position) => ({ id: randomUUID(), version: 1,
         workBriefId: brief.id, sourceEventId: persistedSourceEventId, position, ...item, createdAt: this.now() }))
       resolvePlanReferences(items)
+      await bindJointPlanIn(tx, normalizedBrief, items)
       const split: MainWorkSplit = { id: brief.id, version: 1, revision: 1, workBriefId: brief.id, sourceEventId: persistedSourceEventId,
         fingerprint, itemIds: items.map(item => item.id), createdAt: this.now() }
       for (const item of items) {
@@ -1598,7 +1647,7 @@ export class WorkDelegation {
         const selection = brief.workerProfiles?.[item.position]
         if (selection) await tx.insert('worker-profile-selection', item.id, selection)
         const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, workItemId: item.id, status: 'routing',
-          nextStep: 'Router is establishing this independent local work item.', createdAt: this.now() }
+          nextStep: 'Router is establishing this work item.', createdAt: this.now() }
         await tx.insert('work-receipt', item.id, receipt)
       }
       await tx.insert('work-split', brief.id, split)
@@ -2470,6 +2519,7 @@ export class WorkDelegation {
       position: item.position, mainMessageId: brief.mainMessageId, goal: item.goal, constraints: item.constraints, acceptanceCriteria: item.acceptanceCriteria,
       planned: item.id !== brief.id,
       ...(brief.workerProfiles?.[item.position] ? { workerProfile: brief.workerProfiles[item.position]! } : {}),
+      ...(brief.template ? { template: brief.template } : {}),
       ...(brief.sourceHandoffId ? { sourceHandoffId: brief.sourceHandoffId } : {}),
       ...(item.position === 0 ? { requestedItems: brief.requestedItems ?? [{ goal: brief.goal, constraints: brief.constraints,
         acceptanceCriteria: brief.acceptanceCriteria }] } : {}),

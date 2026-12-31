@@ -311,6 +311,11 @@ export async function readIncident(tx: AsyncTx, run: ProactiveRun, options: Gran
   if (record.runId && run.id !== record.runId) {
     const owner = await tx.get<ProactiveRun>('proactive-run', record.runId)
     if (!owner || owner.incidentId !== id) return
+    // A linked observation is a lookup through its own source grant. The primary work may
+    // continue via another audience after that grant is revoked.
+    const original = await tx.get<Evidence>('proactive-evidence', evidenceKey(id, run.eventId))
+    if (!original || original.eventId !== run.eventId || original.sourceInstanceId !== run.sourceInstanceId
+      || !await currentEvidence(tx, owner, original, rules, options)) return
     run = owner
   }
   const evidence: IncidentEvidenceView[] = []

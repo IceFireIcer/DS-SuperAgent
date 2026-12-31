@@ -100,6 +100,7 @@ export interface PoolRequest {
   storage: Storage
   instanceId: string
   assignmentId: string
+  recoveryFromAssignmentId?: string
   operation: string
   current(tx: AsyncTx): Promise<void>
 }
@@ -152,7 +153,7 @@ function unavailable(message: string) {
 
 // Bind each retry budget to the original delivery, including after a Host restart.
 export class WorkerModelRouting {
-  private readonly key: string
+  private key: string
   private readonly state: RoutingRecord
   private target?: Target
   private readonly inputTokens: number
@@ -221,9 +222,23 @@ export class WorkerModelRouting {
     const { pool, storage, instanceId } = this.settings
     const saved = await storage.transaction(instanceId, async tx => {
       await this.settings.current(tx)
-      return tx.get<RoutingRecord>(kind, this.key)
+      const current = await tx.get<RoutingRecord>(kind, this.key)
+      if (current) return { key: this.key, record: current }
+      const previous = this.settings.recoveryFromAssignmentId
+      if (!previous) return
+      // A Host takeover continues the interrupted request with the same attempt ledger.
+      const key = await tx.get<string>(kind, latest(previous))
+      if (!key) return
+      const record = await tx.get<RoutingRecord>(kind, key)
+      if (!record || record.profileId !== this.settings.profileId || record.profileRevision !== this.settings.profileRevision
+        || record.purpose !== pool.purpose || record.locked !== pool.locked) {
+        throw unavailable('The previous Host used a different or unavailable Worker model pool.')
+      }
+      if (record.attempts.at(-1)?.result === 'completed') return
+      if (!await tx.replace(kind, latest(this.settings.assignmentId), key)) await tx.insert(kind, latest(this.settings.assignmentId), key)
+      return { key, record }
     })
-    if (saved) Object.assign(this.state, saved)
+    if (saved) { this.key = saved.key; Object.assign(this.state, saved.record) }
     const last = this.state.attempts.at(-1)
     if (last?.result === 'pending') throw unavailable('Reconcile the previous model attempt before continuing.')
     if (!this.state.remaining) throw unavailable('The attempt limit was reached.')

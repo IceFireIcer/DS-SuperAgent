@@ -4,6 +4,7 @@ import { operationBlockedIn, readOperationIn, remoteOperationId, type OperationR
 import { digest } from './operation-approval.js'
 import { hostLeaseKey, type HostLeaseRecord } from './host.js'
 import { isExecutionPaused } from './execution-pauses.js'
+import { assertWorktreeAssignmentIn } from './worktree.js'
 import { assertDependencies, dependencyState, pinDependencies, verifyDependencyFiles } from './work-dependencies.js'
 import { workerMessageTools } from './worker-messages.js'
 import { applyWorkerProfile, selectedWorkerIn, type WorkerProfileEntry } from './worker-profiles.js'
@@ -34,6 +35,7 @@ import type { Slots, SlotActivation } from './slots.js'
 import { Jobs, type JobRecord, type JobView } from './jobs.js'
 import { Previews, type PreviewRecord, type PreviewView } from './previews.js'
 import { Subagents, type SubagentRecord, type SubagentView } from './subagents.js'
+import { requireNativeDelegation } from './external-delegation.js'
 import { type Deliveries, type DeliveryView } from './deliveries.js'
 import type { ContextKind, ContextReader } from './context.js'
 import type { RoleConfigStore, RoleConfigView } from './config.js'
@@ -1613,6 +1615,7 @@ export class Execution {
 
   private async assertWorkerLocationIn(tx: AsyncTx, trigger: Work['trigger'], assignment: Assignment, environment?: ExecutionEnvironment) {
     await assertExpectedPairingIn(tx, this.workspaces, trigger, assignment)
+    const isolated = environment && await assertWorktreeAssignmentIn(tx, assignment.ticketId, trigger, environment, this.environments)
     if (assignment.environmentHandoffId) {
       if (!environment || !assignment.environment || !sameEnvironment(assignment.environment, environment)
         || !environment.config.permissions.includes('read')) {
@@ -1622,7 +1625,7 @@ export class Execution {
     }
     if (!trigger.workspace) return
     // A handoff moves execution while the original project still owns the accepted work.
-    if (!this.workspaces || !environment || !assignment.environmentHandoffId && !sameEnvironment(trigger.workspace.environment, environment)) {
+    if (!this.workspaces || !environment || !isolated && !assignment.environmentHandoffId && !sameEnvironment(trigger.workspace.environment, environment)) {
       throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the original project and device before continuing this work.')
     }
     await this.workspaces.assertCurrentIn(tx, trigger.workspace)
@@ -2356,8 +2359,9 @@ export class Execution {
       return [{
         name: 'delegate_subagent',
         description: 'Delegate one bounded subtask to a child Agent that inherits this Assignment\'s working directory, permissions, current task path grants and work tools. It starts at once and its completion arrives as a later event; do not wait in this turn.',
-        parameters: { task: { type: 'string', required: true } },
+        parameters: { task: { type: 'string', required: true }, engine: { type: 'string' } },
         execute: async (args: Record<string, string>, _signal: AbortSignal, caller?: Agent) => {
+          requireNativeDelegation(args.engine)
           if (reported) throw new CoreError('REPORT_SEALED', 'Delegation is sealed after the ready report; no later mutation is authorized.')
           if (askedAttention) throw new CoreError('ATTENTION_ACTIVE', 'Delegation is sealed after asking a human question.')
           const task = args.task?.trim() ?? ''
@@ -2564,6 +2568,7 @@ export class Execution {
       outcome = await this.sessions.run({ sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause, configuredCapabilities, workLinks,
         ...(selected?.profile.model.mode === 'pool' ? { modelPool: {
           storage: this.storage, instanceId: this.instanceId, assignmentId: assignment.id, pool: selected.profile.model,
+          ...(cause === 'host-takeover' && assignment.recovery ? { recoveryFromAssignmentId: assignment.recovery.previousAssignmentId } : {}),
           profileId: selected.id, profileRevision: selected.revision,
           operation: JSON.stringify([cause, input?.id, job?.id, subagent?.id, directionVersion]),
           current: async (tx: AsyncTx) => {

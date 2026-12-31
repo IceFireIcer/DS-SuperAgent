@@ -171,7 +171,7 @@ function validateRequest(request: UsageBudgetRequest) {
 
 // A child may have only its parent ticket. Use the accepted work snapshot, even if the workspace has since changed.
 async function inheritWork(tx: AsyncTx, request: UsageBudgetScope) {
-  const inherit = (key: 'workspaceId' | 'projectId' | 'workBriefId' | 'workItemId', value?: string) => {
+  const inherit = (key: 'workspaceId' | 'projectId' | 'workBriefId' | 'workItemId' | 'goalId', value?: string) => {
     if (!value) return
     if (request[key] && request[key] !== value) throw new CoreError('IDENTITY_CONFLICT', 'The budget scope conflicts with the accepted work.')
     request[key] = value
@@ -191,7 +191,11 @@ async function inheritWork(tx: AsyncTx, request: UsageBudgetScope) {
     const brief = await tx.get<MainWorkBrief>('work-brief', request.workBriefId)
     inherit('workspaceId', brief?.workspace?.workspaceId)
     inherit('projectId', brief?.workspace?.projectId)
-    if (brief?.sourceHandoffId) request.lane = 'background'
+    if (brief?.sourceHandoffId) {
+      request.lane = 'background'
+      const source = await tx.get<{ goal?: { goalId: string } }>('main-source-handoff', brief.sourceHandoffId)
+      inherit('goalId', source?.goal?.goalId)
+    }
   }
 }
 
@@ -311,6 +315,21 @@ async function view(tx: AsyncTx, rule: UsageBudgetRule, pending: Reservation[], 
   const lastPriceFailureAt = await tx.get<number>(kind, `price:${key}`)
   return { ...rule, used, reserved: inFlight, backgroundUsed, backgroundReserved, remaining, backgroundRemaining,
     priceUnknown, missingUsageCalls: spent.missingUsageCalls, unreconciledCalls, ...(lastPriceFailureAt === undefined ? {} : { lastPriceFailureAt }) }
+}
+
+export async function goalBudgetIn(tx: AsyncTx, id: string, goalId: string, at: number) {
+  const rule = await tx.get<UsageBudgetRule>(kind, 'rule:' + id)
+  if (rule?.level !== 'goal' || rule.id !== id || rule.targetId !== goalId || rule.limits.calls === undefined) return
+  return view(tx, rule, await records<Reservation>(tx, 'reservation:'), at)
+}
+
+export async function templateBudgetIn(tx: AsyncTx, budget: { id: string; revision: number },
+  workspace: { projectId: string; workspaceId: string }) {
+  identifier(budget.id, 'budget id')
+  const rule = await tx.get<UsageBudgetRule>(kind, 'rule:' + budget.id)
+  if (!rule || rule.id !== budget.id || rule.revision !== budget.revision || !['global', 'workspace', 'project'].includes(rule.level)
+    || !matches(rule, { lane: 'foreground', purpose: 'execution', projectId: workspace.projectId, workspaceId: workspace.workspaceId })) return
+  return view(tx, rule, await records<Reservation>(tx, 'reservation:'), Date.now())
 }
 
 function backgroundScope(task: BackgroundTask, request?: UsageBudgetRequest): UsageBudgetScope {

@@ -8,9 +8,13 @@ import type { SourceCenterRequest } from './source-center.js'
 import { workerObservationFields, type WorkerObservationRequest } from './worker-observation.js'
 import { searchConversations, type ConversationSearchQuery } from './conversation-search.js'
 import type { WorkBoardRequest } from './work-board.js'
+import { goalFields } from './product-goals.js'
+import { reportFields } from './periodic-reports.js'
 import { builtinPlugins } from './builtin-plugin-settings.js'
+import { executionEngineStatus } from './external-delegation.js'
 import { roleSettingsActivity } from './role-settings.js'
 import { workControlFields } from './work-control.js'
+import { worktreeFields } from './worktree.js'
 import { checkDeliveryReceipt, deliverySourceGrant, readDeliveryReview, type DeliveryReviewCommand, type DeliveryReviewOptions,
   type DeliveryReviewRequest } from './delivery-review.js'
 import { ExecutionPauses, executionPauseFields } from './execution-pauses.js'
@@ -82,6 +86,7 @@ import { otherMainSupervisionIn, supervisionGrantedIn } from './supervision-diag
 import { createProductProviders } from './product-providers.js'
 import { createGatewayRecovery } from './gateway-recovery.js'
 import { ProductWorkspaces, workspaceFields } from './product-workspaces.js'
+import { templateFields, WorkTemplates } from './work-templates.js'
 import type { ProductUsagePrice } from './product-usage.js'
 
 export interface ProductHostConfig { databasePath?: string; postgres?: PostgresOptions; stateRoot?: string;
@@ -715,7 +720,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
         ...(config.feishu && !config.feishu.api.appSecret ? { feishu: { appId: config.feishu.api.appId, tenantKey: config.feishu.tenantKey } } : {}),
       },
       ...(remoteSecrets && records ? { records } : {}), ...(credentialImportAdapter ? { importAdapter: credentialImportAdapter } : {}) })
-    const capabilities = engine.configureCapabilityLibrary(resourceManager, () => builtinPlugins(context))
+    const capabilities = engine.configureCapabilityLibrary(resourceManager, () => builtinPlugins(context),
+      () => context.get('pluginManager') as import('./extension-installation.js').ExtensionInstaller | undefined)
     if (config.workerMcpTool) {
       if (!resourceManager) throw new CoreError('UNAVAILABLE', 'The approved MCP tool requires a durable DSH record service.')
       mcpConfiguration = engine.createProductMcpConfiguration(config.workerMcpTool)
@@ -834,6 +840,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
     const workspaces = new ProductWorkspaces(extensionStorage, instanceId, { environments, im: imMain,
       sources: () => [githubRuntime?.sourceBinding, feishuRuntime?.sourceBinding] })
     engine.configureWorkScopes(workspaces, operations)
+    const templates = new WorkTemplates(extensionStorage, instanceId, workspaces, {
+      browser: !!browserAdapter, mcp: !!(config.workerMcpTool || remoteSecrets),
+    })
     feishuEngine?.effects.start()
     engine.effects.start()
     supervision.start()
@@ -884,6 +893,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         }
         if (payload.instanceId !== instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This request is outside the authorized Instance.')
         const capabilityEndpoint = Object.hasOwn(capabilityFields, endpoint) ? endpoint as keyof typeof capabilityFields : undefined
+        const templateEndpoint = Object.hasOwn(templateFields, endpoint) ? endpoint as keyof typeof templateFields : undefined
         const indexEndpoint = Object.hasOwn(projectIndexFields, endpoint) ? endpoint as keyof typeof projectIndexFields : undefined
         const workspaceEndpoint = Object.hasOwn(workspaceFields, endpoint) ? endpoint as keyof typeof workspaceFields : undefined
         const pauseEndpoint = Object.hasOwn(executionPauseFields, endpoint) ? endpoint as keyof typeof executionPauseFields : undefined
@@ -891,6 +901,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const classificationEndpoint = Object.hasOwn(sourceClassificationFields, endpoint) ? endpoint as keyof typeof sourceClassificationFields : undefined
         const auxiliaryEndpoint = Object.hasOwn(auxiliaryFields, endpoint) ? endpoint as keyof typeof auxiliaryFields : undefined
         const operationEndpoint = Object.hasOwn(operationFields, endpoint) ? endpoint as keyof typeof operationFields : undefined
+        const worktreeEndpoint = Object.hasOwn(worktreeFields, endpoint) ? endpoint as keyof typeof worktreeFields : undefined
         const connectorEndpoint = Object.hasOwn(connectorFields, endpoint)
         const imEndpoint = endpoint === 'im-accounts'
         const phoneEndpoint = Object.hasOwn(phoneFields, endpoint)
@@ -898,6 +909,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const fields: readonly string[] | undefined = (Object.hasOwn(contextObservationFields, endpoint)
           ? contextObservationFields[endpoint as keyof typeof contextObservationFields] : undefined)
           ?? (capabilityEndpoint ? capabilityFields[capabilityEndpoint] : undefined)
+          ?? (templateEndpoint ? templateFields[templateEndpoint] : undefined)
           ?? (indexEndpoint ? projectIndexFields[indexEndpoint] : undefined)
           ?? (isOrganizationEndpoint(endpoint) ? organizationFields(endpoint, payload.action) : undefined)
           ?? (workspaceEndpoint ? workspaceFields[workspaceEndpoint] : undefined)
@@ -905,6 +917,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           ?? (budgetEndpoint ? usageBudgetFields[budgetEndpoint] : undefined)
           ?? (classificationEndpoint ? sourceClassificationFields[classificationEndpoint] : undefined)
           ?? (endpoint === 'work-checkpoints' ? ['instanceId', 'ticketId', 'limit', 'cursor'] : undefined)
+          ?? (worktreeEndpoint ? worktreeFields[worktreeEndpoint] : undefined)
           ?? (auxiliaryEndpoint ? auxiliaryFields[auxiliaryEndpoint] : undefined)
           ?? (operationEndpoint ? operationFields[operationEndpoint] : undefined)
           ?? (connectorEndpoint ? connectorFields[endpoint] : undefined)
@@ -912,6 +925,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
           ?? (phoneEndpoint ? phoneFields[endpoint] : undefined)
           ?? (computerEndpoint ? computerFields[computerEndpoint] : undefined)
           ?? (Object.hasOwn(scheduledTaskFields, endpoint) ? scheduledTaskFields[endpoint] : undefined)
+          ?? (Object.hasOwn(goalFields, endpoint) ? goalFields[endpoint] : undefined)
+          ?? (Object.hasOwn(reportFields, endpoint) ? reportFields[endpoint] : undefined)
           ?? workBoardFields[endpoint] ?? statusFields[endpoint] ?? memoryFields[endpoint] ?? resourceFields[endpoint] ?? credentialImportFields[endpoint] ?? browserFields[endpoint]
           ?? (endpoint === 'proactive-rules' || endpoint === 'proactive-control' ? ['instanceId']
           : endpoint === 'proactive-list' ? ['instanceId', 'before']
@@ -936,8 +951,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
                       : endpoint === 'main-session-adopt' ? ['instanceId', 'sessionId']
-                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'expectedPairedAt', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor', 'workerProfiles', 'mode', 'replyTo', 'work']
-                : endpoint === 'worker-profile-list' || endpoint === 'worker-profile-models' ? ['instanceId']
+                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'expectedPairedAt', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor', 'workerProfiles', 'mode', 'replyTo', 'work', 'delivery', 'isolation', 'template']
+                : endpoint === 'worker-profile-list' || endpoint === 'worker-profile-models' || endpoint === 'worker-engine-status' ? ['instanceId']
                 : endpoint === 'worker-profile-create' ? ['instanceId', 'commandId', 'profile']
                 : endpoint === 'worker-profile-update' ? ['instanceId', 'commandId', 'profile', 'expectedRevision']
                 : endpoint === 'worker-profile-delete' ? ['instanceId', 'commandId', 'profileId', 'expectedRevision']
@@ -1009,7 +1024,12 @@ export async function createProductHost(context: Context, config: ProductHostCon
                                         : undefined)
         if (!fields) throw new CoreError('UNAVAILABLE', 'This product capability is not connected yet.')
         if (Object.keys(payload).some(key => !fields.includes(key))) throw new CoreError('INVALID_INPUT', 'The product request contains unsupported fields.')
-        if (client && (endpoint.startsWith('schedule-') || endpoint.startsWith('scheduled-task-'))) {
+        if (worktreeEndpoint) {
+          if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Worktree authorization requires the local product window.')
+          return engine!.worktreeCommand(worktreeEndpoint, payload)
+        }
+        if (client && (endpoint.startsWith('schedule-') || endpoint.startsWith('scheduled-task-')
+          || Object.hasOwn(goalFields, endpoint) || Object.hasOwn(reportFields, endpoint))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Schedule administration requires the local authorized product settings.')
         }
         if (client && new Set(['provider-check', 'provider-recover', 'provider-models', 'provider-add', 'provider-models-save', 'provider-remove']).has(endpoint)) {
@@ -1027,7 +1047,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && (endpoint === 'proactive-approve' || endpoint === 'proactive-save' || endpoint === 'proactive-pause' || endpoint === 'proactive-artifact' || endpoint === 'proactive-work-artifact')) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Preparation settings and files require the local authorized product window.')
         }
-        if (client && (endpoint.startsWith('preset-') || endpoint.startsWith('worker-profile-') || endpoint.startsWith('work-plan-'))) {
+        if (client && (endpoint.startsWith('preset-') || endpoint.startsWith('worker-profile-') || endpoint === 'worker-engine-status' || endpoint.startsWith('work-plan-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Role presets require the local authorized product settings.')
         }
         if (client && (endpoint.startsWith('resource-') || endpoint.startsWith('credential-import-') || endpoint.startsWith('mcp-'))) {
@@ -1078,6 +1098,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (indexEndpoint) {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Project index management requires the local authorized product window.')
           return projectIndex.dispatch(indexEndpoint, payload)
+        }
+        if (templateEndpoint) {
+          if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Templates require the local authorized product window.')
+          await engine!.assertProductAdmission()
+          return templates.dispatch(templateEndpoint, payload)
         }
         if (workspaceEndpoint) {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Workspace management requires the local authorized product window.')
@@ -1522,6 +1547,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           if (endpoint === 'mcp-retry') return mcpConfiguration.connect(request, true)
         }
         if (endpoint === 'schedule-list') return engine!.listSchedules({ instanceId })
+        if (Object.hasOwn(goalFields, endpoint) || Object.hasOwn(reportFields, endpoint)) return engine!.dispatchGoal(endpoint, { ...payload, instanceId })
         if (endpoint === 'scheduled-task-list') return engine!.listSchedules({ instanceId }, 'task')
         if (endpoint === 'scheduled-task-read') return engine!.getSchedule({ instanceId, ruleId: payload.ruleId as string }, 'task')
         if (endpoint === 'scheduled-task-source-read') return engine!.getScheduleSource({ instanceId }, 'task')
@@ -1983,6 +2009,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
             ...(payload.target === undefined ? {} : { target: payload.target as import('./execution-target.js').ExecutionTarget }),
             ...(payload.attachments === undefined ? {} : { attachments: payload.attachments as string[] }),
             ...(payload.workerProfiles === undefined ? {} : { workerProfiles: payload.workerProfiles as import('./worker-profiles.js').WorkerSelections }),
+            ...(payload.template === undefined ? {} : { template: payload.template as import('./work-templates.js').TemplateSelection }),
+            ...(payload.delivery === undefined ? {} : { delivery: payload.delivery as NonNullable<import('./work-plan-options.js').WorkPlanOptions['delivery']> }),
+            ...(payload.isolation === undefined ? {} : { isolation: payload.isolation as NonNullable<import('./work-plan-options.js').WorkPlanOptions['isolation']> }),
             ...(client ? { clientId: client.id } : {}) }
           if (payload.waitFor === 'accepted') {
             const receipt = await engine!.queueMainMessage(input, authorizeInput)
@@ -2150,6 +2179,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'settings') return roleSettings(payload.limit === undefined ? 50 : payload.limit as number)
         if (endpoint === 'builtin-plugins') return builtinPlugins(context)
         if (endpoint === 'worker-profile-list') return engine!.listWorkerProfiles(instanceId)
+        if (endpoint === 'worker-engine-status') return executionEngineStatus(context)
         if (endpoint === 'worker-profile-models') return engine!.workerModelCatalog(instanceId)
         if (endpoint === 'worker-profile-create') return engine!.createWorkerProfile({ instanceId, commandId: payload.commandId as string, profile: payload.profile })
         if (endpoint === 'worker-profile-update') return engine!.updateWorkerProfile({ instanceId, commandId: payload.commandId as string,

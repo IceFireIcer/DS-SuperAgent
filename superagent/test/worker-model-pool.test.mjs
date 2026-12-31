@@ -10,6 +10,7 @@ import { reviewSources } from './preparation-review-sources.mjs'
 
 const [{ Engine }, { NativeSessions }, { LocalEnvironment }, { mountSessionPersistence }, { UsageBudgets }, { ContextCompaction }] =
   await reviewSources('engine', 'native-sessions', 'local-environment', 'session-persistence', 'usage-budgets', 'context-compaction')
+const [{ WorkerModelRouting, workerModelRoutingIn }] = await reviewSources('worker-model-pool')
 const instanceId = 'pool'
 const actorId = 'owner'
 const directory = fileURLToPath(new URL('../test/', import.meta.url))
@@ -129,6 +130,39 @@ async function poolFor(engine, overrides = {}) {
   return { mode: 'pool', purpose: 'coding', candidates,
     fallback: { order: ['long', 'lower-cost'], on: ['rate-limit', 'unavailable', 'interrupted'], maxAttempts: 3 }, ...overrides }
 }
+
+test('a replacement Host continues the original model attempt ledger, refuses pending requests and respects exhaustion', async t => {
+  const { engine, context } = await setup(t)
+  const storage = memoryStorage()
+  const pool = await poolFor(engine, { fallback: { order: ['long'], on: ['interrupted'], maxAttempts: 2 } })
+  const access = { bind: () => ({ verify: async () => {} }) }
+  const routing = (assignmentId, recoveryFromAssignmentId) => new WorkerModelRouting(context,
+    { text: 'Check original receipts.', tools: [], sessionId: 'retained', role: 'worker' },
+    { assignmentId, ...(recoveryFromAssignmentId ? { recoveryFromAssignmentId } : {}),
+      pool, instanceId, storage, profileId: 'review', profileRevision: 1, operation: recoveryFromAssignmentId ? 'host-takeover' : 'launch',
+      current: async () => {} }, access, undefined, pool.candidates[0].destination, [])
+  const launch = routing('original')
+  assert.equal((await launch.select()).model, 'text')
+  const request = { inputTokens: 100, outputTokens: 200, durationMs: 100, messageId: 'operation', afterSeq: 1 }
+  await launch.start(request)
+  await assert.rejects(routing('replacement', 'original').select(), /previous model attempt/u)
+  const fail = async operation => {
+    const stream = (async function* () {
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'STREAM_CLOSED' } } }
+    })()
+    for await (const chunk of operation.observe(stream)) assert.equal(chunk.type, 'finish')
+  }
+  await fail(launch)
+  const next = routing('replacement', 'original')
+  assert.equal((await next.select()).model, 'long')
+  await next.start(request)
+  await fail(next)
+  await assert.rejects(routing('another-host', 'replacement').select(), /attempt limit/u)
+  const state = await storage.transaction(instanceId, tx => workerModelRoutingIn(tx, 'another-host'))
+  assert.equal(state.remaining, 0)
+  assert.deepEqual(state.attempts.map(item => item.target), ['text', 'long'])
+  assert.equal(new Set(state.attempts.map(item => item.id)).size, 2)
+})
 
 test('a failed Worker switches once in the authorized order, preserving its original input and role-use history', async t => {
   const { engine, observed, wait } = await setup(t, function* (options) {
