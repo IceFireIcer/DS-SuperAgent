@@ -414,9 +414,9 @@ export async function dependencyState(tx: AsyncTx, ticketId: string, final = fal
   }
 }
 
-export async function verifyDependencyFiles(state: DependencyState, environments: readonly ExecutionEnvironment[], instanceId: string) {
+export async function verifyDependencyFiles(state: DependencyState, environments: readonly ExecutionEnvironment[], instanceId: string,
+  signal = AbortSignal.timeout(10_000)) {
   if (state.blocked) return false
-  const signal = AbortSignal.timeout(10_000)
   for (const { actorId, location, proof } of state.checks) {
     const world = environments.find(environment => sameEnvironment(location, environment))
     if (!world || !world.config.permissions.includes('read')) return false

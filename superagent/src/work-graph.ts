@@ -232,7 +232,10 @@ async function planFacts(tx: AsyncTx, ticket: TicketFacts, brief: MainWorkBrief,
       artifact: redactObservationText(requirement.artifact), condition: requirement.condition,
       ...(earlier ? { requiredReportId: earlier.reportId } : {}), ...(available ? { sha256: check.proof.sha256 } : {}) })
   }
-  if (state.checks.some(check => !access.inspect?.(check))) blocked ??= 'artifact-unavailable'
+  // The first snapshot collects every transitive measurement for the second read.
+  for (const check of state.checks) {
+    if (!access.inspect?.(check)) blocked ??= 'artifact-unavailable'
+  }
   const references = []
   for (const subscription of subscriptions) {
     if (subscription.kind === 'work' && !links.some(link => link.workItemId === subscription.id)) continue

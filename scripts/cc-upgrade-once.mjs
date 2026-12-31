@@ -250,6 +250,18 @@ async function exercise() {
       await guest.body.cancel()
     }
     progress('authenticated with Main ' + opened.mainId + ' and original Session ' + opened.mainSessionId)
+    if (phase === 'upgrade') {
+      // The published release predates destination fingerprints. The isolated operator explicitly
+      // permits this fixture's old text Sessions to return to its only model service on loopback.
+      const catalog = await api('worker-profile-models')
+      const route = catalog.find(item => item.provider === 'deepseek-official' && item.model === 'deepseek-flash')
+      check(/^[a-f0-9]{64}$/u.test(route?.destination), 'original model destination')
+      for (const action of ['history', 'tools', 'tool-results', 'memory']) {
+        await api('operation-policy-save', { commandId: 'upgrade-' + action, expectedRevision: 0, level: 'global',
+          capability: 'model-context', resource: route.destination, action, decision: 'allow', enabled: true })
+      }
+      progress('operator confirmed the original model endpoint for legacy history, tools, results and recall')
+    }
     const history = async (origin = direct) => (lastPage = await api('history', { conversationId, limit: 100 }, origin))
     const send = (commandId, text, options = {}) => api('send', { conversationId, commandId, text, waitFor: 'accepted', ...options })
     const receipt = async commandId => (await api('history', { conversationId, commandId }, proxy)).receipt
@@ -344,7 +356,18 @@ async function exercise() {
       + ', retained calls=' + usage.total.calls + ' tokens=' + usage.total.totalTokens)
     if (phase === 'upgrade') {
       // The interrupted v1.8.2 relay still owns its ordered lane for up to 61 seconds.
-      await until('active recovered to same Session', async () => ready(await history(), running), 100_000)
+      await until('active recovered to same Session', async () => {
+        const page = await history()
+        const current = by(page, running)
+        if (current?.status === 'failed') {
+          const checks = await api('work-checkpoints', { ticketId: current.receipt.ticketId, limit: 10 })
+          const failure = checks.items.find(row => row.stage === 'failure')
+          const cause = /destination lacks permission|Session is already|Session.*owned|not configured|model changed|unauthorized|migration.required|timed out|no longer|session.*unavailable|provider.*unavailable/iu
+          const reason = cause.exec(failure?.reason ?? '')?.[0]
+          check(false, 'active Worker failed ' + (reason ? reason.split(' ')[0] : 'other'))
+        }
+        return ready(page, running)
+      }, 100_000)
       check(by(lastPage, running).control.assignment.generation !== saved.generation, 'successor generation')
       await api('work-question-read', saved.question, proxy)
       const work = by(await history(), alpha)

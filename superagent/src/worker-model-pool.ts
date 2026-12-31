@@ -161,6 +161,7 @@ export class WorkerModelRouting {
   private key: string
   private readonly state: RoutingRecord
   private target?: Target
+  private selection: NonNullable<Attempt['selection']> = 'ranked'
   private readonly inputTokens: number
   private readonly images: boolean
 
@@ -280,6 +281,7 @@ export class WorkerModelRouting {
     if (!selected) throw unavailable((pool.locked ? 'Locked target unavailable. ' : 'No eligible target. ')
       + choices.map(item => item.id + ' (' + item.excluded + ')').join(', '))
     this.target = selected
+    this.selection = pool.locked ? 'locked' : fallback ? 'standby' : 'ranked'
     return { provider: selected.provider, model: selected.model }
   }
 
@@ -300,7 +302,7 @@ export class WorkerModelRouting {
       if (contextEndpoint(this.context, target.provider) !== target.destination) throw unavailable('The destination changed.')
       this.state.attempts.push({ id: requestId, target: target.id, model: target.model, provider: target.provider,
         billingChannel: target.billingChannel, protocol: target.protocol, at: Date.now(), result: 'pending',
-        selection: this.state.locked ? 'locked' : this.state.attempts.some(row => row.result !== 'completed') ? 'standby' : 'ranked',
+        selection: this.selection,
         ...(check.estimate !== undefined ? { expectedCost: check.estimate } : {}) })
       this.state.remaining--
       await this.save(true)

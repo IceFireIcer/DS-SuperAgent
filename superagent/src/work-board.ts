@@ -221,7 +221,8 @@ export async function readWorkBoard(request: WorkBoardRequest, options: BoardOpt
   const proofs = new Map<string, ArtifactCheck>()
   const available = new Set<string>()
   const inspect = (check: ArtifactCheck) => {
-    const id = JSON.stringify([check.location, check.actorId, check.proof])
+    // Available and verified requirements can share the same physical file observation.
+    const id = JSON.stringify([check.location, check.actorId, { ...check.proof, condition: undefined }])
     proofs.set(id, check)
     return available.has(id)
   }
@@ -230,8 +231,12 @@ export async function readWorkBoard(request: WorkBoardRequest, options: BoardOpt
   // Inspect outside the storage lock. The second snapshot checks grants and
   // accepts the observation only if the file, report and direction still match.
   const readers = options.environments.filter(environment => environment.inspectArtifact)
-  for (const [id, proof] of proofs) {
-    if (await verifyDependencyFiles({ checks: [proof] }, readers, request.instanceId)) available.add(id)
+  const signal = AbortSignal.timeout(10_000)
+  const pending = [...proofs]
+  for (let start = 0; start < pending.length && !signal.aborted; start += 4) {
+    await Promise.all(pending.slice(start, start + 4).map(async ([id, proof]) => {
+      if (await verifyDependencyFiles({ checks: [proof] }, readers, request.instanceId, signal)) available.add(id)
+    }))
   }
   return boardSnapshot(request, options, inspect)
 }

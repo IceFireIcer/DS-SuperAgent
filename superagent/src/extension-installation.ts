@@ -20,7 +20,7 @@ interface Change {
 /** The documented plugin-manager service, independent of its implementation files. */
 export interface ExtensionInstaller {
   registries(): Promise<{ registry: string | null; resolved: string | null; fallbackRegistries: readonly string[] }>
-  inspect(spec: string, options: { registry: string }): Promise<{ status: string; name?: string; version?: string; bundle?: boolean | null; registry?: string | null }>
+  inspect(spec: string, options: { registry: string }): Promise<{ status: string; kind?: string; name?: string; version?: string; bundle?: boolean | null; registry?: string | null }>
   listBundles(options: { names: string[] }): Promise<Bundle[]>
   listPlugins(): Promise<{ entryId: string | null; enabled: boolean | 'conditional'; fiberPhase: string | null; approved?: unknown }[]>
   installBundle(spec: string, options: { enabled: false; saveExact: true; requestId: string; registry: string; expected: { name: string; version: string } }): Promise<Change>
@@ -34,6 +34,8 @@ export interface Installation {
   phase: 'preparing' | 'installing' | 'installed' | 'enabling' | 'enabled' | 'blocked' | 'unknown'
   application?: Change['application']
   errorCode?: string
+  blockedOperation?: 'install' | 'verify' | 'enable'
+  missingMethods?: (keyof ExtensionInstaller)[]
   updatedAt: number
 }
 interface Command { fingerprint: string; requestId: string }
@@ -44,6 +46,11 @@ const snapshot = (request: ExtensionRequest) => createHash('sha256').update(cano
   request.candidate, request.environment, request.permissions, request.requiresRestart, request.work ?? null,
 ])).digest('hex')
 const unavailable = (message: string) => new CoreError('UNAVAILABLE', message)
+
+function matchesCandidate(bundle: Bundle | undefined, candidate: ExtensionRequest['candidate']): bundle is Bundle {
+  return bundle?.name === candidate.name && bundle.version === candidate.version
+    && (bundle.availability === 'installation' || bundle.availability === 'profile' && bundle.installed === true)
+}
 
 function targetOf(request: ExtensionRequest) {
   const { kind, source, name, version } = request.candidate
@@ -137,13 +144,19 @@ export class ExtensionInstallations {
       const current = await tx.get<Installation>('capability-command', stateKey(state.requestId))
       if (current?.id !== state.id) throw new CoreError('CAPABILITY_REVISION_CONFLICT', 'The extension installation has another owner.')
       const next = { ...current, ...patch, updatedAt: Date.now() }
+      if (!patch.missingMethods) {
+        delete next.blockedOperation
+        delete next.missingMethods
+      }
+      if (!patch.errorCode) delete next.errorCode
       await tx.replace('capability-command', stateKey(state.requestId), next)
       const request = await this.requestIn(tx, state.requestId)
       if (snapshot(request) !== state.fingerprint) return next
-      const installed = bundle?.availability !== 'missing' && bundle?.version === request.candidate.version
-      request.stages.installation = installed ? 'complete' : 'blocked'
+      const installed = matchesCandidate(bundle, request.candidate)
+      if (bundle || next.phase !== 'unknown') request.stages.installation = installed ? 'complete' : 'blocked'
       request.stages.enablement = active ? 'complete' : 'pending'
-      request.blocker = active ? '' : next.phase === 'installed' ? 'Installation verified. Enable the reviewed bundle, then verify its live tools after any required restart.'
+      request.blocker = next.missingMethods ? 'Cannot ' + next.blockedOperation + '. Missing plugin-manager methods: ' + next.missingMethods.join(', ') + '.'
+        : active ? '' : next.phase === 'installed' ? 'Installation verified. Enable the reviewed bundle, then verify its live tools after any required restart.'
         : next.application === 'restart-required' ? 'Restart the isolated product Profile, then verify this original installation request.'
         : next.phase === 'unknown' ? 'The original provider operation has an unknown outcome. Query this request before any further installation.'
         : next.errorCode ? 'The public plugin-manager refused this operation. Review its safe error code and the original candidate.'
@@ -157,16 +170,22 @@ export class ExtensionInstallations {
 
   private async perform(action: 'install' | 'verify' | 'enable', state: Installation, request: ExtensionRequest, fresh: boolean) {
     const manager = this.manager()
-    if (!manager) {
-      await this.save(state, { phase: fresh ? 'blocked' : 'unknown', errorCode: 'INSTALL_API_UNAVAILABLE' })
+    const required: (keyof ExtensionInstaller)[] = ['listBundles', 'listPlugins']
+    if (fresh) required.push('registries', 'inspect', 'installBundle', 'waitForInstall')
+    else if (['preparing', 'installing', 'unknown'].includes(state.phase)) required.push('waitForInstall')
+    if (action === 'enable') required.push('setBundleEnabled')
+    const missingMethods = required.filter(name => typeof manager?.[name] !== 'function')
+    if (!manager || missingMethods.length) {
+      await this.save(state, { phase: fresh ? 'blocked' : 'unknown', errorCode: 'INSTALL_API_UNAVAILABLE', blockedOperation: action, missingMethods })
       return
     }
     const target = targetOf(request)
     let change: Change | null = null
     try {
       const existing = (await manager.listBundles({ names: [target.expected.name] }))[0]
-      if (existing && existing.availability !== 'missing' && existing.version !== target.expected.version) {
-        await this.save(state, { phase: 'blocked', errorCode: 'CANDIDATE_VERSION_CHANGED' }, existing)
+      if (existing && (existing.name !== target.expected.name || existing.availability !== 'missing' && !matchesCandidate(existing, request.candidate))) {
+        const code = existing.version !== target.expected.version ? 'CANDIDATE_VERSION_CHANGED' : 'CANDIDATE_NOT_VERIFIED'
+        await this.save(state, { phase: 'blocked', errorCode: code }, existing)
         return
       }
       if (fresh && (!existing || existing.availability === 'missing')) {
@@ -176,7 +195,7 @@ export class ExtensionInstallations {
           return
         }
         const inspection = await manager.inspect(target.spec, { registry: target.registry })
-        if (inspection.status !== 'accepted' || inspection.name !== target.expected.name || inspection.version !== target.expected.version
+        if (inspection.status !== 'accepted' || inspection.kind !== 'registry' || inspection.name !== target.expected.name || inspection.version !== target.expected.version
           || inspection.bundle !== true || inspection.registry !== target.registry) {
           await this.save(state, { phase: 'blocked', errorCode: 'CANDIDATE_NOT_VERIFIED' })
           return
@@ -194,22 +213,25 @@ export class ExtensionInstallations {
         change = await manager.waitForInstall(state.id)
       }
       let bundle = (await manager.listBundles({ names: [target.expected.name] }))[0]
-      const installed = bundle?.availability !== 'missing' && bundle?.version === target.expected.version
-      if (!installed) {
+      if (!matchesCandidate(bundle, request.candidate)) {
         const failed = change?.application === 'failed' || change?.application === 'cancelled'
         await this.save(state, { phase: failed ? 'blocked' : 'unknown', ...(change ? { application: change.application } : {}),
           ...(change?.error ? { errorCode: change.error.code } : {}) }, bundle)
         return
       }
       state = await this.save(state, { phase: 'installed', ...(change ? { application: change.application } : {}) }, bundle)
-      if (action === 'enable' && !bundle!.enabled) {
+      if (action === 'enable' && !bundle.enabled) {
         await this.storage.transaction(this.instanceId, tx => this.authorizedIn(tx, state))
         state = await this.save(state, { phase: 'enabling' }, bundle)
         change = await manager.setBundleEnabled(target.expected.name, true)
         bundle = (await manager.listBundles({ names: [target.expected.name] }))[0]
+        if (!matchesCandidate(bundle, request.candidate)) {
+          await this.save(state, { phase: 'blocked', errorCode: 'CANDIDATE_NOT_VERIFIED' }, bundle)
+          return
+        }
       }
       const plugins = await manager.listPlugins()
-      const active = bundle?.enabled === true && bundle.availability !== 'missing' && bundle.version === target.expected.version
+      const active = bundle.enabled === true
         && !bundle.error && bundle.rows.length > 0 && bundle.rows.every(row => row.entryId && plugins.some(plugin =>
           plugin.entryId === row.entryId && plugin.enabled === true && plugin.fiberPhase === 'active' && plugin.approved !== false))
       await this.save(state, { phase: active ? 'enabled' : 'installed', ...(change ? { application: change.application } : {}),

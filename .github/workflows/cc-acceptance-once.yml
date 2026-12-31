@@ -8,6 +8,25 @@ on:
 permissions:
   contents: read
 jobs:
+  extension:
+    name: Official plugin installation and activation after restart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - run: npm run build --prefix superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
+      - run: node scripts/cc-extensions-once.mjs
   desktop:
     name: Electron Main, work and decision history
     runs-on: ubuntu-24.04
@@ -26,6 +45,7 @@ jobs:
       - uses: ./.github/actions/npm-ci
         with:
           directory: app
+      - run: npm run runtime --prefix app
       - name: Prepare the ephemeral runner for Chromium user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: xvfb-run -a -s '-screen 0 1680x1050x24' node scripts/cc-electron-once.mjs
@@ -93,6 +113,8 @@ jobs:
             tests: same-turn-inputs work-direction jobs main-controls main-async-input main-followup input-recovery work-path-grants main-continuity main-session-reader
           - group: Dependencies, Worker messages and independent delivery
             tests: main-parallel-delegation worker-messages work-dependencies work-checkpoints resource-coordination work-templates
+          - group: Product execution costs, questions and interrupted reports
+            tests: product-usage session-usage-snapshot usage-budgets product-questions product-scenario
           - group: Native children, cost and candidate admission
             tests: subagents subagent-recovery product-subagent external-delegation worker-profiles worker-model-pool extension-installation
           - group: Schedules, incident linkage, goals and budgets

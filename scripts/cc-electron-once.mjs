@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { openChoiceMenu, openSettingsPart } from '../app/scripts/packed-settings.mjs'
+import { hostExecutable } from '../app/src/host-process.mjs'
 import { RemoteProductClient } from '../app/src/remote-product-client.mjs'
 import { sendMockReply } from '../superagent/dsh/dev/mock-llm.mjs'
 import { previewAcceptanceReply, previewAlphaGoal, previewBetaGoal, previewParallel } from '../superagent/dsh/dev/preview-acceptance-model.mjs'
@@ -147,6 +148,7 @@ async function presentation(language, zoom) {
   console.log('Electron CSS 1000 language ' + language + ' zoom ' + actual)
 }
 async function start() {
+  await access(hostExecutable(join(appPath, 'build', 'runtime')))
   await mkdir(profile, { recursive: true })
   await mkdir(workspace)
   await mkdir(shellData)
@@ -174,8 +176,15 @@ async function start() {
   })
   const desktopRunning = () => check(app.exitCode === null && !app.signalCode, 'Desktop exited ' + (app.exitCode ?? app.signalCode))
   await until('Electron debugging ports', () => { desktopRunning(); return port && mainInspector }, 40_000)
-  mark('attached to desktop')
-  browser = await chromium.connectOverCDP('http://127.0.0.1:' + port)
+  mark('waiting for desktop Host')
+  await until('Electron product navigation', async () => {
+    desktopRunning()
+    const targets = await fetch('http://127.0.0.1:' + port + '/json/list', { signal: AbortSignal.timeout(2000) })
+      .then(response => response.json()).catch(() => [])
+    return targets.some(target => target.type === 'page' && target.url.startsWith('http://127.0.0.1:'))
+  }, 90_000)
+  mark('connecting to original window')
+  browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { noDefaults: true })
   page = await until('original desktop window', () => {
     desktopRunning()
     return browser.contexts()[0]?.pages().find(item => item.url().startsWith('http://127.0.0.1:'))

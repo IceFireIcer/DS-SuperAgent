@@ -367,7 +367,7 @@ async function originalMain(engineId, write) {
   const scope = write ? 'read-write' : 'read'
   await writeFile(join(cwd, file), 'CC-ORIGINAL\n')
   const environment = await LocalEnvironment.open({ id: 'approved-project', root: cwd, instanceId,
-    allowedActorIds: [actorId], permissions: write ? ['read', 'write'] : ['read'], commands: {} })
+    allowedActorIds: [actorId], permissions: ['read', 'write'], commands: {} })
   const storage = memoryStorage()
   const seen = []
   const relays = []
@@ -376,9 +376,9 @@ async function originalMain(engineId, write) {
     const count = completedToolCount(options)
     if (options.model === 'router') { yield* routerResponse(options); return }
     if (options.model === 'main') {
-      if (!count && !input.startsWith('[Work update]')) yield* toolResponse('delegate_work', {
+      if (!count && !input.startsWith('[Work update]')) yield* toolResponse('delegate_work', { items: [{
         goal: write ? 'Write review.txt and read it back.' : 'Inspect review.txt.',
-        constraints: 'Use the approved project only.', acceptanceCriteria: 'Check the file independently.' })
+        constraints: 'Use the approved project only.', acceptanceCriteria: 'Check the file independently.' }] })
       else yield* textResponse('Main acknowledged the work.')
       return
     }
@@ -421,7 +421,8 @@ async function originalMain(engineId, write) {
     assert.equal(seen.length, 0)
     await engine.openMain({ instanceId })
     engine.effects.start()
-    await engine.sendMainMessage({ instanceId, commandId: 'dispatch', text: write ? 'Write and verify review.txt.' : 'Inspect review.txt.' })
+    await engine.sendMainMessage({ instanceId, commandId: 'dispatch', environmentId: environment.config.id,
+      text: write ? 'Write and verify review.txt.' : 'Inspect review.txt.' })
     let work
     for (let k = 0; k < 450; k++) {
       work = (await engine.getMainConversation({ instanceId })).works[0]
