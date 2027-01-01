@@ -1,5 +1,10 @@
 /render/
-/board/*
-!/board/storyboard.mp4
+/board/
+/lookdev/
+/glass-sea-gate*.mp4
+/glass-sea-gate.wav
+/wait-for-me-*.mp4
+/wait-for-me-paths.png
+/wait-for-me-poses.jpg
 *.blend1
 *.part.blend
