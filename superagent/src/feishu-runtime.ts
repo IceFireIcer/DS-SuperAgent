@@ -72,7 +72,7 @@ export class FeishuRuntime {
     if (!Array.isArray(options.allowedActorIds) || !options.allowedActorIds.includes(options.actorId)
       || !Array.isArray(options.selfActorIds) || !options.selfActorIds.length) throw new CoreError('INVALID_CONFIG', 'Configure the Feishu receiving actor and native bot identities explicitly.')
     for (const id of [...options.allowedActorIds, ...options.selfActorIds]) identifier(id, 'nativeActorId')
-    const { api, intake, storage, attachmentIntake, resolveIncident, ...configuration } = options
+    const { api, intake, storage, attachmentIntake, pairedChat, resolveIncident, ...configuration } = options
     if (resolveIncident !== undefined && typeof resolveIncident !== 'function') throw new CoreError('INVALID_CONFIG', 'Use a trusted Feishu incident resolver.')
     this.options = { ...structuredClone(configuration), storage, api: { ...api }, ...(intake ? { intake: { ...intake } } : {}),
       ...(attachmentIntake ? { attachmentIntake } : {}), ...(resolveIncident ? { resolveIncident } : {}) }
