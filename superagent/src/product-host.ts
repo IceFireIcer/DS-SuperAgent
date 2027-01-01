@@ -111,7 +111,7 @@ export interface ProductHostConfig { databasePath?: string; postgres?: PostgresO
   watchdogStatusPath?: string;
   clientGateway?: Omit<ClientGatewayOptions, 'product'>;
   /** Supplied by a trusted Host, never by the window or a model turn. */
-  feishu?: Omit<FeishuRuntimeOptions, 'storage' | 'instanceId' | 'mainIntake' | 'attachmentIntake'>;
+  feishu?: Omit<FeishuRuntimeOptions, 'storage' | 'instanceId' | 'mainIntake' | 'attachmentIntake' | 'pairedChat'>;
   /** Trusted deployment selection; one exact Host-local MCP tool, with no model-supplied endpoint or credential. */
   workerMcpTool?: WorkerMcpConfig;
   /** Trusted Host seam; tests may supply a fake bridge without touching a user browser. */
@@ -645,6 +645,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           return connectors.withAuthorization({ provider: 'feishu', appId: api.appId, tenantKey: config.feishu!.tenantKey, purpose }, consume)
         },
       }, storage, instanceId, mainIntake: true,
+      pairedChat: event => imAccounts?.ownsFeishuChat(api.appId, event.tenantKey, event.chatId, event.senderId, event.chatType !== 'p2p') ?? false,
       ...(attachments ? { attachmentIntake: { upload: (request: import('./product-attachments.js').ProductAttachmentUpload) => attachments.upload(request),
         environmentId: async () => (await engine!.getInstanceDirectory({ instanceId })).environmentId } } : {}) })
       feishuEngine = new Engine(storage, instanceId, feishuRuntime.sourceBinding,
@@ -741,6 +742,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
       imMain = new ImMainRelay(extensionStorage, instanceId, actorId,
         (event, destination) => imEngine!.receiveSourceForMain(event, destination), imAccounts, {
           operations: imOps,
+          ...(config.feishu && { feishu: { appId: config.feishu.api.appId, tenantKey: config.feishu.tenantKey, chatIds: config.feishu.chatIds } }),
           destination: (address, threadId) => engine!.imDestination(address, threadId),
           ...(attachments ? { upload: request => attachments.upload(request) } : {}),
           environmentId: async () => (await engine!.getInstanceDirectory({ instanceId })).environmentId,

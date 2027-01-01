@@ -133,11 +133,18 @@ const setHeader = (headers: Record<string, string>, name: string, value: string)
 
 function transportFor(entry: ServiceEntry, secrets: Secrets, request: typeof fetch, cwd?: string) {
   const { token, key, command, args, env } = secrets
-  const sensitive = [token, key, ...Object.values(secrets.headers ?? {}), ...Object.values(env ?? {})]
+  const headersToProtect = Object.values(secrets.headers ?? {}).flatMap(value => [value, value.replace(/^\S+\s+/u, '')])
+  const sensitive = [token, secrets.refreshToken, key, ...headersToProtect, ...Object.values(env ?? {})]
     .filter((value): value is string => !!value)
   if (command && cwd) {
     const transport = new StdioClientTransport({ command, cwd, args: args ?? [], env: env ?? {}, stderr: 'ignore' })
-    return { transport, sensitive: [...sensitive, ...(args ?? []).filter(item => item.length >= 8)] }
+    for (const arg of args ?? []) {
+      if (!arg || /^--?[a-z][\w-]*$/iu.test(arg)) continue
+      sensitive.push(arg)
+      const value = /^--?[\w-]+=(.+)$/u.exec(arg)?.[1]
+      if (value) sensitive.push(value)
+    }
+    return { transport, sensitive }
   }
   if (!entry.remote) throw unavailable()
   const url = new URL(entry.remote.url)
@@ -241,7 +248,8 @@ export class ConnectorServices {
     const scope = { workspaceId: workspace.workspaceId, environmentId: work.environmentId }
     if (source.kind === 'desktop' && !trigger.proactive) return scope
     const linked = current.sources.find(item => item.kind !== 'knowledge' && item.kind === source.kind && !item.unavailable
-      && item.sourceInstanceId === source.sourceInstanceId && (item.kind === 'github' || item.threadId === threadId))
+      && item.sourceInstanceId === source.sourceInstanceId && (item.kind === 'github' || item.threadId === threadId
+        || item.kind === 'feishu' && item.threadId && threadId?.startsWith(item.threadId + ':message:')))
     if (!linked || !workspace.sources.some(item => item.id === linked.id)) throw denied()
     return { ...scope, sourceId: linked.id }
   }

@@ -39,7 +39,7 @@ export function feishuAdapter(transport: ImTransport): ImAdapter {
               if (event.cursor <= cursor) continue
               if (!event.deleted && !event.edited && event.senderKind === 'human' && event.chatType === 'p2p' && !event.resource) {
                 const incoming = message(event.senderId, event.chatId, event.messageId, event.text)
-                if (incoming) await hooks.message(incoming)
+                if (incoming) await hooks.message({ ...incoming, appId })
               }
               cursor = event.cursor
             }

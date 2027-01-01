@@ -32,6 +32,7 @@ function imMessageIdentity(address: ImAddress) {
 }
 
 interface ImHost {
+  feishu?: { appId: string; tenantKey: string; chatIds: string[] }
   destination(address: ImAddress, threadId: string): Promise<ImDestination>
   operations: Pick<ImOperations, 'receive'>
   environmentId(): Promise<string>
@@ -90,7 +91,11 @@ export class ImMainRelay {
       }
     }
     await this.storage.transaction(this.instanceId, async tx => {
-      if (!await tx.get('im-main-address', objectId)) await tx.insert('im-main-address', objectId, { threadId, address })
+      if (await tx.get('im-main-address', objectId)) return
+      const source = this.host?.feishu
+      const tenant = address.platform === 'feishu' && source && source.appId === address.appId
+        && !address.tenantKey && source.chatIds.includes(address.conversationId) ? source.tenantKey : undefined
+      await tx.insert('im-main-address', objectId, { threadId, address, ...(tenant && { sourceTenant: tenant }) })
     })
     if (!this.accounts.isPaired(address)) return
     await this.accept({ type: 'created', commandId: objectId, threadId, objectId, text,

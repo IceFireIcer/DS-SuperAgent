@@ -119,9 +119,9 @@ export async function routeSourceIntake(tx: AsyncTx, event: SourceEvent, options
   }
   const intake = { ...classify(event, policy, evidence), classificationCalls: 0 as const, evidence }
   const addressed = intake.decision === 'explicit'
-  const im = source.kind === 'im' ? (await tx.get<{ address: ImAddress }>('im-main-address', event.objectId))?.address : undefined
-  const group = im?.chatType === 'group'
-  if (addressed && await duplicateFeishuEntry(tx, event, im)) return ignore('SOURCE_REPLAY')
+  const route = source.kind === 'im' ? await tx.get<{ address: ImAddress; sourceTenant?: string }>('im-main-address', event.objectId) : undefined
+  const group = route?.address?.chatType === 'group'
+  if (addressed && await duplicateFeishuEntry(tx, event, route?.address, route?.sourceTenant)) return ignore('SOURCE_REPLAY')
   // A forwarded message can quote a question code or command. Only the paired sender's direct reply can answer it.
   const forwarded = source.kind === 'im' && event.addressing === 'ambient'
   const control = forwarded ? undefined : sourceControl(event)
@@ -181,9 +181,9 @@ export async function routeSourceIntake(tx: AsyncTx, event: SourceEvent, options
   return { ...intake, route: 'background', routeReason: 'CONTEXT_ONLY' }
 }
 
-async function duplicateFeishuEntry(tx: AsyncTx, event: SourceEvent, im?: ImAddress) {
-  if (event.authorKind !== 'human' || event.type === 'deleted') return false
-  let tenant = im?.tenantKey, app = im?.appId, message = im?.messageId
+async function duplicateFeishuEntry(tx: AsyncTx, event: SourceEvent, im?: ImAddress, sourceTenant?: string) {
+  if (event.authorKind !== 'human' || event.type === 'deleted' || im?.actionId) return false
+  let tenant = im?.tenantKey ?? sourceTenant, app = im?.appId, message = im?.messageId
   if (event.source.kind === 'feishu') {
     const scope = /^feishu:([^:]+):[^:]+:app:(.+)$/u.exec(event.source.sourceInstanceId)
     if (!scope || !event.objectId.startsWith('message:')) return false

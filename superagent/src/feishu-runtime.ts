@@ -18,6 +18,7 @@ import type { MembershipSnapshot } from './membership.js'
 import { recordSourceEcho, type ProactiveIncident, type SourceReceipt } from './source-events.js'
 
 export interface FeishuRuntimeOptions {
+  pairedChat?: (event: FeishuNativeEvent) => boolean
   storage: Storage
   instanceId: string
   tenantKey: string
@@ -113,7 +114,7 @@ export class FeishuRuntime {
     this.engine = engine
     const source = new FeishuRuntimeSource(this.options.storage, this.options.instanceId, engine, this.config,
       this.binding.sourceInstanceId, this.binding.actorId, !!this.binding.intake,
-      this.api, () => this.controller?.signal ?? AbortSignal.abort(), this.options.attachmentIntake, this.options.resolveIncident)
+      this.api, () => this.controller?.signal ?? AbortSignal.abort(), this.options.attachmentIntake, this.options.resolveIncident, this.options.pairedChat)
     this.members = new FeishuMemberSync(this.api, engine, this.config.chatIds)
     this.poller = new FeishuPoller(source, {
       setup: async () => {},
@@ -262,7 +263,8 @@ class FeishuRuntimeSource extends FeishuSource {
     private readonly scope: FeishuSourceConfig, sourceInstanceId: string, private readonly receiverActorId: string,
     private readonly intakeConfigured: boolean, private readonly api: FeishuOpenApi,
     private readonly runtimeSignal: () => AbortSignal, private readonly attachmentIntake?: FeishuRuntimeOptions['attachmentIntake'],
-    private readonly resolveIncident?: FeishuRuntimeOptions['resolveIncident']) {
+    private readonly resolveIncident?: FeishuRuntimeOptions['resolveIncident'],
+    private readonly pairedChat?: FeishuRuntimeOptions['pairedChat']) {
     super(runtimeStorage, runtimeInstanceId, runtimeEngine, scope)
     this.sourceInstanceId = sourceInstanceId
   }
@@ -285,6 +287,9 @@ class FeishuRuntimeSource extends FeishuSource {
         version: event.updateTime ? { order: 'sequence', value: event.updateTime } : { order: 'opaque', value: event.eventId },
         authorId: event.senderId, authorKind: event.senderKind ?? 'bot', addressing,
       })
+    } else if (type === 'created' && addressing !== 'ambient' && (event.senderKind ?? 'human') === 'human' && this.pairedChat?.(event)) {
+      // The chat binding owns its Main and workspace even if source polling wins the race.
+      receipt = { status: 'filtered', reason: 'PAIRED_CHAT' }
     } else if (event.updateTime === undefined && !event.deleted) {
       // The guarded source transaction must revoke the old projection before any cursor advances.
       // Recording only a quarantine checkpoint would leave its old text usable as authorization.

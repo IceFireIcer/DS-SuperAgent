@@ -329,6 +329,13 @@ export class ImAccounts {
         && pair.workspaceId === address.workspaceId && pair.mainId === address.mainId)
   }
 
+  ownsFeishuChat(appId: string, tenantKey: string, chatId: string, senderId: string, group: boolean) {
+    return this.byPlatform('feishu').some(account => account.nativeId === appId && !account.paused && !account.removing
+      && account.pairs.some(pair => this.pairGrants.has(pair.pairId) && pair.conversationId === chatId
+        && (group ? pair.chatType === 'group' && pair.tenantKey === tenantKey
+          : pair.chatType !== 'group' && pair.senderId === senderId && (pair.tenantKey === tenantKey || !account.transport && !pair.tenantKey))))
+  }
+
   statusSummary() {
     return { accounts: this.views().map(({ platform, state, configured, paired }) => ({ platform, state, configured, paired })) }
   }

@@ -214,7 +214,13 @@ export function createProductProviders(context: Context, options: ProviderOption
     layer: 'value' | 'user' | 'base' = 'value') => profileAt(map.get(entry.settingsNs)?.[layer], entry.settingsPath)
   const entryOf = (provider: string) => llm().listConfigurableProviders().find(entry => entry.provider === provider)
 
-  function sharedReference(provider: string, reference: string, map: ReturnType<typeof sections>) {
+  async function reservedReferences(provider: string) {
+    const disabled = await archive()?.list() ?? []
+    return new Set(disabled.filter(item => item.id !== provider).map(item => refOf(item.profile)).filter(Boolean))
+  }
+
+  function sharedReference(provider: string, reference: string, map: ReturnType<typeof sections>, reserved?: ReadonlySet<string | undefined>) {
+    if (reserved?.has(reference)) return true
     return llm().listConfigurableProviders().some(other => {
       if (other.provider === provider || other.provider === ACCOUNT) return false
       const profile = profileOf(other, map)
@@ -290,11 +296,13 @@ export function createProductProviders(context: Context, options: ProviderOption
     const target = entry && keyTarget(entry, profile)
     const writable = !entry || !!target || !profile && acceptsKey(entry)
     if (!writable && view) return undefined
+    const reserved = await reservedReferences(provider)
     let reference = target?.reference ?? keyRefFor(provider)
-    if (sharedReference(provider, reference, map)) reference = 'DS_SUPERAGENT_' + keyRefFor(provider)
+    if (target && !target.bind && reserved.has(reference)) throw authFailed()
+    if (sharedReference(provider, reference, map, reserved)) reference = 'DS_SUPERAGENT_' + keyRefFor(provider)
     const info = await usable().credentials.describe(reference).catch(() => undefined)
     return { reference, configured: !!target && !target.bind && !!info?.configured,
-      writable: writable && !!info && info.writable !== false && !sharedReference(provider, reference, map) }
+      writable: writable && !!info && info.writable !== false && !sharedReference(provider, reference, map, reserved) }
   }
 
   async function saveKey(provider: string, entry: ProviderEntry, map: ProviderSections, value: unknown,
@@ -329,10 +337,12 @@ export function createProductProviders(context: Context, options: ProviderOption
     const key = value === null ? null : checkKey(value)
     const problem = routeProblem(entry, map)
     if (problem && (key === null || entry.settingsNs !== PI_AI)) throw problem
-    const bind = target.bind || !!problem
+    const reserved = await reservedReferences(provider)
+    const bind = target.bind || !!problem || reserved.has(target.reference)
+    if (reserved.has(target.reference) && (key === null || entry.settingsNs !== PI_AI)) throw authFailed()
     let reference = target.reference
-    if (bind && sharedReference(provider, reference, map)) reference = 'DS_SUPERAGENT_' + keyRefFor(provider)
-    if (sharedReference(provider, reference, map)) throw authFailed()
+    if (bind && sharedReference(provider, reference, map, reserved)) reference = 'DS_SUPERAGENT_' + keyRefFor(provider)
+    if (sharedReference(provider, reference, map, reserved)) throw authFailed()
     try {
       const info = await credentials.describe(reference)
       if (info.writable === false) throw invalid(`The API key for ${provider} is set outside this product.`)
@@ -528,7 +538,7 @@ export function createProductProviders(context: Context, options: ProviderOption
       const archived = (await store.list()).find(item => item.id === provider)
       if (!archived || saved || entry && profileOf(entry, map)) throw revisionConflict()
       const reference = refOf(archived.profile)
-      if (reference && sharedReference(provider, reference, map)) throw authFailed()
+      if (reference && sharedReference(provider, reference, map, await reservedReferences(provider))) throw authFailed()
       await checkMutation(provider, body, undefined, true)
       await updateSettings(settings, [{ op: 'set', path: ['providers', provider], value: archived.profile }], revision)
       await store.store(provider)
@@ -691,7 +701,7 @@ export function createProductProviders(context: Context, options: ProviderOption
       throw invalid(`${provider} comes with this setup and cannot be removed.`)
     }
     const ref = refOf(profileOf(entry, map))
-    const shared = ref && sharedReference(provider, ref, map)
+    const shared = ref && sharedReference(provider, ref, map, await reservedReferences(provider))
     if (body.revision !== undefined && body.revision !== map.get(PI_AI)?.revision) throw revisionConflict()
     await checkMutation(provider, body, undefined, true)
     await updateSettings(settings, [{ op: 'unset', path: entry.settingsPath }], map.get(PI_AI)?.revision)
