@@ -326,12 +326,27 @@ test('a person resolving a lost preview does not forge a stop owned by another H
   const ticketId = await accept('room', 'room-1', 'Lost preview.')
   await until(async () => (await engine.conversation(ticketId)).status === 'ready', 'the ready handoff')
   const [preview] = await engine.listPreviews(ticketId)
+  // Preserve an unknown range when the original Host records the stop, then check who owns its confirmation.
+  const originalStopRanges = engine.jobs.stopRanges
+  const originalConfirmCancel = engine.jobs.confirmCancel
+  engine.jobs.stopRanges = async () => []
+  engine.jobs.confirmCancel = async (...args) => {
+    const confirmed = await originalConfirmCancel(...args)
+    return { ...confirmed, terminated: false, state: 'unknown' }
+  }
+  try {
+    const stopping = await engine.stopTicket({ commandId: 'old-host-stop', ticketId, reason: 'The old Host disappeared.' })
+    assert.equal(stopping.status, 'stopping')
+    assert.equal(stopping.stop?.cancellationConfirmedAt, undefined)
+  } finally {
+    engine.jobs.stopRanges = originalStopRanges
+    engine.jobs.confirmCancel = originalConfirmCancel
+  }
   await engine.effects.stop()
   await engine.shutdown()
   const reopened = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] },
     {}, sessions, environments)
   await reopened.acquireHost()
-  await reopened.stopTicket({ commandId: 'old-host-stop', ticketId, reason: 'The old Host disappeared.' })
   const recovered = await reopened.conversation(ticketId)
   assert.equal(recovered.status, 'stopped')
   assert.equal(recovered.stop?.cancellationConfirmedAt, undefined)
