@@ -79,7 +79,9 @@ async function main() {
   if (!appArguments) {
     throw Object.assign(new Error('The Windows executable and installer are needed for this acceptance run.'), { code: 'WINDOWS_ARTIFACTS_REQUIRED' })
   }
-  if (process.versions.node.split('.')[0] !== '24') throw Object.assign(new Error('Run this check with Node 24.'), { code: 'NODE_VERSION' })
+  if (!['24', '25'].includes(process.versions.node.split('.')[0])) {
+    throw Object.assign(new Error('Run this check with Node 24 or 25.'), { code: 'NODE_VERSION' })
+  }
   const app = resolve(args[1])
   const installer = resolve(args[3])
   const next = args[5] ? resolve(args[5]) : undefined

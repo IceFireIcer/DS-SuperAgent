@@ -80,7 +80,7 @@ Keep one pull request to one issue. Split a large change into several pull reque
 
 You need:
 
-- Node.js `24.22.3` or later within the Node.js 24 series.
+- Node.js `^24.22.3 || 25.x || >=26.13.1` for `superagent/`. The desktop package and pinned DSH declare `^24.22.3 || >=26.13.1`.
 - Git.
 - Optional for testing a DeepSeek Harness source checkout: pnpm `11`.
 

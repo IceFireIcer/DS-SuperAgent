@@ -8,7 +8,7 @@ provides the existing browser UI, and `./web-search` provides the `auto` search 
 
 ## Requirements
 
-- Node.js 24.22.3 or later within the Node.js 24 series.
+- Node.js 24.22.3 or later in the 24 series, Node.js 25.x, or Node.js 26.13.1 or later. The pinned DSH 0.3.0-rc.1 package declares `^24.22.3 || >=26.13.1` and may trigger an npm engine warning on Node.js 25.
 - An explicitly configured, absolute, writable SQLite database path isolated for this instance.
 - An explicit instance ID and trusted desktop source configuration. `allowedActorIds` is a deployment-owned allowlist, not data from the submitted request.
 

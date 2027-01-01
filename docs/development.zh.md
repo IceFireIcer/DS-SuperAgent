@@ -4,7 +4,7 @@
 
 ## 从源码运行
 
-需要 Node.js 24 系列的 24.9 或更新版本。
+桌面应用和固定版本的 DSH 使用 Node.js `^24.22.3 || >=26.13.1`。`superagent/` 包也支持 Node.js 25.x。
 
 ```powershell
 npm --prefix superagent ci
