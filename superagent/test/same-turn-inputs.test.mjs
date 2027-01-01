@@ -176,6 +176,31 @@ async function fixture(t, respond, invoke, configure = () => {}) {
   return { engine, sessions, native, storage }
 }
 
+test('Main admits a paired phone and stops its old turn if the same device pairs again', async t => {
+  let requests = 0
+  const { engine, native, storage } = await fixture(t, function* () {
+    if (++requests === 2) yield* toolResponse('query_work', {})
+    else yield* textResponse('Done.')
+  })
+  const device = { deviceId: 'writer', identityKey: 'fixture', pairedAt: 1, command: true }
+  const link = { on: true, phones: [device] }
+  await storage.transaction(home.instanceId, tx => tx.insert('phone-link-settings', 'link', link))
+  native.on('tools/execute', async (_request, next) => {
+    await storage.transaction(home.instanceId, tx => tx.replace('phone-link-settings', 'link',
+      { ...link, phones: [{ ...device, pairedAt: 2 }] }))
+    return next()
+  })
+  const send = commandId => engine.sendMainMessage({ ...home, commandId, clientId: 'phone:writer', text: 'Check progress.' })
+  assert.equal((await send('first')).status, 'completed')
+  await assert.rejects(send('interrupted'), /phone is no longer authorized/u)
+  await assert.rejects(send('first'), { code: 'SOURCE_NOT_AUTHORIZED' })
+  assert.equal(requests, 2)
+  assert.equal((await send('new-pairing')).status, 'completed')
+  await storage.transaction(home.instanceId, tx => tx.replace('phone-link-settings', 'link', { on: true, phones: [] }))
+  await assert.rejects(send('revoked'), { code: 'SOURCE_NOT_AUTHORIZED' })
+  assert.equal(requests, 3)
+})
+
 test('two parallel cards distinguish receipt, first model step and the subsequent action from background notes and old references',
   { timeout: 30000 }, async t => {
     const release = { A: Promise.withResolvers(), B: Promise.withResolvers() }

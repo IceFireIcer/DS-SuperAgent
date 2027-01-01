@@ -22,7 +22,7 @@ import type { MainSourceHandoff, MainSourceView } from './main-source.js'
 import { authorizedScheduleEvent } from './product-schedules.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkReceipt } from './work-delegation.js'
 import { assertWorkDirectionIn, workDirectionFingerprint, type WorkDirectionCommand } from './work-direction.js'
-import { automaticTitle, initialConversation, navigationScope, needsTitleUpgrade, recordMainActivity, recordMainInput, type MainConversationIndex } from './main-navigation.js'
+import { automaticTitle, initialConversation, navigationScope, needsTitleUpgrade, phoneMainScope, recordMainActivity, recordMainInput, type MainConversationIndex } from './main-navigation.js'
 import { mainSourceText } from './main-source-text.js'
 import type { ProductAttachments, ProductAttachmentView } from './product-attachments.js'
 import { resolveProductAttachments } from './product-attachments.js'
@@ -107,6 +107,7 @@ interface MainCommand extends WorkPlanOptions {
   assets?: EnvironmentAssetReference[]
   attachmentIds?: string[]
   clientId?: string
+  phoneScope?: string
   nativeRequestId?: SessionRequestId
   mode?: 'queue' | 'steer' | 'correct'
   correction?: MainCorrection
@@ -1239,11 +1240,15 @@ export class MainConversation {
     return commandTransaction(this.baseStorage, this.instanceId, async root => {
       const tx = scopedMainTransaction(root, this.conversationId)
       await authorize?.(tx)
+      const phoneScope = request.clientId?.startsWith('phone:') ? await phoneMainScope(tx, request.clientId, true) : undefined
       if (!this.sessions?.mainRoute) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own explicit model route.')
       const state = await this.state(tx)
       const binding = this.binding(state)
       const prior = await tx.get<MainCommand>('main-command', key)
       if (prior) {
+        if (prior.phoneScope !== phoneScope) {
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The phone is no longer authorized for this operation.')
+        }
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'This Main message identity was already used for different text.')
         // A lost acceptance response must never turn a replay into a second model attempt.
         const retry = retryFailed && !prior.asyncAcceptance && (prior.status === 'failed' || prior.status === 'interrupted')
@@ -1325,6 +1330,7 @@ export class MainConversation {
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
         ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
         ...(request.mode === undefined ? {} : { mode: request.mode }),
+        ...(phoneScope ? { phoneScope } : {}),
         ...(request.clientId ? { clientId: request.clientId } : {}) }
       if (!direction) await recordMainInput(tx, state, request.text, Date.now(), workspace?.projectId)
       await tx.insert<MainCommand>('main-command', key, command)
@@ -1996,7 +2002,11 @@ export class MainConversation {
         || parent?.status !== 'running' || parent.messageId !== command.messageId) {
         throw new CoreError('MAIN_TURN_STALE', 'This reply no longer accepts direction changes.')
       }
-      if (command.clientId) await navigationScope(tx, binding.mainId, command.clientId, true)
+      if (command.clientId?.startsWith('phone:')) {
+        if (await phoneMainScope(tx, command.clientId, true) !== command.phoneScope) {
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The phone is no longer authorized for this operation.')
+        }
+      } else if (command.clientId) await navigationScope(tx, binding.mainId, command.clientId, true)
       return parent
     }
     const stepInputs: StepInputs = {
@@ -2014,7 +2024,7 @@ export class MainConversation {
         return batch.map(entry => ({ id: entry.command.messageId, text: entry.command.text! }))
       },
       validate: async () => {
-        if (batch.length || corrected) await this.storage.transaction(this.instanceId, check)
+        if (batch.length || corrected || command.phoneScope) await this.storage.transaction(this.instanceId, check)
       },
       requested: async firstRequest => {
         if (!batch.length && (!command.correction || ownReceipt)) return
