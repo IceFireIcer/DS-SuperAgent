@@ -109,7 +109,6 @@ export const CONNECTOR_ZH = {
   'Sign-in timed out': '登录超时',
   'This service does not publish OAuth sign-in metadata': '这个服务没有公开 OAuth 登录元数据',
   'No sign-in is waiting': '当前没有等待中的登录',
-  'Off': '关',
   'Revoke': '撤销',
   'Worker access': 'Worker 访问权限',
   'Set up a local workspace first.': '请先设置本地工作区。',

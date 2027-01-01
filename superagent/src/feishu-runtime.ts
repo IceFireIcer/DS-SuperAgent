@@ -75,7 +75,8 @@ export class FeishuRuntime {
     const { api, intake, storage, attachmentIntake, pairedChat, resolveIncident, ...configuration } = options
     if (resolveIncident !== undefined && typeof resolveIncident !== 'function') throw new CoreError('INVALID_CONFIG', 'Use a trusted Feishu incident resolver.')
     this.options = { ...structuredClone(configuration), storage, api: { ...api }, ...(intake ? { intake: { ...intake } } : {}),
-      ...(attachmentIntake ? { attachmentIntake } : {}), ...(resolveIncident ? { resolveIncident } : {}) }
+      ...(attachmentIntake ? { attachmentIntake } : {}), ...(resolveIncident ? { resolveIncident } : {}),
+      ...(pairedChat ? { pairedChat } : {}) }
     this.setupTimeoutMs = options.setupTimeoutMs ?? 60000
     if (!Number.isInteger(this.setupTimeoutMs) || this.setupTimeoutMs < 1000 || this.setupTimeoutMs > 300000) throw new CoreError('INVALID_CONFIG', 'Feishu setup is bounded at 1–300 seconds.')
     this.config = { tenantKey: options.tenantKey, chatIds: [...options.chatIds], selfActorIds: [...new Set([...options.selfActorIds, api.appId])],
