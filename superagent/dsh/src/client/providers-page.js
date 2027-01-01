@@ -28,6 +28,7 @@ const PROVIDER_LABELS = {
   openrouter: 'OpenRouter',
   opencode: 'OpenCode Zen',
   'opencode-go': 'OpenCode Go',
+  xgit: 'XGit',
   modelgo: 'ModelGo',
   stepfun: 'StepFun',
   'stepfun-cn': 'StepFun CN',
@@ -173,6 +174,10 @@ export function ProviderPage({ route, actions }) {
   return h(ProviderEditor, { key: route, kind, id, actions })
 }
 
+export function SponsoredTag() {
+  return h('span', { className: 'bt-tag bt-pv-sponsored' }, t('Sponsored'))
+}
+
 function AddChooser({ actions }) {
   const [view, setView] = useState(null)
   const [query, setQuery] = useState('')
@@ -215,7 +220,7 @@ function AddChooser({ actions }) {
       h('span', { className: 'bt-pv-tile-copy' },
         h('span', { className: 'bt-pv-tile-head' },
           h('span', { className: 'bt-pv-tile-name' }, tileDisplayName(option)),
-        ),
+          option.sponsored ? h(SponsoredTag) : null),
         sub ? h('span', { className: 'bt-pv-tile-sub' }, sub) : null))
   }
   const customTile = h('button', { type: 'button', className: 'bt-pv-tile bt-pv-tile-custom', onClick: () => actions.openSettings('models', 'custom') },
@@ -782,7 +787,8 @@ function Hero({ detail, draft, kind }) {
       ? h('span', { className: 'bt-pv-logo bt-pv-logo-plus', 'data-size': 44, 'aria-hidden': true }, h(PlusIcon))
       : h(Logo, { id: detail.id, name: detail.name, model: served[0], size: 44 }),
     h('div', { className: 'bt-pv-hero-copy' },
-      h('div', { className: 'bt-pv-hero-name' }, h('span', { className: 'bt-pv-hero-title' }, name)),
+      h('div', { className: 'bt-pv-hero-name' }, h('span', { className: 'bt-pv-hero-title' }, name),
+        detail.sponsored ? h(SponsoredTag) : null),
       h('div', { className: 'bt-pv-hero-meta' },
         kind === 'custom' ? null : h('code', null, detail.id),
         showCount ? h('span', null, t('{count} models', { count })) : null,
@@ -906,6 +912,7 @@ export const PROVIDERS_CSS = `
 .bt-pv-hero-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 .bt-pv-hero-name{display:flex;align-items:center;gap:8px;min-width:0;font-size:17px;line-height:24px;font-weight:600;color:var(--bt-ink)}
 .bt-pv-hero-title{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-pv-sponsored{flex:none;font-size:11px;font-weight:500;line-height:16px;padding:1px 6px;border-radius:4px}
 .bt-pv-hero-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-pv-hero-meta code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--bt-ink-3)}
 .bt-pv-hero-meta [data-error]{color:var(--bt-danger)}

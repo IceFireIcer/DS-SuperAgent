@@ -86,6 +86,19 @@ const BYTEPLUS_CODING_MODELS = freezeModels([
 ])
 
 export const BUILTIN_PROVIDER_PRESETS = Object.freeze({
+  xgit: Object.freeze({
+    id: 'xgit',
+    name: 'XGit',
+    api: 'openai-responses',
+    baseURL: 'https://git.xztoken.top/v1',
+    baseURLs: Object.freeze({
+      'openai-responses': 'https://git.xztoken.top/v1',
+      'openai-completions': 'https://git.xztoken.top/v1',
+    }),
+    officialHosts: Object.freeze(['git.xztoken.top']),
+    keyUrl: 'https://git.xztoken.top/register?aff=5Y7LG3DT4UHM',
+    sponsored: true,
+  }),
   modelgo: Object.freeze({
     id: 'modelgo',
     name: 'ModelGo',
@@ -335,6 +348,7 @@ export const POPULAR_PROVIDER_IDS = Object.freeze([
   'deepseek',
   'google',
   'opencode-go',
+  'xgit',
 ])
 
 const POPULAR_RANK = new Map(POPULAR_PROVIDER_IDS.map((id, index) => [id, index]))
@@ -384,6 +398,7 @@ export const PROVIDER_DIRECTORY_META = Object.freeze({
   openrouter: meta({ name: 'OpenRouter', billing: 'api', region: 'global' }),
   opencode: meta({ name: 'OpenCode Zen', tileName: 'OpenCode Zen', billing: 'api', region: 'global', showSub: true }),
   'opencode-go': meta({ name: 'OpenCode Go', tileName: 'OpenCode Go', billing: 'token-plan', planLabel: 'token-plan', region: 'global', showSub: true, aliases: ['opencode', 'plan', 'token plan'] }),
+  xgit: meta({ name: 'XGit', billing: 'api', region: 'both', aliases: ['xgit', 'x-git', 'xztoken'] }),
   modelgo: meta({ name: 'ModelGo', billing: 'api', region: 'both', aliases: ['modelgo', 'model-go'] }),
 
   // StepFun (阶跃星辰) — Global / CN × API / Token Plan
@@ -466,6 +481,7 @@ export const PROVIDER_KEY_URLS = Object.freeze({
   openrouter: 'https://openrouter.ai/keys',
   opencode: 'https://opencode.ai/console',
   'opencode-go': 'https://opencode.ai/console',
+  xgit: BUILTIN_PROVIDER_PRESETS.xgit.keyUrl,
   modelgo: BUILTIN_PROVIDER_PRESETS.modelgo.keyUrl,
   stepfun: BUILTIN_PROVIDER_PRESETS.stepfun.keyUrl,
   'stepfun-cn': BUILTIN_PROVIDER_PRESETS['stepfun-cn'].keyUrl,
@@ -624,6 +640,7 @@ export function providerMeta(provider, { declared = false, baseURL } = {}) {
     ...(dir?.showSub ? { showSub: true } : {}),
     ...(dir?.aliases ? { aliases: [...dir.aliases] } : {}),
     ...(keyUrl ? { keyUrl } : {}),
+    ...(officialPreset && preset.sponsored ? { sponsored: true } : {}),
     ...(popular !== undefined ? { popular } : {}),
   }
 }

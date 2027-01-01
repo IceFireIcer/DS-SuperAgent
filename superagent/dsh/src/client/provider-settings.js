@@ -2,7 +2,7 @@
 // Main/Router/Worker roles and product Host protocol.
 import { createElement as h, Fragment, useEffect, useId, useRef, useState } from 'react'
 import { KeyIcon, MaskedInput } from './chat-secrets.js'
-import { ProviderPage, PROVIDERS_CSS, ReferenceList } from './providers-page.js'
+import { ProviderPage, PROVIDERS_CSS, ReferenceList, SponsoredTag } from './providers-page.js'
 import { PlanSettings, PLAN_SETTINGS_CSS } from './provider-plans.js'
 import { CheckIcon, PlusIcon, TrashIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
@@ -231,7 +231,8 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged,
     h(InlineNotice, null, t('Read-only')),
     h(ProviderSection, { title: t('Model providers · {count}', { count: view.providers.length }) },
       view.providers.length ? view.providers.map(provider => h('div', { key: provider.id, className: 'bt-set-row' },
-        h('strong', null, provider.name), h('span', { className: 'bt-set-hint' }, providerHint(provider, provider.errorCode))))
+        h('strong', null, provider.name), provider.sponsored ? h(SponsoredTag) : null,
+        h('span', { className: 'bt-set-hint' }, providerHint(provider, provider.errorCode))))
         : h('p', { className: 'bt-ps-empty' }, t('No providers yet'))))
   if (route && view.editor && !savedPendingRead && !readFailed) {
     const change = async (endpoint, body) => {
@@ -371,7 +372,8 @@ function ProviderRow(props) {
   return h('div', { className: 'bt-provider', 'data-open': open ? '' : undefined },
     h('button', { type: 'button', className: 'bt-set-row bt-provider-summary', 'aria-expanded': open, onClick: onToggle },
       h('span', { className: 'bt-set-copy' },
-        h('span', { className: 'bt-provider-title' }, provider.name || (account ? 'DeepSeek Account' : provider.id)),
+        h('span', { className: 'bt-provider-title' }, provider.name || (account ? 'DeepSeek Account' : provider.id),
+          provider.sponsored ? h(SponsoredTag) : null),
         h('span', { className: 'bt-set-hint', 'data-error': problem ? '' : undefined }, providerHint(provider, problem))),
       h('span', { className: 'bt-set-control' }, h(UsedBy, { roles: users }),
         state ? h('span', { className: 'bt-provider-state', 'data-state': state[0] }, state[1]) : null)),

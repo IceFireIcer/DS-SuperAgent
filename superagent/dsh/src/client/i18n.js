@@ -3127,6 +3127,7 @@ Object.assign(zhTW, CONNECTOR_ZH_TW, IM_ZH_TW, workerObservationZhTW, routerObse
   IM: 'IM',
   'Open DSH model settings': '開啟 DSH 模型設定',
   'Back to providers': '返回供應商',
+  'Sponsored': '贊助',
   'Context by role': '各角色上下文',
   'Language': '語言',
   'Decision and authorization notifications': '決策與授權提醒',

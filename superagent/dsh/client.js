@@ -3430,6 +3430,7 @@ var PROVIDER_ZH = {
   "Custom API": "自定义接口",
   "Popular": "常用服务商",
   "Get API key": "获取 API Key",
+  "Sponsored": "赞助",
   "Token Plan": "Token Plan",
   "Coding Plan": "Coding Plan",
   "Team plan": "团队版",
@@ -9788,6 +9789,7 @@ Object.assign(zh_tw_default, CONNECTOR_ZH_TW, IM_ZH_TW, workerObservationZhTW, r
   IM: "IM",
   "Open DSH model settings": "開啟 DSH 模型設定",
   "Back to providers": "返回供應商",
+  "Sponsored": "贊助",
   "Context by role": "各角色上下文",
   "Language": "語言",
   "Decision and authorization notifications": "決策與授權提醒",
@@ -35486,6 +35488,7 @@ var searchTerms = {
     "SpaceXSI Plan",
     "xAI",
     "套餐",
+    "XGit",
     "ModelGo",
     "StepFun",
     "阶跃星辰",
@@ -59478,6 +59481,7 @@ var PROVIDER_LABELS = {
   openrouter: "OpenRouter",
   opencode: "OpenCode Zen",
   "opencode-go": "OpenCode Go",
+  xgit: "XGit",
   modelgo: "ModelGo",
   stepfun: "StepFun",
   "stepfun-cn": "StepFun CN",
@@ -59614,6 +59618,9 @@ function ProviderPage({ route: route2, actions: actions6 }) {
   const [kind, id] = route2 === "custom" ? ["custom", ""] : route2.split(/:(.*)/s);
   return (0, import_react139.createElement)(ProviderEditor, { key: route2, kind, id, actions: actions6 });
 }
+function SponsoredTag() {
+  return (0, import_react139.createElement)("span", { className: "bt-tag bt-pv-sponsored" }, t("Sponsored"));
+}
 function AddChooser({ actions: actions6 }) {
   const [view, setView] = (0, import_react139.useState)(null);
   const [query, setQuery] = (0, import_react139.useState)("");
@@ -59670,7 +59677,8 @@ function AddChooser({ actions: actions6 }) {
         (0, import_react139.createElement)(
           "span",
           { className: "bt-pv-tile-head" },
-          (0, import_react139.createElement)("span", { className: "bt-pv-tile-name" }, tileDisplayName(option))
+          (0, import_react139.createElement)("span", { className: "bt-pv-tile-name" }, tileDisplayName(option)),
+          option.sponsored ? (0, import_react139.createElement)(SponsoredTag) : null
         ),
         sub ? (0, import_react139.createElement)("span", { className: "bt-pv-tile-sub" }, sub) : null
       )
@@ -60361,7 +60369,12 @@ function Hero({ detail, draft, kind }) {
     (0, import_react139.createElement)(
       "div",
       { className: "bt-pv-hero-copy" },
-      (0, import_react139.createElement)("div", { className: "bt-pv-hero-name" }, (0, import_react139.createElement)("span", { className: "bt-pv-hero-title" }, name2)),
+      (0, import_react139.createElement)(
+        "div",
+        { className: "bt-pv-hero-name" },
+        (0, import_react139.createElement)("span", { className: "bt-pv-hero-title" }, name2),
+        detail.sponsored ? (0, import_react139.createElement)(SponsoredTag) : null
+      ),
       (0, import_react139.createElement)(
         "div",
         { className: "bt-pv-hero-meta" },
@@ -60523,6 +60536,7 @@ var PROVIDERS_CSS = `
 .bt-pv-hero-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 .bt-pv-hero-name{display:flex;align-items:center;gap:8px;min-width:0;font-size:17px;line-height:24px;font-weight:600;color:var(--bt-ink)}
 .bt-pv-hero-title{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-pv-sponsored{flex:none;font-size:11px;font-weight:500;line-height:16px;padding:1px 6px;border-radius:4px}
 .bt-pv-hero-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-pv-hero-meta code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--bt-ink-3)}
 .bt-pv-hero-meta [data-error]{color:var(--bt-danger)}
@@ -61420,6 +61434,7 @@ function ProviderEditor2({
         "div",
         { key: provider.id, className: "bt-set-row" },
         (0, import_react143.createElement)("strong", null, provider.name),
+        provider.sponsored ? (0, import_react143.createElement)(SponsoredTag) : null,
         (0, import_react143.createElement)("span", { className: "bt-set-hint" }, providerHint(provider, provider.errorCode))
       )) : (0, import_react143.createElement)("p", { className: "bt-ps-empty" }, t("No providers yet"))
     )
@@ -61664,7 +61679,12 @@ function ProviderRow(props) {
       (0, import_react143.createElement)(
         "span",
         { className: "bt-set-copy" },
-        (0, import_react143.createElement)("span", { className: "bt-provider-title" }, provider.name || (account ? "DeepSeek Account" : provider.id)),
+        (0, import_react143.createElement)(
+          "span",
+          { className: "bt-provider-title" },
+          provider.name || (account ? "DeepSeek Account" : provider.id),
+          provider.sponsored ? (0, import_react143.createElement)(SponsoredTag) : null
+        ),
         (0, import_react143.createElement)("span", { className: "bt-set-hint", "data-error": problem ? "" : void 0 }, providerHint(provider, problem))
       ),
       (0, import_react143.createElement)(

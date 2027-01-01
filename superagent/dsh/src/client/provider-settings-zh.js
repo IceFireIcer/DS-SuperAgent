@@ -36,6 +36,7 @@ export const PROVIDER_ZH = {
   "Custom API": "自定义接口",
   "Popular": "常用服务商",
   "Get API key": "获取 API Key",
+  "Sponsored": "赞助",
   "Token Plan": "Token Plan",
   "Coding Plan": "Coding Plan",
   "Team plan": "团队版",

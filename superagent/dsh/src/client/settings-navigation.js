@@ -84,7 +84,7 @@ const searchTerms = {
   general: ['一般', '預設工作目錄', '工作資料夾', 'default folder', 'working directory', 'default directory', 'default work directory', '默认工作文件夹', '默认文件夹', '默认目录', '默认工作目录', '預設資料夾'],
   appearance: ['language', 'locale', '语言', '語言', '字型', '主題', '動畫', 'look and feel', 'theme', 'accent', 'dark mode', 'font size', 'motion', '主题', '配色', '深色模式', '字体', '动画'],
   providers: ['金鑰', '供應商', '模型供應商', '反向代理', '開啟模型設定', '設定模型', 'API key', 'model provider', 'endpoint', 'reverse proxy', 'protocol', '密钥', '供应商', '服务商', '模型供应商', '反代', '协议',
-    'DeepSeek', 'OpenAI', 'Anthropic', 'Gemini', 'ChatGPT Plan', 'SpaceXSI Plan', 'xAI', '套餐', 'ModelGo', 'StepFun', '阶跃星辰',
+    'DeepSeek', 'OpenAI', 'Anthropic', 'Gemini', 'ChatGPT Plan', 'SpaceXSI Plan', 'xAI', '套餐', 'XGit', 'ModelGo', 'StepFun', '阶跃星辰',
     'MiniMax', 'Z.ai', '智谱', 'Kimi', 'Qwen', '通义千问', 'Volcengine', '火山引擎', 'BytePlus', 'SiliconFlow', '硅基流动'],
   'auxiliary-models': ['輔助模型', '摘要模型', '分類模型', 'classifier', 'classification', 'summary', 'auxiliary model', '辅助模型', '分类模型', '摘要模型'],
   roles: ['team', '角色設定', '選擇模型', '角色指令', '推理強度', '提示詞', 'agents', 'role model', 'role models', 'instructions', 'prompt', 'thinking effort', 'provider default', '智能体', '角色模型', '角色指令', '提示词', '推理强度', ...ROLE_IDS.map(roleName)],

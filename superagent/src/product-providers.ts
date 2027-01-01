@@ -475,6 +475,7 @@ export function createProductProviders(context: Context, options: ProviderOption
     for (const { id, profile } of disabled) {
       if (providers.some(item => item.id === id)) continue
       providers.push({ id, name: displayNameOf(id, typeof profile.displayName === 'string' ? profile.displayName : undefined),
+        ...providerMeta(id, { declared: true, baseURL: profile.baseURL }),
         ...providerRouteInfo(profile), models: [], enabled: false, ...(!remote ? providerImpact(usages, id) : {}) })
     }
     const account = live.find(route => route.id === ACCOUNT)
