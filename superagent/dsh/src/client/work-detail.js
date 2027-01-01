@@ -1,8 +1,8 @@
 import { createElement as h, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, PinIcon, PinMarkIcon } from './icons.js'
+import { ArchiveIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, PinIcon, PinMarkIcon, SlidersIcon, SwitchIcon } from './icons.js'
 import { CopyText } from './product-chat.js'
 import { hostText, t } from './i18n.js'
-import { workStatusCopy } from './work-feedback.js'
+import { workStatusCopy, workStatusMark } from './work-feedback.js'
 import { WorkDirection, WORK_DIRECTION_CSS } from './work-direction.js'
 import { WorkControl, WORK_CONTROL_CSS } from './work-control.js'
 import { WorkMigration } from './work-migration.js'
@@ -21,10 +21,11 @@ export function WorkDetailButton({ details, item }) {
   const position = useContext(BoardPosition)
   if (!item.workItemId) return null
   const expanded = selection?.target.workItemId === item.workItemId
+  const review = item.reportId && item.status === 'reported' && !item.resultReview?.restricted && !item.section
   return h('button', { type: 'button', className: 'bt-soft bt-work-open', 'data-open-work': item.workItemId,
     'aria-label': t('View details for {goal}', { goal: item.goal }), 'aria-expanded': expanded,
     'aria-current': selected === item.workItemId ? 'true' : undefined,
-    onClick: event => details.open(event.currentTarget, item, position) },
+    onClick: event => details.open(event.currentTarget, review ? { ...item, section: 'resultReview' } : item, position) },
   expanded && selection.pinned ? h(PinMarkIcon) : null, t('Work details'), h(ChevronRightIcon))
 }
 
@@ -45,26 +46,29 @@ function WorkSections({ selection, details }) {
   const accepted = detail.ticketId && detail.intake === 'accepted'
   const controls = detail.ticketId || detail.intake === 'routing' && !remote && canCommand
   if (!controls) return null
-  const panels = [
-    accepted && ['direction', t('Direction history'), h(WorkDirection, { detail, call, scope, readOnly: !canCommand, onRefresh: changedWork })],
-    ['control', t('Work controls'), h(WorkControl, { detail, call, scope, remote, canCommand, onChanged: changedWork, onRevoked: revoked,
+  const execution = [
+    ['control', t('Work controls'), SlidersIcon, h(WorkControl, { detail, call, scope, remote, canCommand, onChanged: changedWork, onRevoked: revoked,
       onOpenDecision: details.openDecision, onOpenEvidence: evidence => details.showSection('resultReview', evidence) })],
-    accepted && ['migration', t('Execution Environment handoff'), h(WorkMigration, { detail, call, scope, canCommand, refresh: changedWork, revoke: revoked })],
-    accepted && ['resultReview', t('Result review'), h('div', null,
+    accepted && ['direction', t('Direction history'), ClockIcon, h(WorkDirection, { detail, call, scope, readOnly: !canCommand, onRefresh: changedWork })],
+    accepted && ['migration', t('Execution Environment handoff'), SwitchIcon, h(WorkMigration, { detail, call, scope, canCommand, refresh: changedWork, revoke: revoked })],
+  ]
+  const results = [
+    accepted && ['resultReview', t('Result review'), CheckIcon, h('div', null,
       h(ResultReviewWithPreview, { detail, call, scopeKey: scope, onRevoked: revoked },
         onPreview => h(ResultReview, { detail, call, onPreview, onRefresh: changedWork, onRevoked: revoked,
           canConfirm: !remote && canCommand, previous: selection.previousReview, evidence: selection.evidence })),
       !remote && canCommand ? h(ResultAdjustment, { review: detail.resultReview, call, scope, onRefresh: changedWork,
         onRevoked: revoked, onOpenMain: details.openAdjustment, onOpenWork: details.openWork }) : null)],
-    accepted && ['delivery', t('Delivery review'), h(DeliveryReview, { detail, call, scope, canCommand, onRevoked: revoked })],
+    accepted && ['delivery', t('Delivery review'), ArchiveIcon, h(DeliveryReview, { detail, call, scope, canCommand, onRevoked: revoked })],
   ]
+  const panels = workStatusMark(detail.status) === 'done' ? results.concat(execution) : execution.concat(results)
   return h('div', { className: 'bt-detail-sections' }, panels.map(panel => {
     if (!panel) return null
-    const [key, label, contents] = panel
+    const [key, label, Icon, contents] = panel
     const expanded = section === key
     return h('div', { key },
       h('button', { type: 'button', 'data-work-section': key, 'aria-expanded': expanded,
-        onClick: () => details.showSection(key) }, label, h(ChevronRightIcon)),
+        onClick: () => details.showSection(key) }, h(Icon), label, h(ChevronRightIcon)),
       expanded ? loading ? h('p', { role: 'status' }, t('Loading…')) : contents : null)
   }))
 }
@@ -83,22 +87,23 @@ function WorkFacts({ selection, details }) {
     environmentId: environment?.id, workspaceId: project?.workspaceId, projectId: project?.projectId }, null, 2)
   const fact = (label, content) => h('div', null, h('dt', null, t(label)), h('dd', null, content || t('Not recorded')))
   return h('div', { className: 'bt-detail-body', tabIndex: 0 },
-    h('div', { className: 'bt-detail-status' }, workStatusCopy(detail.status), directionVersion
-      ? h('span', null, t('Direction v{version}', { version: directionVersion })) : null),
     h('h2', null, detail.goal || t('Work item')),
+    h('div', { className: 'bt-detail-status', 'data-mark': workStatusMark(detail.status) }, workStatusCopy(detail.status), directionVersion
+      ? h('span', null, t('Direction v{version}', { version: directionVersion })) : null),
     detail.intake === 'missing' ? h('p', null, t('Work receipt unavailable.')) : null,
     detail.reason ? h('p', null, hostText(detail.reason)) : null,
+    detail.nextStep ? h('dl', { className: 'bt-detail-next' }, fact('Next step', hostText(detail.nextStep))) : null,
     detail.adjustmentOrigin && details.openWork ? h('button', { type: 'button', className: 'bt-soft bt-detail-original',
       onClick: () => details.openWork(detail.adjustmentOrigin) }, t('Open original result'), ' · ',
       t('Direction v{version}', { version: detail.adjustmentOrigin.directionVersion }), h(ChevronRightIcon)) : null,
     h(WorkSections, { selection, details }),
-    h('dl', null,
+    h('dl', { className: 'bt-detail-facts' },
+      fact('Acceptance criteria', detail.acceptanceCriteria),
       fact('Work brief', detail.briefGoal),
       fact('Current direction', direction?.text || (directionVersion === 1 ? t('Original requirements') : null)),
-      fact('Constraints', detail.constraints), fact('Acceptance criteria', detail.acceptanceCriteria),
+      fact('Constraints', detail.constraints),
       fact('Execution by', actor), fact('Execution location', place.filter(Boolean).join(' · ')),
-      project ? fact('Original project', [project.workspaceName, project.projectName].filter(Boolean).join(' / ')) : null,
-      fact('Next step', detail.nextStep && hostText(detail.nextStep))),
+      project ? fact('Original project', [project.workspaceName, project.projectName].filter(Boolean).join(' / ')) : null),
     detail.ticketId && details.openSource ? h('button', { type: 'button', className: 'bt-soft bt-detail-original',
       onClick: event => details.openSource({ ticketId: detail.ticketId }, event.currentTarget) }, t('Sources'), h(ChevronRightIcon)) : null,
     detail.messageId ? h('button', { type: 'button', className: 'bt-soft bt-detail-original', onClick: details.openOriginal },
@@ -217,31 +222,47 @@ export function installWorkDetails(ctx, details) {
 }
 
 export const WORK_DETAIL_CSS = WORK_DIRECTION_CSS + WORK_CONTROL_CSS + DELIVERY_REVIEW_CSS + RESULT_REVIEW_CSS + RESULT_PREVIEW_CSS + RESULT_ADJUSTMENT_CSS + `
-.bt-detail-sections{margin:12px 0;min-width:0;overflow-wrap:anywhere}
-.bt-detail-sections>div{border-top:1px solid var(--bt-line)}
-.bt-detail-sections>div>button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;margin-block:4px;padding:10px 8px;background:transparent;border:0;border-radius:var(--bt-radius-input);color:var(--bt-ink);font:550 var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);text-align:start;cursor:pointer;transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast)}
+.bt-detail-sections{margin:16px 0;min-width:0;padding-top:8px;border-top:1px solid var(--bt-line);overflow-wrap:anywhere}
+.bt-detail-sections>div>button{
+  display:flex;width:100%;align-items:center;gap:8px;margin-block:4px;padding:10px 8px;
+  background:transparent;border:0;border-radius:var(--bt-radius-input);color:var(--bt-ink);
+  font:500 var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);text-align:start;cursor:pointer;
+  transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast)
+}
 .bt-detail-sections>div>button:hover{background:var(--bt-surface-soft)}
-.bt-detail-sections>div>button[aria-expanded=true]{color:var(--bt-accent-text)}
-.bt-detail-sections>div>button[aria-expanded=true]+*{animation:bt-surface-enter var(--bt-duration-base) var(--bt-ease-out)}
-.bt-detail-sections>div>button[aria-expanded=true] svg{transform:rotate(90deg)}
-.bt-detail-sections>div>button svg{width:15px;height:15px;flex-shrink:0;transition:transform var(--bt-duration-enter) var(--bt-ease-spring)}
+.bt-detail-sections>div>button svg{width:16px;height:16px;flex:none;color:var(--bt-ink-2)}
+.bt-detail-sections>div>button svg:last-child{margin-inline-start:auto}
+.bt-detail-sections>div>button[aria-expanded=true]{background:var(--bt-surface-soft);font-weight:600}
+.bt-detail-sections>div>button[aria-expanded=true] svg{color:var(--bt-accent-text)}
+.bt-detail-sections>div>button[aria-expanded=true] svg:last-child{transform:rotate(90deg)}
 .bt-detail-frame{position:relative;display:flex;min-width:0;min-height:0;height:100%;container:bt-detail-frame / inline-size}
 .bt-detail-frame>.bt-workbench-panel{flex:1 1 0;min-width:0}
 .bt-detail-column{position:relative;flex:none;width:min(var(--bt-detail-width),100% - 600px);height:100%;min-width:300px;max-width:480px;box-sizing:border-box;border-inline-start:1px solid var(--bt-line-2);background:var(--bt-main)}
 .bt-detail-resize{position:absolute;left:-5px;top:0;bottom:0;width:10px;touch-action:none;cursor:col-resize;z-index:1}
 .bt-detail-resize:is(:hover,:focus-visible)::after{content:'';display:block;width:2px;height:100%;margin-inline:auto;background:var(--bt-focus)}
-.bt-work-detail{display:flex;flex-direction:column;min-height:0;min-width:0;height:100%;width:100%;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-surface-raised);overflow-wrap:anywhere;animation:bt-detail-in var(--bt-duration-enter) var(--bt-ease-out)}
-.bt-work-detail>header{display:flex;align-items:center;gap:4px;min-height:54px;flex:none;padding-inline:18px 10px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
-.bt-work-detail h1,.bt-work-detail h2{margin:0;line-height:1.4;font-size:16px;font-weight:600}
-.bt-work-detail h1{flex:1;outline:none}.bt-work-detail h2{margin-block:8px 16px;white-space:pre-wrap}
+.bt-work-detail{display:flex;flex-direction:column;min-height:0;min-width:0;height:100%;width:100%;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-surface-raised);overflow-wrap:anywhere}
+.bt-work-detail>header{display:flex;align-items:center;gap:4px;min-height:52px;flex:none;padding-inline:20px 12px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
+.bt-work-detail h1,.bt-work-detail h2{margin:0;line-height:1.4;font-size:var(--bt-font-heading);font-weight:600}
+.bt-work-detail h1{flex:1;outline:none}
+.bt-work-detail h2{font-size:var(--bt-font-title);white-space:pre-wrap}
 .bt-work-detail>header button{display:grid;place-items:center;color:var(--bt-ink-2);background:transparent;min-width:32px;height:32px;border:0;cursor:pointer;border-radius:var(--bt-radius-input);transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast)}
 .bt-work-detail>header button:hover{color:var(--bt-ink);background:var(--bt-hover)}
 .bt-work-detail>header button[aria-pressed=true],.bt-work-open[aria-expanded=true]{background:var(--bt-active);color:var(--bt-accent-text)}
-.bt-detail-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px;flex:1;scrollbar-gutter:stable}
-.bt-detail-body>dl{display:grid;gap:16px;margin:0;padding-block:16px;border-block:1px solid var(--bt-line)}
+.bt-detail-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:20px;flex:1;scrollbar-width:thin;scroll-padding-block:16px}
+.bt-detail-facts{display:grid;gap:16px;margin:0;padding-block:16px;border-block:1px solid var(--bt-line)}
+.bt-detail-next{margin:16px 0 0}
+.bt-detail-next>div{display:flex;align-items:baseline;gap:12px}
+.bt-detail-next dt{flex:none;max-width:40%}
+.bt-detail-body>.bt-detail-next dd{margin:0}
 .bt-detail-body>dl dt,.bt-detail-note,.bt-detail-body>p{color:var(--bt-ink-2);font-size:13px;line-height:20px}
 .bt-detail-note{padding:8px 16px;margin:0;background:var(--bt-sidebar)}
-.bt-detail-body>dl dd{margin:4px 0 0;white-space:pre-wrap}.bt-detail-status{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;font-weight:500;color:var(--bt-accent-text)}
+.bt-detail-body>dl dd{margin:4px 0 0;white-space:pre-wrap}
+.bt-detail-status{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:var(--bt-font-small);font-weight:500;color:var(--bt-accent-text)}
+.bt-detail-status::before{content:'';width:6px;height:6px;border-radius:var(--bt-radius-round);background:currentColor}
+.bt-detail-status[data-mark=done]{color:var(--bt-green)}
+.bt-detail-status[data-mark=idle]{color:var(--bt-ink-2)}
+.bt-detail-status[data-mark=alert]{color:var(--bt-danger)}
+.bt-detail-status[data-mark=waiting]{color:var(--bt-warn)}
 .bt-detail-status span{margin-inline-start:auto;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-detail-body summary{cursor:pointer;font-size:13px;color:var(--bt-ink-2);padding-block:8px}
 .bt-detail-body pre{white-space:pre-wrap;font-size:12px}.bt-detail-body .bt-detail-original{margin-top:12px}
@@ -251,6 +272,9 @@ export const WORK_DETAIL_CSS = WORK_DIRECTION_CSS + WORK_CONTROL_CSS + DELIVERY_
 @container bt-detail-frame (width < 900px){.bt-detail-column{position:absolute;inset:0 0 0 auto;width:var(--bt-detail-width);z-index:40;box-shadow:var(--bt-glass-shadow)}}
 @media(max-width:1279.98px){.bt-detail-column{position:absolute;inset:0 0 0 auto;width:var(--bt-detail-width);z-index:40;box-shadow:var(--bt-glass-shadow)}}
 @keyframes bt-detail-in{from{opacity:0;translate:12px 0}}
-body[data-bt-motion=quiet] .bt-work-detail{animation:none}
-@media(prefers-reduced-motion:reduce){.bt-work-detail{animation:none}}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-work-detail{animation:bt-detail-in var(--bt-duration-enter) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) [data-work-section] svg:last-child{transition:transform var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) [data-work-section][aria-expanded=true]+*{animation:bt-surface-enter var(--bt-duration-base) var(--bt-ease-out)}
+}
 `

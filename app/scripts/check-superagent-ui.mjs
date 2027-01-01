@@ -34,16 +34,20 @@ async function checkRoleDraft(page, ctx, instanceId) {
   await page.keyboard.press('Escape')
   await confirmation.waitFor({ state: 'hidden' })
   assert.ok(await main.evaluate(element => document.activeElement === element))
-  await settings.locator('.bt-set-search').press('Enter')
+  await page.keyboard.press('ControlOrMeta+k')
   const search = settings.getByRole('combobox', { name: /^(Search settings|搜索设置)$/u })
+  await search.and(page.locator(':focus')).waitFor()
   await search.fill('backup')
   await settings.getByRole('option', { name: /^(Advanced and about › Status|高级与关于 › 状态)$/u, selected: true }).waitFor()
   await search.press('Enter')
   await keep.press('Enter')
   await confirmation.waitFor({ state: 'hidden' })
   assert.ok(await search.evaluate(element => document.activeElement === element))
-  await search.press('Escape')
-  await search.waitFor({ state: 'hidden' })
+  await page.keyboard.press('Escape')
+  await settings.locator('.bt-set-palette').waitFor({ state: 'hidden' })
+  assert.equal(await search.getAttribute('aria-expanded'), 'false')
+  assert.equal(await search.inputValue(), '')
+  await main.and(page.locator(':focus')).waitFor()
   assert.equal(await main.inputValue(), edited)
 
   const call = (endpoint, payload = {}) => ctx.superagentProduct.dispatch(endpoint, { instanceId, ...payload })
@@ -78,6 +82,7 @@ async function checkRoleDraft(page, ctx, instanceId) {
   assert.equal(persisted.roles.worker.instructions, externalInstructions)
   await settings.getByRole('button', { name: /^(Back to workbench|返回工作台)$/u }).press('Enter')
   await settings.waitFor({ state: 'hidden' })
+  await launcher.and(page.locator(':focus')).waitFor()
 }
 
 export async function checkSettingsSearch(page, resize) {
@@ -157,21 +162,29 @@ async function checkAccountOnboarding(page, settings, composer) {
     })))
     throw new Error(`Account trigger did not mount. ${JSON.stringify(available)}`)
   })
-  await menu.getByRole('menuitem').first().waitFor()
+  const shortcuts = menu.getByRole('menuitem')
+  const tasks = menu.getByRole('menuitem', { name: /^(Automation tasks|自动化任务)$/u }).and(page.locator(':focus'))
+  await shortcuts.first().and(page.locator(':focus')).waitFor()
   await page.keyboard.press('Home')
-  await page.keyboard.press('ArrowDown')
-  await page.keyboard.press('ArrowDown')
-  await page.keyboard.press('ArrowDown')
+  const count = await shortcuts.count()
+  for (let index = 0; index < count; index++) {
+    if (await tasks.isVisible()) break
+    await page.keyboard.press('ArrowDown')
+  }
+  assert.ok(await tasks.isVisible(), 'Arrow keys reach the Automation tasks shortcut')
   await page.keyboard.press('Enter')
+  await settings.locator('[data-group="work"][aria-current="page"]:focus').waitFor()
+  await settings.locator('[data-target="scheduled-tasks"][aria-current="location"]').waitFor()
   await settings.locator('[data-part="scheduled-tasks"] .bt-set-part-body').waitFor()
   await page.keyboard.press('Escape')
   await settings.waitFor({ state: 'hidden' })
-  await account.evaluate(element => { if (document.activeElement !== element) throw new Error('Account focus was not restored.') })
+  await account.and(page.locator(':focus')).waitFor()
   await connectors.click()
   await settings.locator('[data-group="connect"][aria-current="page"]').waitFor()
   await settings.locator('[data-part="connectors"] .bt-set-part-body').waitFor()
   await settings.locator('.bt-settings-back').click()
   await settings.waitFor({ state: 'hidden' })
+  await connectors.and(page.locator(':focus')).waitFor()
 
   let keyWrites = 0
   let roleWrites = 0
@@ -874,7 +887,7 @@ export async function checkProductUi(ctx) {
     await openPart('appearance', '.bt-appearance [data-choice="theme"]')
     const theme = settings.locator('.bt-appearance [data-choice="theme"]')
     const palettes = [
-      { theme: 'deepseek', light: '#fafbfd', dark: '#181b21' },
+      { theme: 'deepseek', light: '#fcfcfc', dark: '#141414' },
       { theme: 'mono', light: '#ffffff', dark: '#0f0f0f' },
       { theme: 'paper', light: '#faf9f5', dark: '#1f1e1b' },
       { theme: 'moonlight', light: '#f7f9fc', dark: '#0b1020' },
@@ -897,12 +910,27 @@ export async function checkProductUi(ctx) {
     await openPart('connectors')
     await settings.locator('[data-part="connectors"]').getByText('GitHub', { exact: true }).waitFor()
     await openPart('im')
-    const platforms = await openChoiceMenu(settings.locator('[data-part="im"] .bt-choice-trigger'))
-    await platforms.getByRole('menuitemradio', { name: 'Telegram' }).waitFor()
+    const im = settings.locator('[data-part="im"]')
+    const telegram = im.locator('[data-platform="telegram"] .bt-app-main')
+    await telegram.getByText('Telegram', { exact: true }).waitFor()
+    await telegram.press('Enter')
+    const setup = im.locator('.bt-im-sub')
+    await setup.getByRole('heading', { name: 'Telegram', exact: true }).waitFor()
+    await setup.locator('.bt-app-sub-head button:focus').waitFor()
     await page.keyboard.press('Escape')
-    await platforms.waitFor({ state: 'hidden' })
+    await setup.waitFor({ state: 'hidden' })
+    await telegram.and(page.locator(':focus')).waitFor()
     await openPart('capabilities')
-    await settings.getByRole('button', { name: /^(Save capability|保存能力)$/u }).waitFor()
+    const capabilities = settings.locator('[data-part="capabilities"]')
+    const add = capabilities.locator('[data-cap-trigger="add"]:enabled')
+    await add.press('Enter')
+    const saveCapability = capabilities.getByRole('button', { name: /^(Save capability|保存能力)$/u })
+    await saveCapability.waitFor()
+    assert.ok(await saveCapability.isDisabled())
+    await capabilities.locator('form input[required]:focus').waitFor()
+    await page.keyboard.press('Escape')
+    await saveCapability.waitFor({ state: 'hidden' })
+    await add.and(page.locator(':focus')).waitFor()
     for (const group of await groups.all()) {
       await group.click()
       assert.equal(await group.getAttribute('aria-current'), 'page')

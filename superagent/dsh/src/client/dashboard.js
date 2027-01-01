@@ -12,8 +12,11 @@ export function DashboardCard({ id, title, position, onOpen, disabledReason, chi
   const enabled = Boolean(onOpen && !disabledReason)
   const open = event => {
     const trigger = event.currentTarget
-    const page = trigger.closest('.bt-runtime-health')
-    position.returnTo = { card: id, scrollTop: page.scrollTop, height: page.scrollHeight }
+    // Settings keep the dashboard mounted and return focus to the trigger themselves.
+    if (id !== 'models' && id !== 'channels') {
+      const page = trigger.closest('.bt-runtime-health')
+      position.returnTo = { card: id, scrollTop: page.scrollTop, height: page.scrollHeight }
+    }
     onOpen(trigger)
   }
   return h('button', { type: 'button', className: 'bt-health-card', 'data-health-card': id,
@@ -123,27 +126,57 @@ export function Dashboard({ position, instanceId, conversationId, mainId, call, 
 
 export const DASHBOARD_CSS = `
 .bt-runtime-health{min-height:0;min-width:0;flex:1;overflow-y:auto;overflow-x:hidden;container-type:inline-size;scrollbar-gutter:stable;overscroll-behavior:contain;background:var(--bt-main)}
-.bt-health-inner{box-sizing:border-box;max-width:1120px;margin-inline:auto;padding:24px 32px 48px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;overflow-wrap:anywhere;color:var(--bt-ink)}
+.bt-health-inner{box-sizing:border-box;max-width:1120px;margin-inline:auto;padding:24px 32px 48px;display:grid;grid-template-columns:minmax(0,1fr);gap:24px;overflow-wrap:anywhere;color:var(--bt-ink)}
 .bt-health-header,.bt-health-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.bt-health-header h1{margin:0;font-size:22px;line-height:28px;font-weight:600;outline:none}
-.bt-health-note{font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);margin:0}
-.bt-dashboard-usage,.bt-health-card{min-width:0;box-sizing:border-box;padding:16px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-card);font-variant-numeric:tabular-nums}
-.bt-dashboard-usage{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:8px}
-.bt-dashboard-usage .bt-us-heat{padding:0}
-.bt-dashboard-usage h2,.bt-health-heading{margin:0;font-size:15px;line-height:20px;font-weight:600}
-.bt-dashboard-usage .bt-us-heat-scroll>:is(.bt-us-heat-months,.bt-us-heat-plot){min-width:580px}
+.bt-health-header h1{margin:0;font-size:var(--bt-font-page);line-height:28px;font-weight:600;outline:none}
+.bt-health-header .bt-soft{min-width:7em}
+.bt-health-note{font-size:var(--bt-ps-small);line-height:var(--bt-line-heading);color:var(--bt-ink-2);margin:0}
+.bt-dashboard-usage{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:8px;min-width:0}
+.bt-dashboard-usage h2,.bt-health-heading{margin:0;font-size:var(--bt-font-heading);line-height:var(--bt-line-control);font-weight:600}
 .bt-health-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
-.bt-health-card{display:flex;flex-direction:column;align-items:stretch;gap:12px;min-height:144px;font:inherit;color:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
+.bt-health-card{display:flex;flex-direction:column;align-items:stretch;gap:12px;min-width:0;box-sizing:border-box;padding:18px 20px;
+  border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-card);
+  font:400 var(--bt-font-body)/var(--bt-line-body) var(--bt-font);font-variant-numeric:tabular-nums;color:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
 .bt-health-card[data-health-card=channels]{grid-column:span 2}
 .bt-health-card>*{min-width:0}
 .bt-health-card:disabled{cursor:default;opacity:1}
-.bt-health-card:enabled:hover{border-color:var(--bt-line-2);background:var(--bt-surface-hover,var(--bt-hover))}
+.bt-health-card:enabled:is(:hover,:focus-visible){border-color:var(--bt-line-2);background:var(--bt-surface-hover)}
+.bt-health-card:enabled:active{background:var(--bt-surface-pressed)}
 .bt-health-heading svg{flex:none;color:var(--bt-ink-2)}
+.bt-health-card:enabled:is(:hover,:focus-visible) .bt-health-heading svg{color:var(--bt-accent-text)}
+.bt-health-row{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 8px}
+.bt-health-row>.bt-health-note{text-align:end;margin-inline-start:auto}
+.bt-health-row[data-alert]>.bt-health-note{color:var(--bt-warn)}
+.bt-health-work{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.bt-health-work .bt-health-row{flex-wrap:nowrap}
+.bt-health-work .bt-health-row>[title]{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-health-work .bt-health-row>.bt-health-note{flex:none;max-width:55%}
+.bt-health-work>.bt-health-note{grid-column:1/-1}
+[data-health-card=progress] .bt-health-work{grid-template-columns:repeat(2,minmax(0,1fr))}
+.bt-health-count{display:grid;align-content:start;gap:2px}
+.bt-health-count b,.bt-health-card .bt-role-meter-line b{font-size:var(--bt-font-page);line-height:28px;font-weight:600}
+.bt-health-count[data-alert] b{color:var(--bt-warn)}
+.bt-health-card .bt-role-meter{gap:12px}
+.bt-health-card .bt-role-meter-line{flex-direction:column-reverse;align-items:flex-start;gap:4px}
 .bt-health-return{display:flex;align-items:center;padding:8px 16px}
 .bt-runtime-health button:focus-visible,.bt-health-return button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-health-card:enabled{transition:background-color var(--bt-duration-fast),border-color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-health-card:enabled:active{scale:.988}
+  body:not([data-bt-motion=quiet]) .bt-health-heading svg{transition:translate var(--bt-duration-base) var(--bt-ease-out),color var(--bt-duration-fast)}
+  body:not([data-bt-motion=quiet]) .bt-health-card:enabled:hover .bt-health-heading svg{translate:2px 0}
+}
 @container (max-width:920px){
-  .bt-health-inner{padding:16px 16px 32px;gap:12px}
+  .bt-health-inner{padding:16px 20px 32px;gap:20px}
   .bt-health-grid{gap:12px}
-  .bt-dashboard-usage,.bt-health-card{padding:12px}
+  .bt-health-card{padding:16px}
+}
+@container (max-width:760px){
+  .bt-health-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .bt-health-card[data-health-card=recent]{grid-column:1/-1}
+  .bt-health-card[data-health-card=channels]{grid-column:auto}
+}
+@container (max-width:520px){
+  .bt-health-grid{grid-template-columns:minmax(0,1fr)}
 }
 `

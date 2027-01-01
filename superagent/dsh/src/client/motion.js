@@ -47,12 +47,12 @@ export function springEasing(stiffness, damping) {
 // tighter one (ω=30, ζ=0.8) answers the press.
 export const SPRING_SHAPE = springEasing(400, 31.2)
 export const SPRING_TAP = springEasing(900, 48)
-// Rows of a list move to new places on ω=22, ζ=0.8.
-export const SPRING_LIST = springEasing(484, 35.2)
+// Critical damping keeps adjacent rows from crossing as a filtered list settles.
+export const SPRING_LIST = springEasing(676, 52)
 // A looser spring (ω≈18, ζ≈0.56) that overshoots a little, for a surface that stretches
 // open, and a quicker one for a mark that pops in.
 export const SPRING_STRETCH = springEasing(320, 20)
-export const SPRING_POP = springEasing(500, 22)
+export const SPRING_POP = springEasing(500, 31.3)
 // A thumb's two edges: the one in front runs the fast spring (ω=28), the one behind
 // the slower one (ω=17), so the thumb stretches into the move and settles behind it
 // within about a quarter second.
@@ -173,10 +173,8 @@ export function Segmented({ label, value, className, children }) {
     h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }), children)
 }
 
-// Children of `list` matching `selector` slide from where they were to where a change of
-// `key` put them, on SPRING_LIST, and children that were not there before clear from a
-// blur; `id` names a child across renders. offsetTop ignores transforms, so a slide in
-// flight does not skew the next one.
+// offsetTop is the destination. During rapid filtering the last slide can still be
+// in flight, so carry its visible offset into the replacement animation.
 export function useFlip(list, key, selector, id = node => node.dataset.flip) {
   const tops = useRef(null)
   useLayoutEffect(() => {
@@ -187,13 +185,21 @@ export function useFlip(list, key, selector, id = node => node.dataset.flip) {
     for (const node of container.querySelectorAll(selector)) {
       const name = id(node)
       const top = node.offsetTop
-      next.set(name, top)
+      const entry = { top, offset: 0 }
+      next.set(name, entry)
+      const before = tops.current?.get(name)
+      const progress = before?.animation?.effect?.getComputedTiming().progress ?? 1
+      before?.animation?.cancel()
       if (!moving) continue
-      const before = tops.current.get(name)
-      if (before === undefined) {
-        node.animate([{ opacity: 0, filter: 'blur(4px)' }, { opacity: 1, filter: 'blur(0)' }], { duration: 180, easing: 'ease-out' })
-      } else if (Math.abs(before - top) > 0.5) {
-        node.animate([{ transform: `translateY(${before - top}px)` }, { transform: 'none' }], { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing })
+      if (!before) {
+        entry.animation = node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 190, easing: 'ease-out' })
+        continue
+      }
+      entry.offset = before.top + before.offset * (1 - progress) - top
+      if (Math.abs(entry.offset) > 0.5) {
+        entry.animation = node.animate([{ transform: `translateY(${entry.offset}px)` }, { transform: 'none' }], {
+          duration: SPRING_LIST.duration, easing: SPRING_LIST.easing,
+        })
       }
     }
     tops.current = next

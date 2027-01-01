@@ -51,22 +51,25 @@ export function ResultReviewSummary({ summary, showPersonal = true }) {
     showPersonal && Number.isFinite(summary.confirmedAt) ? h('span', null, t('Confirmed')) : null)
 }
 
-function Report({ report, onPreview, version, criterionId }) {
+function Report({ report, onPreview, version, criterionId, reportPanel, expanded }) {
   const selected = version && { ...version, reportId: report.reportId, directionVersion: report.directionVersion, resultVersion: report.resultVersion }
+  const facts = h('dl', null, field('Report ID', report.reportId), field('Direction', direction(report.directionVersion)),
+    field('Result fingerprint', h('code', null, report.resultVersion)), field('Reported by', report.assignmentId),
+    field('Reported at', time(report.at)), field('Worker evidence', report.evidence),
+    Number.isFinite(report.confirmedAt) ? field('Personal confirmation', time(report.confirmedAt)) : null,
+    report.artifacts.map((file, index) => file.sha256 ? h('div', { key: index },
+      h('dt', null, file.path), h('dd', null, h('code', null, t('SHA-256 {sha256}', { sha256: file.sha256 })))) : null))
   return h('div', { className: 'bt-result-report' },
     h('p', null, report.result),
-    h('dl', null, field('Report ID', report.reportId), field('Direction', direction(report.directionVersion)),
-      field('Result fingerprint', h('code', null, report.resultVersion)), field('Reported by', report.assignmentId),
-      field('Reported at', time(report.at)), field('Worker evidence', report.evidence),
-      Number.isFinite(report.confirmedAt) ? field('Personal confirmation', time(report.confirmedAt)) : null),
-    onPreview && selected && /https?:[/][/]/iu.test(report.result + ' ' + report.evidence)
-      ? h('button', { type: 'button', className: 'bt-soft', onClick: event => onPreview({ ...selected, criterionId }, event.currentTarget) }, t('Read report sources')) : null,
     report.artifacts.length ? h('ul', { 'aria-label': t('Reported files') }, report.artifacts.map((file, index) =>
       h('li', { key: index }, onPreview && version && file.sha256 ? h('button', { type: 'button', className: 'bt-soft',
         onClick: event => onPreview({ ...selected, criterionId, artifact: file }, event.currentTarget) }, file.path) : file.path,
       Number.isSafeInteger(file.bytes) ? h('small', null, t('{bytes} bytes', { bytes: file.bytes })) : null,
-      h('code', null, file.sha256 ? t('SHA-256 {sha256}', { sha256: file.sha256 }) : t('File fingerprint unavailable.'))))) : null,
+      file.sha256 ? null : h('small', null, t('File fingerprint unavailable.'))))) : null,
     report.moreFiles ? h('p', null, t('Only the first 10 files are shown.')) : null,
+    onPreview && selected && /https?:[/][/]/iu.test(report.result + ' ' + report.evidence)
+      ? h('button', { type: 'button', className: 'bt-soft', onClick: event => onPreview({ ...selected, criterionId }, event.currentTarget) }, t('Read report sources')) : null,
+    reportPanel ? h('details', { ref: reportPanel, open: expanded }, h('summary', null, t('Report and files')), facts) : facts,
     report.tools.length ? h('details', null, h('summary', null, t('Tool runs in this report')),
       h('ul', null, report.tools.map((tool, index) => h('li', { key: index }, h('code', null, tool.tool), ' · ',
         t(tool.outcome === 'success' ? 'Succeeded' : 'Failed')))),
@@ -218,7 +221,8 @@ function ReviewBody({ review, onPreview, evidence, canConfirm, ...actions }) {
   const confirmation = personal.status === 'confirmed' ? h('span', null, t('Confirmed'), ' · ', time(personal.confirmedAt))
     : t(personal.status === 'pending' ? 'Awaiting your review' : 'Confirmation unavailable')
   return h('section', { className: 'bt-result-review', 'aria-label': t('Result review'), 'data-result-review': review.workItemId },
-    h('small', null, direction(review.directionVersion)),
+    !summary.restricted && report ? h(Report, { report, onPreview, version: review.version, reportPanel,
+      expanded: selected(report) && evidence.assignmentId ? true : undefined }) : h('small', null, direction(review.directionVersion)),
     h('dl', { className: 'bt-result-facts' },
       field('Worker report', summary.reportId ? t('Report received') : t('Awaiting report')),
       field('Verification', h(ResultReviewSummary, { summary, showPersonal: false })),
@@ -228,8 +232,6 @@ function ReviewBody({ review, onPreview, evidence, canConfirm, ...actions }) {
     evidence?.reportId && !selected(report) && !past ? h('p', { role: 'status' }, t('The selected report is unavailable.')) : null,
     canConfirm && !summary.restricted && review.confirmationId && review.version && personal.status === 'pending'
       ? h(ConfirmVersion, { ...actions, review, onCheck: check }) : null,
-    !summary.restricted && report ? h('details', { ref: reportPanel, open: selected(report) && evidence.assignmentId ? true : undefined }, h('summary', null, t('Report and files')),
-      h(Report, { report, onPreview, version: review.version })) : null,
     summary.restricted ? h('p', null, t('Checkpoints, files and verification history are available on the host only.')) : null,
     !summary.restricted && dependencies?.length ? h('details', null, h('summary', null, t('Prerequisite results')),
       h('ul', null, dependencies.map(row => h('li', { key: row.ticketId }, h('strong', null, row.goal), ' · ',

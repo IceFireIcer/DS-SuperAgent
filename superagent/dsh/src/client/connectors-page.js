@@ -1,9 +1,4 @@
-// Settings → Connectors. The catalog is a two-column grid of apps grouped by
-// category, with search and category chips on top and the connected count at the
-// right. A tile connects in place when nothing more is needed, and shows the
-// sign-in it started; anything that needs a form or a choice opens the app's own
-// view, which reuses the rows in connectors.js. Connected apps and the mailbox
-// accounts have their own view.
+// A service keeps its identity when a sign-in moves it from discovery to Connected.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { cliSetupText, ConnectorMark, ConnectorRow, AddMenu, openSignIn, SignInPanel, useAutoOpenCliSignIn } from './connectors.js'
 import { useMorph } from './motion.js'
@@ -17,17 +12,16 @@ const PREVIEW = 6
 
 const matches = (query, ...texts) => query === '' || texts.join(' ').toLowerCase().includes(query.toLowerCase())
 
-// The row that just turned ready plays one sweep; rows that load already
-// connected stay still.
+// Loading an already connected row should not replay the completion feedback.
 function useJustConnected(state) {
   const last = useRef(state)
   const [fresh, setFresh] = useState(false)
   useEffect(() => {
     const was = last.current
     last.current = state
-    if (state !== 'ready' || was === 'ready') return undefined
+    if (state !== 'ready' || was === 'ready') { setFresh(false); return undefined }
     setFresh(true)
-    const timer = setTimeout(() => setFresh(false), 1100)
+    const timer = setTimeout(() => setFresh(false), 300)
     return () => clearTimeout(timer)
   }, [state])
   return fresh
@@ -38,9 +32,9 @@ function AppIcon({ app, size = 36 }) {
 }
 
 function tileStatus(app) {
+  if (app.pending) return t('Waiting for sign-in…')
   if (app.state === 'ready') return app.account ?? null
   if (app.state === 'connecting') {
-    if (app.pending) return t('Waiting for sign-in…')
     return cliSetupText(app.cli?.setup) ?? t('Connecting…')
   }
   if (app.state === 'needs-sign-in') return t('Sign in again')
@@ -49,11 +43,11 @@ function tileStatus(app) {
   return null
 }
 
-function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false }) {
+function AppTile({ app, actions, onOpen, readOnly = false }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const fresh = useJustConnected(app.state)
-  useAutoOpenCliSignIn(app, app.auth?.kind === 'cli' && showsSignIn)
+  useAutoOpenCliSignIn(app, !readOnly && app.auth?.kind === 'cli')
   const run = (task, after, failed) => {
     setBusy(true); setError(null)
     return Promise.resolve(task).then(value => after?.(value), (failure) => { failed?.(failure); setError(failure?.message ?? String(failure)) }).finally(() => setBusy(false))
@@ -66,21 +60,19 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     if (app.id === 'x' || app.id === 'mail' || auth.kind === 'key' || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
     if (auth.kind === 'cli') {
       if (app.state === 'off' || app.mode === 'api' || app.mode === 'oauth') return onOpen()
-      onSignIn()
       const win = reserveWindow()
       return void run(actions.connectorConnect(app.id, { mode: 'cli' }), view => openSignIn(win, app.id, view), (failure) => { win.close(); onOpen(failure?.message ?? String(failure)) })
     }
     if (auth.kind === 'oauth') {
-      onSignIn()
       const win = reserveWindow()
       return void run(actions.connectorConnect(app.id, {}), view => openSignIn(win, app.id, view), () => win.close())
     }
     return void run(actions.connectorConnect(app.id, {}))
   }
-  const ready = app.state === 'ready'
+  const ready = app.state === 'ready' && !app.pending
   const off = app.state === 'off'
   const installingCli = app.state === 'connecting' && Boolean(app.cli?.setup) && !app.pending
-  const status = error ? hostText(error) : tileStatus(app)
+  const status = error ? hostText(error) : tileStatus(app) || (app.about && t(app.about))
   const canRetry = app.state === 'error'
   const canCliSignIn = app.state === 'needs-sign-in' && app.auth?.kind === 'cli'
   const label = busy
@@ -107,39 +99,53 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     }
     return onOpen()
   }
-  const signIn = showsSignIn ? app.pending?.kind : undefined
+  const signIn = readOnly ? undefined : app.pending?.kind
   const tile = useRef(null)
-  useMorph(tile, signIn ?? '')
-  return h('div', { ref: tile, className: 'bt-app', 'data-state': app.state, 'data-fresh': fresh ? '' : undefined, 'data-error': error ? '' : undefined, 'data-signing': signIn ? '' : undefined },
+  useMorph(tile, typeof ResizeObserver === 'function' ? signIn ?? '' : '')
+  return h('div', { ref: tile, className: 'bt-app', 'data-service': app.id, 'data-state': app.state,
+    'data-fresh': fresh ? '' : undefined, 'data-error': error ? '' : undefined, 'data-signing': signIn ? '' : undefined },
     h('button', { type: 'button', className: 'bt-app-main', onClick: () => onOpen() },
       h(AppIcon, { app }),
       h('span', { className: 'bt-app-text' },
         h('span', { className: 'bt-app-name' }, app.name, app.custom ? h('span', { className: 'bt-tag' }, t('Added')) : null),
-        status ? h('span', { className: 'bt-app-status' }, status) : null)),
-    signIn ? null : h('button', { type: 'button', className: ready ? 'bt-app-btn bt-app-btn-done' : 'bt-app-btn', disabled: actionDisabled, onClick: press },
+        status ? h('span', { className: 'bt-app-status', title: status }, status) : null)),
+    signIn ? null : h('button', { type: 'button', className: ready ? 'bt-app-btn bt-app-btn-done' : 'bt-app-btn',
+      'aria-label': label + ' · ' + app.name, disabled: actionDisabled, onClick: press },
       ready ? h(CheckIcon) : null, label),
     signIn ? h(SignInPanel, { connector: app, actions, run }) : null)
 }
 
-// An app can be listed in two sections. Only one tile draws the sign-in: the one
-// that was clicked, or after a reload the first one on the page.
-function Grid({ apps, actions, open, place = null, signInPlaces, readOnly = false }) {
-  const homePlace = app => (FEATURED.includes(app.id) ? 'featured' : app.category)
-  return h('div', { className: 'bt-app-grid' }, apps.map(app => h(AppTile, {
-    key: app.id, app, actions, readOnly,
-    onOpen: (initialError = null) => open(app.id, initialError),
-    showsSignIn: place === null || place === (signInPlaces.current[app.id] ?? homePlace(app)),
-    onSignIn: () => { signInPlaces.current[app.id] = place },
-  })))
+function catalogGroups(catalog) {
+  const attention = []
+  const connected = []
+  const available = []
+  const seen = new Set()
+  for (const entry of catalog) {
+    // The service dispatcher addresses the first matching ID, never a display name.
+    if (seen.has(entry.id)) continue
+    seen.add(entry.id)
+    const app = entry.id === 'mail' ? { ...entry, name: t('Mailbox'), category: 'work' }
+      : entry.id === 'amap' ? { ...entry, name: t('Amap') } : entry
+    if (app.pending || ['error', 'needs-client', 'needs-sign-in', 'connecting'].includes(app.state)) attention.push(app)
+    else if (app.state === 'ready') connected.push(app)
+    else available.push(app)
+  }
+  return { attention, connected, available }
 }
 
-function Section({ title, apps, actions, open, onAll, place, signInPlaces, readOnly = false, tour = null }) {
-  if (apps.length === 0) return null
-  return h('section', { className: 'bt-app-section', 'data-tour': tour || undefined },
-    h('div', { className: 'bt-app-section-head' },
+// One keyed list keeps the same focused tile and sign-in form across status changes.
+function Grid({ groups, actions, open, readOnly }) {
+  return h('div', { className: 'bt-app-grid', 'data-tour': 'conn-grid' }, groups.flatMap(({ id, title, apps, onAll }) => {
+    if (!apps.length) return []
+    const more = onAll && apps.length > PREVIEW
+    const rows = (more ? apps.slice(0, PREVIEW) : apps).map(app => h(AppTile, {
+      key: 'app:' + app.id, app, actions, readOnly, onOpen: initialError => open(app.id, initialError),
+    }))
+    if (title) rows.unshift(h('div', { key: 'group:' + id, className: 'bt-app-section-head' },
       h('h3', null, title),
-      onAll && apps.length > PREVIEW ? h('button', { type: 'button', className: 'bt-app-all', onClick: onAll }, t('See all')) : null),
-    h(Grid, { apps: onAll ? apps.slice(0, PREVIEW) : apps, actions, open, place, signInPlaces, readOnly }))
+      more ? h('button', { type: 'button', className: 'bt-app-all', onClick: onAll }, t('See all')) : null))
+    return rows
+  }))
 }
 
 function Subview({ title, onBack, rootRef, children }) {
@@ -153,8 +159,8 @@ function Subview({ title, onBack, rootRef, children }) {
 function ConnectedSummary({ apps, count, onClick }) {
   if (count === 0) return null
   return h('button', { type: 'button', className: 'bt-app-summary', onClick },
-    h('span', { className: 'bt-app-stack' }, apps.slice(0, 3).map(app => h(AppIcon, { key: app.id, app, size: 22 }))),
-    t('{count} connected', { count }), h(ChevronRightIcon))
+    h('span', { className: 'bt-app-stack', 'aria-hidden': true }, apps.slice(0, 3).map(app => h(AppIcon, { key: app.id, app, size: 22 }))),
+    h('span', null, t('{count} connected', { count })), h(ChevronRightIcon))
 }
 
 export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
@@ -163,7 +169,6 @@ export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
   const [view, setView] = useState(null)
   const [editing, setEditing] = useState(false)
   const [error, setError] = useState(null)
-  const signInPlaces = useRef({})
   const rootRef = useRef(null)
   const savedScroll = useRef(null)
   const scrollIntent = useRef(null)
@@ -194,9 +199,8 @@ export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
     setCategory(next)
   }
   const run = (task, onDone) => Promise.resolve(task).then((value) => { setError(null); onDone?.(value) }, failure => setError(failure?.message ?? String(failure)))
-  const apps = catalog.map(app => app.id === 'mail' ? { ...app, name: t('Mailbox'), category: 'work' }
-    : app.id === 'amap' ? { ...app, name: t('Amap') } : app)
-  const connected = apps.filter(app => app.state !== 'off' || app.pending)
+  const { attention, connected, available } = catalogGroups(catalog)
+  const apps = [...attention, ...connected, ...available]
   const open = (id, initialError = null) => enterView({ app: id, ...(typeof initialError === 'string' && initialError !== '' ? { initialError } : {}) })
   const back = () => {
     scrollIntent.current = { kind: 'restore', top: savedScroll.current }
@@ -222,7 +226,7 @@ export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
   }
   if (view === 'connected') {
     return h(Subview, { title: t('Connected'), onBack: back, rootRef }, banner,
-      connected.length ? h(Grid, { apps: connected, actions, open, signInPlaces, readOnly })
+      connected.length ? h(Grid, { groups: [{ apps: connected }], actions, open, readOnly })
         : h('p', { className: 'bt-app-empty' }, t('No connectors connected')))
   }
   if (view === 'custom') {
@@ -230,23 +234,23 @@ export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
       h('div', { className: 'bt-set-card bt-connectors-card' }, h(AddMenu, { actions, run, initialKind: 'url', onCancel: back, readOnly })))
   }
 
-  const inCategory = id => apps.filter(app => app.category === id)
-  const searching = query.trim() !== ''
-  const found = apps.filter(app => (category === '' || app.category === category) && matches(query.trim(), app.name, app.id, app.about ?? '', t(app.about ?? '')))
-  let body
-  if (searching || category !== '') {
-    body = found.length === 0
-      ? h('p', { className: 'bt-app-empty' }, t('Nothing matches'))
-      : h(Grid, { apps: found, actions, open, signInPlaces, readOnly })
+  let groups
+  if (query.trim() || category) {
+    const found = apps.filter(app => (!category || app.category === category)
+      && matches(query.trim(), app.name, app.id, app.about ?? '', t(app.about ?? ''), app.account ?? ''))
+    groups = [{ apps: found }]
   } else {
-    const featured = FEATURED.map(id => apps.find(app => app.id === id)).filter(Boolean)
-    body = [
-      h(Section, { key: 'featured', place: 'featured', signInPlaces, readOnly, title: t('Recommended'), apps: featured, actions, open, tour: 'conn-grid' }),
-      ...CATEGORIES.map(([id, label]) => h(Section, { key: id, place: id, signInPlaces, readOnly, title: t(label), apps: inCategory(id), actions, open, onAll: () => selectCategory(id) })),
-      // An added server has no catalog category. Without its own section a new OAuth
-      // entry, which stays off until its sign-in finishes, would be on neither the
-      // default page nor Connected, leaving Connect and Remove reachable by search only.
-      h(Section, { key: 'custom', place: 'custom', signInPlaces, readOnly, title: t('Other MCP server'), apps: inCategory('custom'), actions, open, onAll: () => selectCategory('custom') }),
+    const featured = FEATURED.map(id => available.find(app => app.id === id)).filter(Boolean)
+    const others = available.filter(app => !FEATURED.includes(app.id))
+    groups = [
+      { id: 'attention', title: t('Needs attention'), apps: attention },
+      { id: 'connected', title: t('Connected'), apps: connected },
+      { id: 'custom', title: t('Other MCP server'), apps: others.filter(app => app.custom || app.category === 'custom') },
+      { id: 'featured', title: t('Recommended'), apps: featured },
+      ...CATEGORIES.map(([id, label]) => ({ id, title: t(label),
+        apps: others.filter(app => !app.custom && app.category === id), onAll: () => selectCategory(id) })),
+      { id: 'other', title: t('Other'), apps: others.filter(app => !app.custom && app.category !== 'custom'
+        && !CATEGORIES.some(([id]) => id === app.category)) },
     ]
   }
   return h('div', { ref: rootRef, className: 'bt-apps' },
@@ -259,19 +263,28 @@ export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
       h(ConnectedSummary, { apps: connected, count: connected.length, onClick: () => enterView('connected') })),
     h('div', { className: 'bt-app-chips', role: 'group', 'aria-label': t('Category') },
       [['', 'All'], ...CATEGORIES].map(([id, label]) => h('button', { key: id || 'all', type: 'button', 'aria-pressed': category === id, onClick: () => selectCategory(id) }, t(label)))),
-    body)
+    groups.some(group => group.apps.length) ? h(Grid, { groups, actions, open, readOnly })
+      : h('p', { className: 'bt-app-empty', role: 'status' }, t(apps.length ? 'Nothing matches' : 'No connectors')))
 }
 
 export const CONNECTORS_PAGE_CSS = `
-.bt-apps{display:flex;flex-direction:column;gap:14px;container-type:inline-size}
-.bt-app-bar{display:flex;align-items:center;gap:8px}
-.bt-app-search{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:36px;padding:0 14px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink-3);cursor:text}
-.bt-app-search:focus-within{border-color:var(--bt-line-2)}
+.bt-connector-sections{justify-self:start;max-width:100%;box-sizing:border-box}
+.bt-connector-sections button{flex:1 0 auto;min-width:88px;padding-inline:12px}
+.bt-source-access+.bt-source-access{border-top:1px solid var(--bt-line)}
+.bt-source-access>summary{padding-block:8px;color:var(--bt-ink-2);cursor:pointer}
+.bt-source-access>summary>span{display:inline-flex;vertical-align:middle;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;width:calc(100% - 20px);color:var(--bt-ink);font-weight:500}
+.bt-source-access>summary:hover>span{color:var(--bt-accent-text)}
+.bt-source-access[open]{padding-block-end:12px}
+.bt-apps{display:flex;flex-direction:column;gap:12px;min-width:0;container-type:inline-size}
+.bt-app-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bt-app-search{flex:1 1 200px;min-width:0;display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-surface-soft);color:var(--bt-ink-2);cursor:text}
+.bt-app-search:focus-within{border-color:var(--bt-focus);outline:1px solid var(--bt-focus)}
+.bt-connector-page .bt-app-search input:focus-visible{outline:none}
 .bt-app-search svg{flex:none;width:15px;height:15px}
 .bt-app-search input{flex:1;min-width:0;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:13px}
-.bt-app-search input::-webkit-search-cancel-button{display:none}
-.bt-app-pill,.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease}
-.bt-app-pill:hover,.bt-app-summary:hover{background:var(--bt-hover)}
+.bt-app-pill,.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:34px;max-width:100%;padding:0 12px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-surface-raised);color:var(--bt-ink);font:inherit;font-size:var(--bt-ps-small);cursor:pointer}
+.bt-app-pill:enabled:hover,.bt-app-summary:hover{background:var(--bt-hover)}
+.bt-app-pill:disabled{cursor:default;opacity:.5}
 .bt-app-pill svg{width:14px;height:14px}
 .bt-app-summary{padding:0 10px 0 6px;border-color:transparent;background:none;color:var(--bt-ink-2)}
 .bt-app-summary svg{width:12px;height:12px}
@@ -279,50 +292,56 @@ export const CONNECTORS_PAGE_CSS = `
 .bt-app-stack .bt-app-icon{border-radius:6px;box-shadow:0 0 0 1.5px var(--bt-main)}
 .bt-app-stack .bt-app-icon+.bt-app-icon{margin-left:-6px}
 .bt-app-stack .bt-app-icon svg,.bt-app-stack .bt-connector-mono{width:13px;height:13px;font-size:9px}
-.bt-app-chips{display:flex;flex-wrap:wrap;gap:6px}
-.bt-app-chips button{height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-app-chips button:hover{background:var(--bt-active)}
-.bt-app-chips button[aria-pressed=true]{background:var(--bt-ink);color:var(--bt-main)}
-.bt-app-section{display:flex;flex-direction:column;gap:4px;margin-top:6px}
-.bt-app-section-head{display:flex;align-items:center;justify-content:space-between;min-height:28px}
-.bt-app-section-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
-.bt-app-all{display:inline-flex;align-items:center;min-height:28px;border:0;border-radius:6px;background:none;padding:0 8px;margin-right:-8px;color:var(--bt-ink-3);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-app-chips{display:flex;flex-wrap:wrap;gap:4px}
+.bt-app-chips button{min-height:28px;padding:0 10px;border:0;border-radius:var(--bt-radius-pill);background:none;color:var(--bt-ink-2);font:inherit;font-size:var(--bt-ps-small);cursor:pointer}
+.bt-app-chips button:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-app-chips button[aria-pressed=true]{background:var(--bt-active);color:var(--bt-accent-text);font-weight:500}
+.bt-app-section{display:flex;flex-direction:column;gap:4px}
+.bt-app-section-head{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;min-height:28px}
+.bt-app-section-head:not(:first-child){margin-top:var(--bt-ps-gap)}
+.bt-app-section-head h3{margin:0;font-size:var(--bt-font-heading);line-height:var(--bt-line-control);font-weight:600}
+.bt-app-all{display:inline-flex;align-items:center;min-height:28px;border:0;border-radius:var(--bt-radius-tag);background:none;padding:0 8px;color:var(--bt-ink-2);font:inherit;font-size:var(--bt-ps-small);cursor:pointer}
 .bt-app-all:hover{color:var(--bt-ink);background:var(--bt-hover)}
-.bt-app-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}
-@container (max-width:520px){.bt-app-grid{grid-template-columns:minmax(0,1fr)}}
-.bt-app{position:relative;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);box-sizing:border-box;transition:border-color .14s ease,background-color .14s ease}
-.bt-app:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 45%,var(--bt-card))}
+.bt-app-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 32px;align-items:start;min-width:0}
+@container (max-width:560px){.bt-app-grid{grid-template-columns:minmax(0,1fr)}}
+.bt-app{position:relative;display:flex;align-items:center;gap:8px;min-width:0;min-height:60px;padding:8px 10px;border-radius:var(--bt-radius-row);box-sizing:border-box}
+.bt-app:is(:hover,:focus-within){background:var(--bt-hover)}
 .bt-app-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.bt-app-icon{--bt-mark-ink:var(--bt-ink);flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-app-icon{--bt-mark-ink:var(--bt-ink);flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--bt-radius-input);background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-app-icon svg{width:22px;height:22px}
 .bt-app-text{min-width:0;display:flex;flex-direction:column;gap:1px}
-.bt-app-name{display:inline-flex;align-items:center;gap:6px;font-size:14px;line-height:20px;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-app-status{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-app[data-state=error] .bt-app-status,.bt-app[data-error] .bt-app-status{color:var(--bt-danger)}
-.bt-app-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:72px;height:28px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-app-name{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:var(--bt-font-body);line-height:20px;font-weight:500;color:var(--bt-ink);overflow-wrap:anywhere}
+.bt-app-status{font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-app:is([data-state=needs-sign-in],[data-state=needs-client]) .bt-app-status{color:var(--bt-warn);white-space:normal}
+.bt-app[data-state=error] .bt-app-status,.bt-app[data-error] .bt-app-status{color:var(--bt-danger);white-space:normal}
+.bt-app-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:30px;max-width:45%;padding:4px 10px;border:0;border-radius:var(--bt-radius-input);background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:var(--bt-ps-small);cursor:pointer;box-sizing:border-box;overflow-wrap:anywhere}
 .bt-app-btn:hover:not(:disabled){background:var(--bt-active)}
 .bt-app-btn:disabled{opacity:.5;cursor:default}
 .bt-app-btn svg{width:13px;height:13px}
-.bt-app-btn-done{background:none;color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line)}
-.bt-app-icon svg{transition:filter .6s ease,opacity .6s ease}
-.bt-app:not([data-state=ready]) .bt-app-icon svg{filter:grayscale(1);opacity:.5}
-.bt-app[data-fresh] .bt-app-icon{animation:bt-app-pop .5s cubic-bezier(.3,1.5,.5,1)}
-.bt-app[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-app-shine .9s cubic-bezier(.25,.8,.3,1) both}
-.bt-app[data-fresh] .bt-app-btn-done{animation:bt-app-done .4s ease-out}
-@keyframes bt-app-pop{0%{transform:scale(.86)}55%{transform:scale(1.07)}100%{transform:scale(1)}}
-@keyframes bt-app-shine{0%{background-position:100% 0}100%{background-position:0 0}}
+.bt-app-btn-done{background:none;color:var(--bt-ink-2)}
+.bt-app-btn-done svg{color:var(--bt-green)}
+@media (prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) :is(.bt-app,.bt-app-btn,.bt-app-all,.bt-app-chips button,.bt-app-summary,.bt-app-pill){transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-apps button:enabled:active{scale:.98}
+  body:not([data-bt-motion=quiet]) .bt-app[data-fresh] .bt-app-btn-done{animation:bt-app-done var(--bt-duration-enter) var(--bt-ease-out)}
+}
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
-.bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
+.bt-app[data-signing]{grid-column:1/-1;flex-wrap:wrap;padding-bottom:12px}
 .bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:39px}
 .bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0;padding-left:0}
 .bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-app-sub{display:flex;flex-direction:column;gap:12px}
+.bt-app-sub{display:flex;flex-direction:column;gap:12px;min-width:0;container-type:inline-size}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
-.bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
+.bt-app-sub-head h3{margin:0;font-size:var(--bt-font-heading);line-height:var(--bt-line-control);font-weight:600}
 .bt-app-about{margin:0 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
 .bt-connector-mark{--bt-mark-ink:var(--bt-ink)}
 [data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after{animation:none!important;transition:none!important}
-@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done{animation:none}}
+body[data-bt-motion=quiet] .bt-connector-page .bt-connector-form{animation:none}
+@container bt-settings-content (width < 640px){
+  .bt-connector-page :is(.bt-connector-head,.bt-connector-actions,.bt-connector-form-actions){flex-wrap:wrap;max-width:100%}
+  .bt-connector-page :is(.bt-connector-actions,.bt-connector-form-actions){margin-inline-start:auto;justify-content:flex-end}
+  .bt-connector-page :is(.bt-connector-form,.bt-connector-ro,.bt-connector-error){padding-inline-start:0}
+}
 `

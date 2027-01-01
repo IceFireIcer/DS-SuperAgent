@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom'
 import { BotMark } from './mark.js'
 import { MAIN_LOOK } from './characters.js'
 import { ProductBrandMark } from './product-brand.js'
-import { GaugeIcon, PlusIcon, SearchIcon } from './icons.js'
+import { ChevronRightIcon, GaugeIcon, PlusIcon, SearchIcon } from './icons.js'
 import { t } from './i18n.js'
 import { roleName } from './roles.js'
 import { remainingCopy, roleNavigationKeyDown } from './role-cards.js'
@@ -44,6 +44,7 @@ function MainRole({ wide, selected, markState, preview, unread, pending, navigat
   const [activity, state] = mainActivity(markState, questions.size)
   const version = Number.isSafeInteger(generation) && generation > 0 ? `${t('Generation')} ${generation}` : null
   const action = [activity, version].filter(Boolean).join(' · ')
+  const detail = state === 'alert' && openDecisions ? version : action
   const context = navigation ? remainingCopy(navigation.remaining) : null
   const decisions = questions.size ? t('Pending decisions · {count}', { count: questions.size }) : null
   const label = [roleName('main'), action, context, unread && t('Unread activity'), decisions].filter(Boolean).join(', ')
@@ -52,21 +53,22 @@ function MainRole({ wide, selected, markState, preview, unread, pending, navigat
       type: 'button', className: wide ? 'bt-tile' : 'bt-row', 'aria-current': selected ? 'page' : undefined,
       'data-role-card': 'main', 'data-card-id': 'main', 'aria-label': label, onKeyDown: roleNavigationKeyDown,
       title: wide && preview ? preview : label, onClick: openMain,
-    }, h(MainMark, { size: wide ? 60 : 32, state }),
+    }, h(MainMark, { size: wide ? 40 : 32, state }),
     wide ? h('span', { className: 'bt-role-card-copy' },
       h('strong', { className: 'bt-tile-name' }, roleName('main')),
-      action ? h('span', { className: 'bt-main-role-action' }, action) : null,
+      detail ? h('span', { className: 'bt-main-role-action' }, detail) : null,
       context ? h('span', { className: 'bt-role-remaining' }, h(RoleContextMeter, { remaining: navigation.remaining })) : null) : null,
     unread ? h('span', { className: 'bt-dot', 'aria-hidden': true }) : null),
-    decisions ? h('button', { className: 'bt-main-decisions', type: 'button', 'aria-label': decisions,
-      title: decisions, onClick: () => openDecisions(questions) }, wide ? decisions : questions.size) : null)
+    decisions && openDecisions ? h('button', { className: 'bt-main-decisions', type: 'button', 'aria-label': decisions,
+      title: decisions, onClick: () => openDecisions(questions) },
+    wide ? decisions : questions.size, wide ? h(ChevronRightIcon) : null) : null)
 }
 
 function ShellSidebar({ wide = true, useShell, actions, openPalette, leaveDrawer, WorkDirectory, RoleCards, ConversationNav, positions }) {
-  const { activity, work, collaboration, runtimeHealth, inSettings, roleActive, roleNavigation, mainGeneration, markState, preview, pending, unread,
+  const { activity, work, collaboration, runtimeHealth, roleActive, roleNavigation, mainGeneration, markState, preview, pending, unread,
     conversationUnread, createConversation,
     notificationScope, canCreateConversation, conversationCreating, connectLabel, modalOpen, settingsAvailable } = useShell()
-  const mainSelected = !inSettings && !activity && !work && !collaboration && !runtimeHealth && !roleActive
+  const mainSelected = !activity && !work && !collaboration && !runtimeHealth && !roleActive
   return h('nav', { className: `bt-side bt-product-side${wide ? '' : ' bt-rail'}`, 'aria-label': t('Work navigation') },
     h('div', { className: 'bt-sidebar-tools' },
       WorkDirectory ? h(WorkDirectory, { wide }) : null,
@@ -140,8 +142,8 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
   const Sidebar = props => h(ShellSidebar, { ...props, useShell: useNavigation, actions, openPalette,
     leaveDrawer: trigger => leaveSidebarDrawer(ctx.layout, trigger), WorkDirectory, RoleCards, ConversationNav, positions })
   const Settings = ({ wide = true }) => {
-    const { settingsAvailable, modalOpen, signIn, classicAvailable } = useShell()
-    return settingsAvailable === false ? null : h(SuperagentAccountFooter, { wide, modalOpen, signIn,
+    const { settingsAvailable, modalOpen, signIn, classicAvailable, remote } = useShell()
+    return settingsAvailable === false ? null : h(SuperagentAccountFooter, { wide, modalOpen, signIn, remote,
       openSettings: actions.openSettings, openClassic: classicAvailable ? actions.openClassic : undefined })
   }
   const Header = props => {
@@ -151,10 +153,13 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
       && inbox.instanceId === state.notificationScope ? inbox.notices : null
     const current = state.collaboration ? 'collaboration' : state.runtimeHealth ? 'health' : state.work ? 'work'
       : state.observing || state.activity ? 'activity' : 'main'
+    // Main history may only contain one page. Count distinct questions in the current role snapshot.
+    const decisionCount = pendingQuestions(state.roleNavigation).size
+    const pending = Boolean(state.pending || state.pendingDecision || decisionCount)
     return h(WorkbenchNav, { current, notices, healthLabel: state.healthLabel, modalOpen: state.modalOpen,
       actions: { ...actions, createConversation: state.createConversation }, conversationCreating: state.conversationCreating,
-      unread: Boolean(state.unread || state.conversationUnread), workPending: state.workPending,
-      pending: Boolean(state.pending || state.pendingDecision || pendingQuestions(state.roleNavigation).size),
+      unread: Boolean(state.unread || state.conversationUnread), workPending: state.workPending || pending,
+      decisionCount, pending,
       conversation: state.conversation, views: state.views, ...props })
   }
   const Overlays = ({ renderSlot }) => {
@@ -213,14 +218,13 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
 
 const PRODUCT_SHELL_CSS = `
 .bt-product-side button:focus-visible,.bt-product-palette button:focus-visible,.bt-toast button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
-.bt-product-side .bt-main-role .bt-tile{width:100%;box-sizing:border-box;flex-direction:row;gap:8px;text-align:start;padding:6px 8px}
-.bt-main-role .bt-tile-name{font:600 16px/22px var(--bt-font)}
-.bt-main-role-action{font:500 13px/18px var(--bt-font);color:var(--bt-ink-2);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-.bt-main-decisions,.bt-role-activity{display:block;box-sizing:border-box;min-height:34px;max-width:100%;margin:2px auto;padding:4px 12px;border:0;border-radius:8px;font:500 13px/18px var(--bt-font);font-variant-numeric:tabular-nums;color:var(--bt-accent-text);background:transparent;cursor:pointer;overflow-wrap:anywhere}
-.bt-main-decisions{background:var(--bt-active)}
+.bt-main-decisions,.bt-role-activity{display:flex;align-items:center;justify-content:center;gap:8px;box-sizing:border-box;min-height:32px;max-width:100%;margin:2px auto;padding:4px 8px;border:0;border-radius:var(--bt-radius-input);font:500 13px/18px var(--bt-font);font-variant-numeric:tabular-nums;color:var(--bt-ink-2);background:transparent;cursor:pointer;overflow-wrap:anywhere}
+.bt-main-decisions{font-weight:600;color:var(--bt-warn)}
+.bt-main-decisions svg{flex:none;width:14px;height:14px;margin-inline-start:auto}
 .bt-product-side.bt-rail :is(.bt-main-decisions,.bt-role-activity){width:44px;padding-inline:0}
-.bt-main-decisions:hover,.bt-role-activity:hover{background:var(--bt-hover)}
-.bt-account-menu{min-width:0;overflow-y:auto}
+.bt-main-decisions:hover,.bt-role-activity:hover{background:var(--bt-surface-hover)}
+.bt-account-menu{min-width:0;overflow-y:auto;overscroll-behavior:contain}
+.bt-account-menu.bt-menu button{min-height:36px;gap:10px;border-radius:var(--bt-radius-input)}
 .bt-account-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-product-palette-layer{max-width:none;max-height:none;width:auto;height:auto;margin:0;padding:0;border:0;background:transparent;color:inherit}
 .bt-product-palette-layer::backdrop{background:transparent}

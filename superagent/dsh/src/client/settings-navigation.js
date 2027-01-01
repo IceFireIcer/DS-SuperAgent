@@ -127,9 +127,25 @@ const normalizeSearch = text => text.normalize('NFKC').toLowerCase().replace(/[\
 const searchLabels = label => [label, t(label), DICTIONARY.zh[label], DICTIONARY['zh-TW'][label]].filter(Boolean)
 const availableOrOverview = (entry, available) => entry.id === 'overview' || available(entry)
 
+function searchControl(phrase) {
+  if (['claude', 'claude code', 'codex', 'agent engine', 'agent engine status', '引擎状态', '引擎狀態', 'agent 引擎状态', 'agent 引擎狀態'].includes(phrase)) {
+    return { section: 'roles', control: 'agent-engines', label: t('Agent engine status') }
+  }
+  if (['mail', 'mailbox', 'mailboxes', '邮箱', '信箱', '郵箱'].includes(phrase)) {
+    return { section: 'connectors', control: 'mailbox', label: t('Mailbox') }
+  }
+  if (['motion', 'animation', 'animations', '动效', '动画', '動效', '動畫'].includes(phrase)) {
+    return { section: 'appearance', control: 'animation', label: t('Animation') }
+  }
+  const match = /^(main|router|worker)(?: ?(?:models?|模型))?$/u.exec(phrase)
+  if (match) return { section: 'roles', control: match[1] + '-model', label: t('{role} model', { role: roleName(match[1]) }) }
+  return null
+}
+
 export function searchSettings(query, available = () => true) {
   const phrase = normalizeSearch(query)
   if (!phrase) return []
+  const focus = searchControl(phrase)
   const words = phrase.split(' ')
   const exact = []
   const aliases = []
@@ -137,6 +153,11 @@ export function searchSettings(query, available = () => true) {
   for (const group of SETTINGS_GROUPS) {
     for (const entry of settingsParts(group, available)) {
       const path = [...new Set([group.label, entry.page.label, entry.label])]
+      const label = path.map(label => t(label)).join(' › ')
+      if (entry.id === focus?.section) {
+        exact.push({ id: entry.id, group: group.id, label: label + ' › ' + focus.label, control: focus.control })
+        continue
+      }
       const names = [entry.id, ...searchLabels(entry.label)].map(normalizeSearch)
       const terms = [group.id, entry.page.id, ...(entryLabels[entry.id] ?? []).flatMap(searchLabels),
         ...(searchTerms[entry.id] ?? [])].map(normalizeSearch)
@@ -144,7 +165,7 @@ export function searchSettings(query, available = () => true) {
       const text = [...parents, ...names, ...terms].join(' ')
       if (!words.every(word => text.includes(word))) continue
       const hits = names.includes(phrase) ? exact : terms.includes(phrase) ? aliases : partial
-      hits.push({ id: entry.id, group: group.id, label: path.map(label => t(label)).join(' › ') })
+      hits.push({ id: entry.id, group: group.id, label })
     }
   }
   return [...exact, ...aliases, ...partial]

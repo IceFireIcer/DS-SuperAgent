@@ -6,7 +6,7 @@ import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 import { openSettingsPart } from './packed-settings.mjs'
 
 const themes = {
-  deepseek: { light: '#fafbfd', dark: '#181b21' },
+  deepseek: { light: '#fcfcfc', dark: '#141414' },
   mono: { light: '#ffffff', dark: '#0f0f0f' },
   paper: { light: '#faf9f5', dark: '#1f1e1b' },
   moonlight: { light: '#f7f9fc', dark: '#0b1020' },

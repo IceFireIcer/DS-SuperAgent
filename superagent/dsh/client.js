@@ -2844,6 +2844,7 @@ var CONNECTOR_ZH = {
   "Reconnect to replace this key.": "重新连接以更换此密钥。",
   "GitHub tools": "GitHub 工具",
   "GitHub source": "GitHub 来源",
+  "Feishu source": "飞书来源",
   "Needs approval": "需要批准",
   "Other": "其他",
   "Open {host}": "打开 {host}",
@@ -3190,6 +3191,7 @@ var CONNECTOR_ZH_TW = {
   "Reconnect to replace this key.": "重新連接以更換此金鑰。",
   "GitHub tools": "GitHub 工具",
   "GitHub source": "GitHub 來源",
+  "Feishu source": "飛書來源",
   Declined: "已拒絕",
   "This service is outside the current workspace, source or work grant.": "請在連線設定中核對工作區、來源和本項工作的授權範圍。",
   "Needs approval": "需要批准",
@@ -4519,6 +4521,27 @@ var roleSettingsZh = {
   "Follow Main": "跟随 Main",
   "Independent": "独立指定",
   "Model source": "模型来源",
+  "Model changes": "模型变更",
+  "Unchanged": "无变化",
+  "Blocked": "受阻",
+  "Saved configuration": "已保存的配置",
+  "Agent engine status": "Agent 引擎状态",
+  "Agent engine": "Agent 引擎",
+  "Delegation": "委派",
+  "Independent Worker": "独立 Worker",
+  "Registered": "已注册",
+  "Not registered": "未注册",
+  "No engines reported by this Host.": "当前 Host 未返回引擎。",
+  "Package information unavailable": "无法读取软件包信息",
+  "Execution service unavailable": "执行服务不可用",
+  "Delegation disabled": "委派已禁用",
+  "Unverified platform": "当前平台尚未验证",
+  "Unverified package or API version": "软件包或 API 版本尚未验证",
+  "Agent runtime unavailable": "Agent 运行环境不可用",
+  "Tool and path limits unavailable": "无法限制工具和路径范围",
+  "Usage and budget tracking unavailable": "无法核算用量和预算",
+  "Delegation depth limit unavailable": "无法限制委派层级",
+  "Worker lifecycle unsupported": "不支持独立 Worker 生命周期",
   "Insert {variable}": "插入 {variable}",
   "Insert {variable} (required)": "插入 {variable}（必填）",
   "Select a model or follow Main.": "选择可用模型或跟随 Main。",
@@ -4620,6 +4643,27 @@ var roleSettingsZhTw = {
   "Follow Main": "跟隨 Main",
   "Independent": "獨立指定",
   "Model source": "模型來源",
+  "Model changes": "模型變更",
+  "Unchanged": "未變更",
+  "Blocked": "受阻",
+  "Saved configuration": "已儲存的設定",
+  "Agent engine status": "Agent 引擎狀態",
+  "Agent engine": "Agent 引擎",
+  "Delegation": "委派",
+  "Independent Worker": "獨立 Worker",
+  "Registered": "已註冊",
+  "Not registered": "未註冊",
+  "No engines reported by this Host.": "目前 Host 未傳回引擎。",
+  "Package information unavailable": "無法讀取套件資訊",
+  "Execution service unavailable": "執行服務無法使用",
+  "Delegation disabled": "委派已停用",
+  "Unverified platform": "目前平台尚未驗證",
+  "Unverified package or API version": "套件或 API 版本尚未驗證",
+  "Agent runtime unavailable": "Agent 執行環境無法使用",
+  "Tool and path limits unavailable": "無法限制工具與路徑範圍",
+  "Usage and budget tracking unavailable": "無法核算用量與預算",
+  "Delegation depth limit unavailable": "無法限制委派層級",
+  "Worker lifecycle unsupported": "不支援獨立 Worker 生命週期",
   "Insert {variable}": "插入 {variable}",
   "Insert {variable} (required)": "插入 {variable}（必填）",
   "Select a model or follow Main.": "選擇可用模型或跟隨 Main。",
@@ -4675,6 +4719,11 @@ var roleSettingsZhTw = {
 
 // src/client/account-settings-locales.js
 var accountSettingsZh = {
+  "Make a mobile preview of the album.": "帮我做一份适合手机查看的图册预览。",
+  "The preview is ready. I kept the original page order.": "预览已导出，页序和原稿一致。",
+  "Winter album.pdf": "冬季图册.pdf",
+  "Notifications": "通知",
+  "Quick access": "常用设置",
   "Model details": "模型详情",
   "DeepSeek account": "DeepSeek 账号",
   "Signed in to DeepSeek": "已登录 DeepSeek",
@@ -4693,6 +4742,11 @@ var accountSettingsZh = {
   "Set a model for Main in Roles or choose a custom model.": "请在角色设置中为 Main 选择模型，或改用自定义模型。"
 };
 var accountSettingsZhTw = {
+  "Make a mobile preview of the album.": "幫我做一份適合手機瀏覽的圖冊預覽。",
+  "The preview is ready. I kept the original page order.": "預覽已匯出，頁序和原稿一致。",
+  "Winter album.pdf": "冬季圖冊.pdf",
+  "Notifications": "通知",
+  "Quick access": "常用設定",
   "Model details": "模型詳細資料",
   "Main model": "Main 模型",
   "DeepSeek account": "DeepSeek 帳戶",
@@ -4752,6 +4806,7 @@ var messages = {
   "Installation verified. Enable the reviewed bundle, then verify its live tools after any required restart.": ["已核验安装。启用后按需重启，再核对可用工具。", "已查驗安裝。啟用後視需要重新啟動，再核對可用工具。"],
   "Restart the isolated product Profile, then verify this original installation request.": ["重启当前产品配置后，重新核验这次安装。", "重新啟動目前的產品設定檔後，再次查驗這次安裝。"],
   "No capabilities yet.": ["暂无能力。", "尚無能力。"],
+  "Search capabilities": ["搜索能力", "搜尋能力"],
   "No execution bindings": ["尚未绑定执行范围", "尚未綁定執行範圍"],
   Access: ["授权", "授權"],
   "Access for {name}": ["查看「{name}」的授权", "查看「{name}」的授權"],
@@ -9963,9 +10018,9 @@ function springEasing(stiffness, damping) {
 }
 var SPRING_SHAPE = springEasing(400, 31.2);
 var SPRING_TAP = springEasing(900, 48);
-var SPRING_LIST = springEasing(484, 35.2);
+var SPRING_LIST = springEasing(676, 52);
 var SPRING_STRETCH = springEasing(320, 20);
-var SPRING_POP = springEasing(500, 22);
+var SPRING_POP = springEasing(500, 31.3);
 var SPRING_LEAD = springEasing(784, 48.2);
 var SPRING_TRAIL = springEasing(289, 29.2);
 var QUICK_EDGES = { lead: springEasing(900, 51), trail: springEasing(400, 34) };
@@ -10095,13 +10150,22 @@ function useFlip(list, key2, selector, id = (node) => node.dataset.flip) {
     for (const node of container.querySelectorAll(selector)) {
       const name2 = id(node);
       const top = node.offsetTop;
-      next.set(name2, top);
+      const entry = { top, offset: 0 };
+      next.set(name2, entry);
+      const before = tops.current?.get(name2);
+      const progress = before?.animation?.effect?.getComputedTiming().progress ?? 1;
+      before?.animation?.cancel();
       if (!moving) continue;
-      const before = tops.current.get(name2);
-      if (before === void 0) {
-        node.animate([{ opacity: 0, filter: "blur(4px)" }, { opacity: 1, filter: "blur(0)" }], { duration: 180, easing: "ease-out" });
-      } else if (Math.abs(before - top) > 0.5) {
-        node.animate([{ transform: `translateY(${before - top}px)` }, { transform: "none" }], { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing });
+      if (!before) {
+        entry.animation = node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 190, easing: "ease-out" });
+        continue;
+      }
+      entry.offset = before.top + before.offset * (1 - progress) - top;
+      if (Math.abs(entry.offset) > 0.5) {
+        entry.animation = node.animate([{ transform: `translateY(${entry.offset}px)` }, { transform: "none" }], {
+          duration: SPRING_LIST.duration,
+          easing: SPRING_LIST.easing
+        });
       }
     }
     tops.current = next;
@@ -11611,91 +11675,6 @@ var inkFill = (color) => isHex(color) ? color : `var(--bt-ink-${inkName(color)})
 var inkText = (color) => color === "black" ? "var(--bt-ink-gray)" : inkFill(color);
 var paintCss = (color) => GRADIENTS[color] ? `linear-gradient(135deg,${GRADIENTS[color].map(([offset, value]) => `${value} ${offset * 100}%`).join(",")})` : inkFill(color);
 
-// src/client/notification-preferences.js
-var NOTIFY_KEY = "ds-superagent:notify";
-var NOTIFY_CHANGE = "ds-superagent:notify-change";
-function notificationPreferences() {
-  let preferences;
-  try {
-    preferences = JSON.parse(window.localStorage.getItem(NOTIFY_KEY));
-  } catch {
-  }
-  return { enabled: preferences?.enabled !== false, importantResults: preferences?.importantResults === true };
-}
-function saveNotificationPreference(name2, value) {
-  try {
-    const updated = { ...notificationPreferences(), [name2]: value };
-    window.localStorage.setItem(NOTIFY_KEY, JSON.stringify(updated));
-    window.dispatchEvent(new window.Event(NOTIFY_CHANGE));
-    return true;
-  } catch {
-    return false;
-  }
-}
-function subscribeNotifications(refresh) {
-  window.addEventListener(NOTIFY_CHANGE, refresh);
-  window.addEventListener("storage", refresh);
-  return () => {
-    window.removeEventListener(NOTIFY_CHANGE, refresh);
-    window.removeEventListener("storage", refresh);
-  };
-}
-
-// src/client/sources.js
-function createSource(initial2) {
-  let value = initial2;
-  const listeners = /* @__PURE__ */ new Set();
-  return {
-    getSnapshot: () => value,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set(next) {
-      const resolved = typeof next === "function" ? next(value) : next;
-      if (resolved === value) return;
-      value = resolved;
-      for (const listener of [...listeners]) listener();
-    }
-  };
-}
-var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], exchangeTurns: {}, questions: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, secretRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
-var isMainOf = (roster, id) => id !== void 0 && (roster.mainBotIds ?? []).includes(id);
-function indexRoster(value) {
-  const byId = {};
-  for (const bot of value.bots) {
-    for (const id of [...bot.parts ?? [], bot.sessionId ?? bot.id, bot.id]) byId[id] = bot;
-  }
-  const roomsById = {};
-  for (const room of value.rooms) {
-    for (const id of [room.id, room.sessionId, ...room.ownParts ?? []]) roomsById[id] = room;
-  }
-  const agentsById = {};
-  const agentOf = {};
-  for (const agent of value.agents ?? []) {
-    agentsById[agent.id] = agent;
-    for (const sessionId of agent.sessions ?? []) agentOf[sessionId] = agent.id;
-  }
-  return { ...value, agents: value.agents ?? [], byId, roomsById, agentsById, agentOf, ready: true };
-}
-function isAgentSession(roster, cache, sessionId) {
-  if (sessionId === void 0 || sessionId === null || sessionId === "") return false;
-  if (roster.ready) return roster.agentOf[sessionId] !== void 0;
-  return cache.has(sessionId);
-}
-var heldCardKey = (kind, requestId) => JSON.stringify([kind, requestId]);
-function countCards(state, sessionId, callIds, delta) {
-  const own = { ...state[sessionId] };
-  for (const callId of callIds) {
-    const count4 = (own[callId] ?? 0) + delta;
-    if (count4 > 0) own[callId] = count4;
-    else delete own[callId];
-  }
-  return { ...state, [sessionId]: own };
-}
-
 // src/client/characters.js
 var CHARACTERS = {
   whale: { label: "Whale" },
@@ -11817,13 +11796,239 @@ function maskOf(shape) {
 }
 var DEFAULT_MASK = maskOf(FALLBACK_SHAPE);
 
+// src/client/mark.js
+var import_react9 = require("react");
+var STATES = ["idle", "thinking", "searching", "working", "sending", "orbit", "waiting", "alert", "done"];
+function useGaze(ref, enabled) {
+  (0, import_react9.useEffect)(() => {
+    if (!enabled) return void 0;
+    let frame = 0;
+    let point = null;
+    const place = () => {
+      frame = 0;
+      const node = ref.current;
+      if (!node || !point || !mascotInteraction()) return;
+      const box = node.getBoundingClientRect();
+      const clamp2 = (value) => Math.max(-1, Math.min(1, value));
+      node.style.setProperty("--bt-gx", clamp2((point.x - box.left - box.width / 2) / 160).toFixed(2));
+      node.style.setProperty("--bt-gy", clamp2((point.y - box.top - box.height / 2) / 160).toFixed(2));
+    };
+    const onMove = (event) => {
+      if (!mascotInteraction()) return;
+      point = { x: event.clientX, y: event.clientY };
+      if (!frame) frame = requestAnimationFrame(place);
+    };
+    const onLeave = () => {
+      point = null;
+      ref.current?.style.setProperty("--bt-gx", "0");
+      ref.current?.style.setProperty("--bt-gy", "0");
+    };
+    window.addEventListener("pointermove", onMove, { passive: true });
+    document.documentElement.addEventListener("pointerleave", onLeave);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pointermove", onMove);
+      document.documentElement.removeEventListener("pointerleave", onLeave);
+    };
+  }, [enabled]);
+}
+var FIDGETS = ["hop", "sway", "stretch", "look"];
+function BotMark({ bot, look: given, size = 36, state = "idle", live = false, gaze = false, pokeable = false, label: label2 }) {
+  const look = given ?? lookOf(bot);
+  const ref = (0, import_react9.useRef)(null);
+  const maskId = (0, import_react9.useRef)("");
+  if (maskId.current === "") maskId.current = `bt-mark-${nextMarkSerial()}`;
+  const [poked, setPoked] = (0, import_react9.useState)(false);
+  (0, import_react9.useEffect)(() => {
+    if (!poked) return void 0;
+    const node = ref.current;
+    const reset = (event) => {
+      if (event.animationName.startsWith("bt-poke")) setPoked(false);
+    };
+    node?.addEventListener("animationcancel", reset);
+    return () => node?.removeEventListener("animationcancel", reset);
+  }, [poked]);
+  const [broken, setBroken] = (0, import_react9.useState)("");
+  const image = look.image && look.image !== broken ? look.image : void 0;
+  useGaze(ref, gaze);
+  const common = {
+    ref,
+    className: poked ? "bt-mark bt-mark-poke" : "bt-mark",
+    "data-shape": image ? "image" : shapeId(look.shape),
+    "data-state": STATES.includes(state) ? state : "idle",
+    "data-live": live ? "" : void 0,
+    "data-fidget": live ? FIDGETS[fnv1a(`${bot?.id ?? ""}:fidget`) % FIDGETS.length] : void 0,
+    "data-gaze": gaze ? "" : void 0,
+    "data-poke": pokeable ? "" : void 0,
+    style: { width: size, height: size, ...live ? { "--bt-delay": `${-(fnv1a(String(bot?.id ?? "")) % 5e3) / 1e3}s`, "--bt-fidget-delay": `${-(fnv1a(`${bot?.id ?? ""}:when`) % 9e3) / 1e3}s` } : {} },
+    role: label2 ? "img" : void 0,
+    "aria-label": label2,
+    "aria-hidden": label2 ? void 0 : true,
+    onClick: pokeable ? () => {
+      if (mascotInteraction()) setPoked(true);
+    } : void 0,
+    onAnimationEnd: poked ? (event) => {
+      if (event.animationName.startsWith("bt-poke")) setPoked(false);
+    } : void 0
+  };
+  if (image) return (0, import_react9.createElement)("span", common, (0, import_react9.createElement)("img", { className: "bt-mark-img", src: image, alt: "", draggable: false, onError: () => setBroken(image) }));
+  const box = shapeOf(look.shape).size;
+  return (0, import_react9.createElement)("span", common, (0, import_react9.createElement)("svg", { viewBox: `0 0 ${box} ${box}`, dangerouslySetInnerHTML: { __html: characterMarkup(look.shape, look.color).replaceAll(MASK_ID, maskId.current) } }));
+}
+
+// src/client/notification-preferences.js
+var NOTIFY_KEY = "ds-superagent:notify";
+var NOTIFY_CHANGE = "ds-superagent:notify-change";
+function notificationPreferences() {
+  let preferences;
+  try {
+    preferences = JSON.parse(window.localStorage.getItem(NOTIFY_KEY));
+  } catch {
+  }
+  return { enabled: preferences?.enabled !== false, importantResults: preferences?.importantResults === true };
+}
+function saveNotificationPreference(name2, value) {
+  try {
+    const updated = { ...notificationPreferences(), [name2]: value };
+    window.localStorage.setItem(NOTIFY_KEY, JSON.stringify(updated));
+    window.dispatchEvent(new window.Event(NOTIFY_CHANGE));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function subscribeNotifications(refresh) {
+  window.addEventListener(NOTIFY_CHANGE, refresh);
+  window.addEventListener("storage", refresh);
+  return () => {
+    window.removeEventListener(NOTIFY_CHANGE, refresh);
+    window.removeEventListener("storage", refresh);
+  };
+}
+
+// src/client/personal-settings-css.js
+var PERSONAL_SETTINGS_CSS = `
+.bt-look-preview {
+  display: grid; grid-template-columns: 148px minmax(0, 1fr); margin-block-end: 24px;
+  border: 1px solid var(--bt-line); border-radius: var(--bt-radius-card); overflow: hidden;
+  background: var(--bt-main); color: var(--bt-ink); box-shadow: var(--bt-shadow-sm);
+}
+.bt-look-roles { display: flex; flex-direction: column; gap: 4px; padding: 12px 8px; background: var(--bt-sidebar); }
+.bt-look-roles > span {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; color: var(--bt-ink-2); font-size: var(--bt-font-small);
+}
+.bt-look-roles > span:first-child { border-radius: var(--bt-radius-input); background: var(--bt-active); color: var(--bt-ink); }
+.bt-look-dialogue { display: flex; flex-direction: column; gap: 12px; padding: 16px; line-height: 1.5; overflow-wrap: anywhere; }
+.bt-look-user { align-self: flex-end; max-width: 85%; border-radius: var(--bt-radius-bubble); padding: 8px 14px; color: var(--bt-user-ink); background: var(--bt-user); }
+.bt-look-reply { display: flex; flex-direction: column; gap: 4px; }
+body:not([data-bt-layout=flat]) .bt-look-reply {
+  align-self: flex-start; padding: 8px 16px; background: var(--bt-bubble);
+  border-radius: var(--bt-radius-popover); border-end-start-radius: var(--bt-radius-menu-item);
+}
+.bt-look-reply strong { font-size: var(--bt-font-small); font-weight: 600; }
+.bt-look-delivery {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; align-self: flex-start; max-width: 100%;
+  padding: 10px 12px; border: 1px solid var(--bt-line); border-radius: var(--bt-radius-row); background: var(--bt-card);
+}
+.bt-look-delivery > span:last-child { margin-inline-start: 8px; font-size: var(--bt-font-small); color: var(--bt-accent-text); }
+.bt-look-delivery > span:last-child::before {
+  content: ''; display: inline-block; margin-inline-end: 6px; width: 6px; height: 6px; vertical-align: middle;
+  background: var(--bt-accent); border-radius: var(--bt-radius-round);
+}
+.bt-appearance .bt-theme-samples { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding-block: 4px 16px; border: 0; }
+.bt-theme-samples button {
+  min-width: 0; display: flex; flex-direction: column; padding: 0; border: 1px solid var(--bt-line-2);
+  background: var(--bt-card); border-radius: var(--bt-radius-input); overflow: hidden; cursor: pointer;
+  color: var(--bt-ink); font: inherit; font-size: var(--bt-font-small); text-align: start;
+}
+.bt-theme-samples button:hover { border-color: var(--bt-control-edge); }
+.bt-theme-samples button[aria-pressed=true] { border-color: var(--bt-focus); box-shadow: 0 0 0 1px var(--bt-focus); }
+.bt-theme-sample { display: flex; flex-direction: column; gap: 8px; border-inline-start: 32px solid; padding: 12px; }
+.bt-theme-sample > span { width: 65%; height: 8px; border-radius: var(--bt-radius-pill); }
+.bt-theme-sample > span:last-child { width: 42%; align-self: flex-end; }
+body:not([data-ds-dark-theme]) .bt-theme-sample[data-mode=dark],
+body[data-ds-dark-theme] .bt-theme-sample[data-mode=light] { display: none; }
+.bt-theme-caption { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 6px 10px; overflow-wrap: anywhere; }
+.bt-theme-caption > svg { color: var(--bt-accent-text); flex: none; }
+.bt-appearance .bt-set-card + h3 { margin-top: 24px; }
+.bt-ov-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.bt-ov-head h3 { font-size: var(--bt-font-heading); font-weight: 600; margin: 0; }
+.bt-ov-page .bt-ov-bot { align-items: center; justify-content: center; gap: 6px; text-align: center; }
+.bt-ov-bot-model[data-unavailable] { color: var(--bt-warn); }
+.bt-ov-roles + .bt-set-effective, .bt-ov-tiles + .bt-ov-links { margin-top: 12px; }
+@container bt-settings-content (width < 640px) {
+  .bt-appearance .bt-theme-samples { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bt-look-preview { grid-template-columns: minmax(0, 1fr); }
+  .bt-look-roles { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:not([data-bt-motion=quiet]) .bt-theme-samples button { transition: transform var(--bt-duration-base) var(--bt-ease-spring), border-color var(--bt-duration-fast); }
+  body:not([data-bt-motion=quiet]) .bt-theme-samples button:active { transform: scale(.98); }
+}
+`;
+
+// src/client/sources.js
+function createSource(initial2) {
+  let value = initial2;
+  const listeners = /* @__PURE__ */ new Set();
+  return {
+    getSnapshot: () => value,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set(next) {
+      const resolved = typeof next === "function" ? next(value) : next;
+      if (resolved === value) return;
+      value = resolved;
+      for (const listener of [...listeners]) listener();
+    }
+  };
+}
+var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], exchangeTurns: {}, questions: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, secretRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
+var isMainOf = (roster, id) => id !== void 0 && (roster.mainBotIds ?? []).includes(id);
+function indexRoster(value) {
+  const byId = {};
+  for (const bot of value.bots) {
+    for (const id of [...bot.parts ?? [], bot.sessionId ?? bot.id, bot.id]) byId[id] = bot;
+  }
+  const roomsById = {};
+  for (const room of value.rooms) {
+    for (const id of [room.id, room.sessionId, ...room.ownParts ?? []]) roomsById[id] = room;
+  }
+  const agentsById = {};
+  const agentOf = {};
+  for (const agent of value.agents ?? []) {
+    agentsById[agent.id] = agent;
+    for (const sessionId of agent.sessions ?? []) agentOf[sessionId] = agent.id;
+  }
+  return { ...value, agents: value.agents ?? [], byId, roomsById, agentsById, agentOf, ready: true };
+}
+function isAgentSession(roster, cache, sessionId) {
+  if (sessionId === void 0 || sessionId === null || sessionId === "") return false;
+  if (roster.ready) return roster.agentOf[sessionId] !== void 0;
+  return cache.has(sessionId);
+}
+var heldCardKey = (kind, requestId) => JSON.stringify([kind, requestId]);
+function countCards(state, sessionId, callIds, delta) {
+  const own = { ...state[sessionId] };
+  for (const callId of callIds) {
+    const count4 = (own[callId] ?? 0) + delta;
+    if (count4 > 0) own[callId] = count4;
+    else delete own[callId];
+  }
+  return { ...state, [sessionId]: own };
+}
+
 // src/client/themes.js
 var THEME_KEYS = ["bg", "sidebar", "bubble", "card", "text", "user", "userText", "accent"];
 var THEMES = {
   deepseek: {
     label: "DeepSeek",
-    light: { bg: "#fafbfd", sidebar: "#f1f4f9", bubble: "#f1f4f9", card: "#ffffff", text: "#192132", user: "#e8efff", userText: "#192132", accent: "#395fea" },
-    dark: { bg: "#181b21", sidebar: "#12151a", bubble: "#242933", card: "#20242d", text: "#eef1f7", user: "#293959", userText: "#eef1f7", accent: "#91abff" }
+    light: { bg: "#fcfcfc", sidebar: "#f7f7f7", bubble: "#f0f0f2", card: "#ffffff", text: "#191919", user: "#cedcff", userText: "#141414", accent: "#405ff0" },
+    dark: { bg: "#141414", sidebar: "#1b1b1b", bubble: "#272729", card: "#1f1f1f", text: "#f3f3f3", user: "#2a406d", userText: "#f3f3f3", accent: "#91abff" }
   },
   mono: {
     label: "Mono",
@@ -11864,12 +12069,12 @@ function readable(color, surfaces, ratio2, fallback) {
 }
 var rgba = (hex, alpha) => `rgba(${[1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16)).join(",")},${alpha})`;
 function themeVars(mode, dark, accent = mode.accent) {
-  const active2 = mix(mode.card, accent, dark ? 0.2 : 0.1);
+  const active2 = mix(mode.card, accent, dark ? 0.16 : 0.075);
   const soft = mix(mode.card, mode.text, dark ? 0.05 : 0.035);
   const hover = mix(mode.card, mode.text, dark ? 0.085 : 0.06);
   const pressed = mix(mode.card, mode.text, dark ? 0.13 : 0.1);
-  const surfaces = [mode.bg, mode.sidebar, mode.card, active2, soft, hover, pressed];
-  const secondary = readable(dark ? "#b0b9ca" : "#626b79", surfaces, 4.5, mode.text);
+  const surfaces = [mode.bg, mode.sidebar, mode.card, mode.bubble, active2, soft, hover, pressed];
+  const secondary = readable(mix(mode.card, mode.text, 0.64), surfaces, 4.5, mode.text);
   const focus = readable(accent, surfaces, 3, mode.text);
   const foreground = accentInk(accent);
   const tint = foreground === "#ffffff" ? "#000000" : "#ffffff";
@@ -11885,16 +12090,16 @@ function themeVars(mode, dark, accent = mode.accent) {
     "--bt-surface-soft": soft,
     "--bt-surface-hover": hover,
     "--bt-surface-pressed": pressed,
-    "--bt-shadow-sm": dark ? "0 1px 3px rgba(0,0,0,.28)" : "0 1px 3px rgba(28,43,67,.07)",
-    "--bt-shadow-md": dark ? "0 4px 18px -4px rgba(0,0,0,.46)" : "0 4px 18px -5px rgba(28,43,67,.13),0 1px 3px rgba(28,43,67,.04)",
-    "--bt-shadow-lg": dark ? "0 16px 48px -8px rgba(0,0,0,.58)" : "0 16px 48px -8px rgba(28,43,67,.17),0 2px 6px rgba(28,43,67,.05)",
+    "--bt-shadow-sm": dark ? "0 1px 3px rgba(0,0,0,.28)" : "0 1px 3px rgba(0,0,0,.06)",
+    "--bt-shadow-md": dark ? "0 4px 18px -4px rgba(0,0,0,.46)" : "0 6px 18px -5px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.04)",
+    "--bt-shadow-lg": dark ? "0 16px 48px -8px rgba(0,0,0,.58)" : "0 16px 48px -8px rgba(0,0,0,.15),0 2px 6px rgba(0,0,0,.05)",
     "--bt-line": rgba(mode.text, 0.08),
     "--bt-line-2": rgba(mode.text, 0.15),
     "--bt-line-weak": rgba(mode.text, 0.1),
     "--bt-hover": dark ? "rgba(160,160,160,.12)" : "rgba(119,119,119,.09)",
     "--bt-active": active2,
     "--bt-focus": focus,
-    "--bt-control-edge": readable(dark ? "#909bac" : "#818a99", surfaces, 3, mode.text),
+    "--bt-control-edge": readable(mix(mode.card, mode.text, 0.5), surfaces, 3, mode.text),
     "--bt-accent-text": readable(accent, surfaces, 4.5, mode.text),
     "--bt-accent": accent,
     "--bt-accent-ink": foreground,
@@ -12015,7 +12220,7 @@ var FOUNDATION_TOKENS_CSS = `
   --bt-recording-ring:color-mix(in srgb,var(--bt-recording) 35%,transparent);
   --bt-hairline:rgba(228,228,228,.04);
   --bt-shadow-ink:#000;
-  --bt-scrim:rgba(0,0,0,.32);
+  --bt-scrim:rgba(0,0,0,.17);
   --bt-font-fallback:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   --bt-font:var(--dsw-font-family,var(--bt-font-fallback));
   --bt-font-hidden:0;
@@ -12484,9 +12689,6 @@ html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::befo
 :is(.bt-soft,.bt-input,.bt-select,.bt-icon-btn,.bt-model-trigger,.bt-main-icon-btn,.bt-main-submit):focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-soft:disabled{opacity:.6;cursor:default}
 .bt-soft:where(:enabled:hover){background:var(--bt-surface-hover);border-color:var(--bt-line-2)}
-@media(prefers-reduced-motion:no-preference){
-  body:not([data-bt-motion=quiet]) :is(.bt-soft,.bt-icon-btn,.bt-main-submit,.bt-pages button,.bt-pages-menu button,.bt-settings-item):enabled:active{scale:.968;transition-duration:80ms}
-}
 @keyframes bt-surface-enter{from{opacity:0;translate:0 5px}}
 @keyframes bt-menu-enter{from{opacity:0;translate:0 -3px;scale:.98}}
 .bt-time{display:block;text-align:center;font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);padding:6px 0}
@@ -12593,7 +12795,8 @@ html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::befo
 :is(.bt-settings-layer,.bt-mem-layer)[data-leaving]>[role=dialog]{animation:bt-dialog-sink .16s cubic-bezier(.4,0,1,1) forwards}
 @keyframes bt-dialog-rise{from{transform:translateY(12px) scale(.96)}}
 @keyframes bt-dialog-sink{to{opacity:0;transform:translateY(6px) scale(.975);filter:blur(3px)}}
-@media (prefers-reduced-motion:reduce){.bt-settings,.bt-scrim,.bt-settings-page>*{animation:bt-fade .12s ease-out!important}}
+body[data-bt-motion=quiet] :is(.bt-settings,.bt-scrim,.bt-settings-page>*,.bt-settings-head>*){animation:none!important}
+@media (prefers-reduced-motion:reduce){.bt-settings,.bt-scrim,.bt-settings-page>*{animation:none!important}}
 .bt-settings-nav{position:relative;width:198px;flex:none;padding:16px 8px;border-right:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:2px;background:var(--bt-main);box-sizing:border-box}
 .bt-settings-item{position:relative;z-index:1;display:flex;align-items:center;gap:8px;padding:6px 8px;border:0;border-radius:var(--bt-radius-input);background:none;color:var(--bt-ink-2);font:inherit;font-size:var(--bt-font-body);line-height:20px;cursor:pointer;text-align:left;transition:background-color .12s ease,color .12s ease}
 .bt-settings-item:hover{color:var(--bt-ink);background:var(--bt-hover)}
@@ -12632,7 +12835,7 @@ button.bt-set-row:hover{background:var(--bt-hover)}
 .bt-appearance .bt-select{width:216px;max-width:100%}
 .bt-appearance .bt-range{max-width:100%}
 .bt-appearance .bt-swatches{flex-wrap:wrap}
-.bt-appearance :is(button,select,input):focus-visible,.bt-appearance .bt-swatch-custom:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-appearance :is(button,select,input):focus-visible,.bt-appearance .bt-swatch-custom:focus-within{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-set-hint{font-size:var(--bt-font-small);line-height:16px;color:color-mix(in srgb,var(--bt-ink-2) 50%,var(--bt-ink-3))}
 .bt-set-control{flex:none;display:flex;align-items:center;gap:6px}
 .bt-set-places .bt-set-control{flex:0 1 auto;max-width:50%;min-width:0}
@@ -12745,14 +12948,17 @@ body[data-bt-layout=flat] .bt-tools::after{display:none}
 button:hover .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-sidebar))}
 .bt-you-wrap{display:inline-flex;padding:0}
 
-.bt-menu{position:fixed;pointer-events:auto;z-index:60;min-width:200px;padding:6px;border-radius:var(--bt-radius-card);background:var(--bt-main);border:.5px solid var(--bt-line-2);box-shadow:0 10px 20px -3px color-mix(in srgb,var(--bt-shadow-ink) 10%,transparent),0 4px 6px -4px color-mix(in srgb,var(--bt-shadow-ink) 10%,transparent),0 0 0 1px var(--bt-hairline);display:flex;flex-direction:column;gap:2px;transform-origin:var(--bt-origin,top left);animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .14s ease-out;font-family:var(--bt-font);box-sizing:border-box}
-.bt-menu button{display:flex;align-items:center;gap:4px;width:100%;min-height:30px;text-align:left;border:0;background:none;border-radius:var(--bt-radius-menu-item);padding:6px 8px;font:inherit;font-size:var(--bt-font-body);line-height:18px;color:var(--bt-ink);cursor:pointer;box-sizing:border-box}
-.bt-menu button:hover{background:var(--bt-hover)}
+.bt-menu{position:fixed;pointer-events:auto;z-index:60;min-width:200px;padding:6px;border-radius:var(--bt-radius-card);background:var(--bt-surface-raised);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-shadow-md);display:flex;flex-direction:column;gap:2px;transform-origin:var(--bt-origin,top left);animation:bt-pop-drop var(--bt-duration-enter) ${SPRING_TAP.easing},bt-veil-in var(--bt-duration-fast) ease-out;font-family:var(--bt-font);box-sizing:border-box}
+.bt-menu button{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;text-align:left;border:0;background:none;border-radius:var(--bt-radius-menu-item);padding:6px 10px;font:inherit;font-size:var(--bt-font-body);line-height:var(--bt-line-heading);color:var(--bt-ink);cursor:pointer;box-sizing:border-box}
+.bt-menu button[aria-checked=true]{background:var(--bt-active);color:var(--bt-accent-text)}
+.bt-menu button:enabled:hover{background:var(--bt-surface-hover)}
+.bt-menu button:enabled:active{background:var(--bt-surface-pressed)}
+.bt-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-menu button svg{flex:none;width:16px;height:16px;margin:0 1px}
 .bt-menu .bt-danger{color:var(--bt-danger)}
 .bt-menu-sep{height:.5px;flex:none;background:var(--bt-line-2);margin:4px 8px}
 .bt-menu-up{--bt-origin:bottom left;animation-name:bt-pop-lift,bt-veil-in}
-.bt-menu[data-leaving]{pointer-events:none;animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards}
+.bt-menu[data-leaving]{pointer-events:none;animation:bt-pop-out var(--bt-duration-fast) ease-in forwards}
 .bt-menu-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-menu-hint{flex:none;color:var(--bt-ink-3);font-size:var(--bt-font-small);font-variant-numeric:tabular-nums}
 .bt-palette-layer{position:fixed;inset:var(--dsh-frame-chrome-top,0px) 0 0;z-index:70;pointer-events:auto;font-family:var(--bt-font)}
@@ -12799,10 +13005,11 @@ button:hover .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-side
    already has. */
 @keyframes bt-pop-drop{from{translate:0 -4px;scale:.96}}
 @keyframes bt-pop-lift{from{translate:0 4px;scale:.96}}
-@keyframes bt-pop-out{to{opacity:0;scale:.97;filter:blur(2px)}}
+@keyframes bt-pop-out{to{opacity:0;scale:.97}}
 @keyframes bt-veil-in{from{opacity:0;filter:blur(6px)}}
 @keyframes bt-check-pop{from{opacity:0;scale:.4}}
-@media (prefers-reduced-motion:reduce){.bt-menu,.bt-avedit,.bt-react-strip{animation:bt-fade .1s ease-out}.bt-react-strip button,.bt-q-check,.bt-color[aria-pressed=true] span{animation:none}}
+body[data-bt-motion=quiet] .bt-menu{animation:none}
+@media (prefers-reduced-motion:reduce){.bt-avedit,.bt-react-strip{animation:bt-fade .1s ease-out}.bt-menu,.bt-menu[data-leaving],.bt-react-strip button,.bt-q-check,.bt-color[aria-pressed=true] span{animation:none}}
 .bt-brand:hover{background:var(--bt-hover)}
 .bt-drop-list{position:relative;display:flex;flex-direction:column;gap:2px}
 .bt-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
@@ -12843,13 +13050,13 @@ body[data-ds-dark-theme] .bt-theme-chip i{background:var(--da)}
 .bt-range input::-moz-range-track{height:4px;border-radius:var(--bt-radius-pill);background:linear-gradient(to right,var(--bt-accent) var(--bt-fill),var(--bt-active) var(--bt-fill))}
 .bt-range input::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:16px;height:16px;margin-top:-6px;border:0;border-radius:var(--bt-radius-round);corner-shape:round;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 1px 3px color-mix(in srgb,var(--bt-shadow-ink) 8%,transparent);transition:${spring(SPRING_TAP, "scale")}}
 .bt-range input::-moz-range-thumb{width:16px;height:16px;border:0;border-radius:var(--bt-radius-round);background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 1px 3px color-mix(in srgb,var(--bt-shadow-ink) 8%,transparent)}
-.bt-range input:active::-webkit-slider-thumb{scale:1.15}
-.bt-range input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:var(--bt-radius-pill)}
+@media(prefers-reduced-motion:no-preference){body:not([data-bt-motion=quiet]) .bt-range input:active::-webkit-slider-thumb{scale:1.15}}
+.bt-range input:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px;border-radius:var(--bt-radius-pill)}
 .bt-range output{flex:none;width:38px;text-align:right;font-size:var(--bt-font-body);color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
-.bt-seg button{position:relative;z-index:1;flex:1;height:30px;border:0;border-radius:var(--bt-radius-input);background:none;font:inherit;font-size:var(--bt-font-body);color:var(--bt-ink-2);cursor:pointer;transition:background-color .15s ease,color .15s ease,box-shadow .15s ease,${spring(SPRING_TAP, "scale")}}
+.bt-seg button{position:relative;z-index:1;flex:1;height:30px;border:0;border-radius:var(--bt-radius-input);background:none;font:inherit;font-size:var(--bt-font-body);color:var(--bt-ink-2);cursor:pointer}
 .bt-seg button[aria-pressed=true]{background:var(--bt-card);color:var(--bt-ink);box-shadow:0 1px 3px color-mix(in srgb,var(--bt-shadow-ink) 8%,transparent)}
 .bt-seg button:disabled{opacity:.4;cursor:default}
-.bt-seg button:active:not(:disabled){scale:.96}
+.bt-seg button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-seg>.bt-thumb{top:2px;bottom:2px;border-radius:var(--bt-radius-input);background:var(--bt-card);box-shadow:0 1px 3px color-mix(in srgb,var(--bt-shadow-ink) 8%,transparent)}
 .bt-seg[data-glide] button[aria-pressed=true]{background:transparent;box-shadow:none}
 @keyframes bt-rise{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
@@ -12941,7 +13148,7 @@ body[data-ds-dark-theme] .bt-theme-chip i{background:var(--da)}
 @media (max-width:640px){.bt-mem{width:100vw;height:100%;border-radius:var(--bt-radius-none);border:0}.bt-mem-body{padding:18px 18px 20px}.bt-mem-foot{padding:8px 12px 12px}}
 @media (prefers-reduced-motion:reduce){.bt-mem,.bt-mem-scrim,.bt-mem-summary>*,.bt-mem-empty,.bt-mem-reply,.bt-mem-skel-block span,.bt-mem-entries,.bt-mem-send>*,.bt-mem-changes li svg{animation:none}}
 
-.bt-thumb{position:absolute;left:0;top:0;z-index:0;pointer-events:none;transition:opacity .14s ease}
+.bt-thumb{position:absolute;left:0;top:0;z-index:0;pointer-events:none;transition:opacity var(--bt-duration-fast) ease}
 .bt-thumb[data-hidden]{opacity:0}
 [data-morph]{overflow:hidden!important}
 .bt-veil{animation:bt-veil-in .22s ease-out}
@@ -12957,9 +13164,14 @@ body[data-ds-dark-theme] .bt-theme-chip i{background:var(--da)}
 .bt-panel-view>.bt-drawer-body[data-move=tab]{animation:bt-veil-in .2s ease-out}
 .bt-drawer-name-input{animation:bt-veil-in .16s ease-out}
 .bt-pop-in{display:inline-flex;animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
-:is(.bt-soft,.bt-send,.bt-icon-btn,.bt-settings-close,.bt-mini,.bt-tab,.bt-nc-send,.bt-avedit-tab,.bt-shape,.bt-pick,.bt-swatch,.bt-palette-clear){transition:background-color .12s ease,color .12s ease,border-color .12s ease,opacity .12s ease,${spring(SPRING_TAP, "scale")}}
-:is(.bt-icon-btn,.bt-settings-close,.bt-nc-send,.bt-shape,.bt-swatch,.bt-color,.bt-x,.bt-q-x,.bt-palette-clear):active:not(:disabled){scale:.9}
-:is(.bt-soft,.bt-send,.bt-mini,.bt-tab,.bt-avedit-tab,.bt-pick,.bt-q-submit,.bt-q-btn):active:not(:disabled){scale:.96}
+:is(.bt-soft,.bt-send,.bt-icon-btn,.bt-settings-close,.bt-mini,.bt-tab,.bt-nc-send,.bt-avedit-tab,.bt-shape,.bt-pick,.bt-swatch,.bt-palette-clear,.bt-seg button,.bt-primary,.bt-bs-danger,.bt-menu button,.bt-choice-trigger){
+  transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast),border-color var(--bt-duration-fast),opacity var(--bt-duration-fast),scale var(--bt-duration-base) ${SPRING_TAP.easing};
+}
+@media (prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) :is(.bt-soft,.bt-send,.bt-mini,.bt-tab,.bt-avedit-tab,.bt-pick,.bt-q-submit,.bt-q-btn,.bt-seg button,.bt-primary,.bt-bs-danger):enabled:active:not([aria-disabled=true],[aria-busy=true]){scale:.96;transition-duration:var(--bt-duration-fast)}
+  body:not([data-bt-motion=quiet]) :is(.bt-icon-btn,.bt-settings-close,.bt-nc-send,.bt-shape,.bt-swatch,.bt-color,.bt-x,.bt-q-x,.bt-palette-clear,.bt-main-submit):enabled:active:not([aria-disabled=true],[aria-busy=true]){scale:.9;transition-duration:var(--bt-duration-fast)}
+  body:not([data-bt-motion=quiet]) :is(.bt-pages button,.bt-pages-menu button,.bt-settings-item,.bt-menu button,.bt-choice-trigger):enabled:active:not([aria-disabled=true],[aria-busy=true]){scale:.988;transition-duration:var(--bt-duration-fast)}
+}
 @media (prefers-reduced-motion:reduce){.bt-thumb{transition:none}.bt-panel-view>[data-move],.bt-drawer-name-input,.bt-veil,.bt-pop-in,.bt-token,.bt-drop,.bt-newchat,.bt-option-hint,.bt-connector-form,.bt-settings-head>*{animation:none}}
 /* Phone-width viewports: the settings dialog takes the whole screen, its page
    list becomes a horizontal strip across the top, and fixed-width pages wrap
@@ -13242,7 +13454,7 @@ function installCompiledStyles(text, tag) {
 }
 
 // src/client/appearance.js
-var import_react9 = require("react");
+var import_react10 = require("react");
 var STORAGE_KEY = "ds-superagent:appearance";
 var CONTENT_SIZE = { min: 12, max: 18 };
 var MODE_LABELS = { light: "Light mode", dark: "Dark mode", system: "Follow system" };
@@ -13280,6 +13492,7 @@ function setAppearance(patch) {
 function installAppearance(hostTheme) {
   mountedTheme = hostTheme;
   appearance.set(readAppearance(() => window.localStorage.getItem(STORAGE_KEY)));
+  const controls = installStyles(PERSONAL_SETTINGS_CSS, "personal-settings");
   const style = installStyles("", "appearance");
   const body = document.body;
   const previousMotion = body.getAttribute("data-bt-motion");
@@ -13310,6 +13523,7 @@ function installAppearance(hostTheme) {
     stop();
     stopRegistry();
     window.removeEventListener("storage", syncStorage);
+    controls.remove();
     style.remove();
     if (previousMotion === null) body.removeAttribute("data-bt-motion");
     else body.setAttribute("data-bt-motion", previousMotion);
@@ -13318,40 +13532,102 @@ function installAppearance(hostTheme) {
   };
 }
 function AppearanceRow({ label: label2, children }) {
-  return (0, import_react9.createElement)(
+  return (0, import_react10.createElement)(
     "div",
     { className: "bt-set-row" },
-    (0, import_react9.createElement)("div", { className: "bt-set-copy" }, (0, import_react9.createElement)("span", { className: "bt-set-label" }, label2)),
+    (0, import_react10.createElement)("div", { className: "bt-set-copy" }, (0, import_react10.createElement)("span", { className: "bt-set-label" }, label2)),
     children
   );
 }
 function useHostTheme(ctx) {
   const service2 = ctx.get("theme");
-  const subscribe = (0, import_react9.useCallback)((listener) => ctx.on("theme/change", listener), [ctx]);
-  const getSnapshot = (0, import_react9.useCallback)(() => service2.getTheme(), [service2]);
-  return [service2, (0, import_react9.useSyncExternalStore)(subscribe, getSnapshot)];
+  const subscribe = (0, import_react10.useCallback)((listener) => ctx.on("theme/change", listener), [ctx]);
+  const getSnapshot = (0, import_react10.useCallback)(() => service2.getTheme(), [service2]);
+  return [service2, (0, import_react10.useSyncExternalStore)(subscribe, getSnapshot)];
 }
-function ChoiceRow({ label: label2, value, labels: labels6, onChange }) {
-  return (0, import_react9.createElement)(AppearanceRow, { label: label2 }, (0, import_react9.createElement)(
+function ChoiceRow({ label: label2, value, labels: labels6, onChange, target }) {
+  return (0, import_react10.createElement)(AppearanceRow, { label: label2 }, (0, import_react10.createElement)(
     Segmented,
     { label: label2, value },
-    Object.entries(labels6).map(([id, text]) => (0, import_react9.createElement)("button", {
+    Object.entries(labels6).map(([id, text]) => (0, import_react10.createElement)("button", {
       key: id,
       type: "button",
       "data-choice": id,
       "aria-pressed": value === id,
+      "data-settings-target": value === id ? target : void 0,
       onClick: () => onChange(id)
     }, t(text)))
   ));
+}
+function AppearancePreview({ size }) {
+  return (0, import_react10.createElement)(
+    "div",
+    { className: "bt-look-preview", role: "group", "aria-label": t("Preview") },
+    (0, import_react10.createElement)(
+      "div",
+      { className: "bt-look-roles", "aria-hidden": true },
+      ROLE_IDS.map((id) => (0, import_react10.createElement)(
+        "span",
+        { key: id },
+        (0, import_react10.createElement)(BotMark, { size: 24, look: id === "main" ? MAIN_LOOK : void 0, bot: { id, color: id === "router" ? "cyan" : void 0 } }),
+        roleName(id)
+      ))
+    ),
+    (0, import_react10.createElement)(
+      "div",
+      { className: "bt-look-dialogue", style: { fontSize: size } },
+      (0, import_react10.createElement)("div", { className: "bt-look-user" }, t("Make a mobile preview of the album.")),
+      (0, import_react10.createElement)("div", { className: "bt-look-reply" }, (0, import_react10.createElement)("strong", null, roleName("main")), t("The preview is ready. I kept the original page order.")),
+      (0, import_react10.createElement)(
+        "div",
+        { className: "bt-look-delivery" },
+        (0, import_react10.createElement)(BotMark, { bot: { id: "worker" }, size: 20 }),
+        t("Winter album.pdf"),
+        (0, import_react10.createElement)("span", null, t("Ready for review"))
+      )
+    )
+  );
+}
+function ThemeSamples({ themes, selected, onChange }) {
+  return (0, import_react10.createElement)(
+    "div",
+    { className: "bt-theme-samples", role: "group", "aria-label": t("Theme") },
+    Object.entries(themes).map(([id, theme]) => (0, import_react10.createElement)(
+      "button",
+      {
+        key: id,
+        type: "button",
+        "aria-pressed": id === selected,
+        "data-theme-id": id,
+        onClick: () => onChange(id)
+      },
+      ["light", "dark"].map((mode) => {
+        const palette = theme[mode];
+        return (0, import_react10.createElement)(
+          "span",
+          {
+            key: mode,
+            "aria-hidden": true,
+            className: "bt-theme-sample",
+            "data-mode": mode,
+            style: { background: palette.bg, borderInlineStartColor: palette.sidebar }
+          },
+          (0, import_react10.createElement)("span", { style: { background: palette.bubble } }),
+          (0, import_react10.createElement)("span", { style: { background: palette.accent } })
+        );
+      }),
+      (0, import_react10.createElement)("span", { className: "bt-theme-caption" }, t(theme.label), id === selected && (0, import_react10.createElement)(CheckIcon))
+    ))
+  );
 }
 function FontSizeRow({ service: service2, size }) {
   const { min, max } = CONTENT_SIZE;
   const value = Math.max(min, Math.min(max, size));
   const label2 = t("Content font size");
-  return (0, import_react9.createElement)(AppearanceRow, { label: label2 }, (0, import_react9.createElement)(
+  return (0, import_react10.createElement)(AppearanceRow, { label: label2 }, (0, import_react10.createElement)(
     "div",
     { className: "bt-range", style: { "--bt-fill": `${(value - min) / (max - min) * 100}%` } },
-    (0, import_react9.createElement)("input", {
+    (0, import_react10.createElement)("input", {
       type: "range",
       min,
       max,
@@ -13361,17 +13637,17 @@ function FontSizeRow({ service: service2, size }) {
       "aria-valuetext": `${size}px`,
       onChange: (event) => service2.setFontSize("text", Number(event.target.value))
     }),
-    (0, import_react9.createElement)("output", null, `${size}px`)
+    (0, import_react10.createElement)("output", null, `${size}px`)
   ));
 }
 function NotificationSettings() {
-  const enabled = (0, import_react9.useSyncExternalStore)(subscribeNotifications, () => notificationPreferences().enabled);
-  const results2 = (0, import_react9.useSyncExternalStore)(subscribeNotifications, () => notificationPreferences().importantResults);
-  const [failed, setFailed] = (0, import_react9.useState)(false);
-  const toggle = (name2, label2, checked, disabled = false) => (0, import_react9.createElement)(
+  const enabled = (0, import_react10.useSyncExternalStore)(subscribeNotifications, () => notificationPreferences().enabled);
+  const results2 = (0, import_react10.useSyncExternalStore)(subscribeNotifications, () => notificationPreferences().importantResults);
+  const [failed, setFailed] = (0, import_react10.useState)(false);
+  const toggle = (name2, label2, checked, disabled = false) => (0, import_react10.createElement)(
     AppearanceRow,
     { label: label2 },
-    (0, import_react9.createElement)("input", {
+    (0, import_react10.createElement)("input", {
       type: "checkbox",
       role: "switch",
       "aria-label": label2,
@@ -13380,27 +13656,28 @@ function NotificationSettings() {
       onChange: (event) => setFailed(!saveNotificationPreference(name2, event.target.checked))
     })
   );
-  return (0, import_react9.createElement)(
+  return (0, import_react10.createElement)(
     "div",
     { className: "bt-set-card" },
     toggle("enabled", t("Decision and authorization notifications"), enabled),
     toggle("importantResults", t("Notify me about results awaiting my review"), results2, !enabled),
-    failed && (0, import_react9.createElement)("p", { role: "alert" }, t("Could not save notification preferences."))
+    failed && (0, import_react10.createElement)("p", { role: "alert" }, t("Could not save notification preferences."))
   );
 }
 function AppearanceSettings({ ctx }) {
   const [hostTheme, hostSnapshot] = useHostTheme(ctx);
   const locale = ctx.get("locale");
-  const subscribeLocale = (0, import_react9.useCallback)((listener) => ctx.on("locale/change", listener), [ctx]);
-  const activeLocale = (0, import_react9.useCallback)(() => locale?.getLocale?.().active ?? "", [locale]);
-  const language2 = (0, import_react9.useSyncExternalStore)(subscribeLocale, activeLocale);
+  const subscribeLocale = (0, import_react10.useCallback)((listener) => ctx.on("locale/change", listener), [ctx]);
+  const activeLocale = (0, import_react10.useCallback)(() => locale?.getLocale?.().active ?? "", [locale]);
+  const language2 = (0, import_react10.useSyncExternalStore)(subscribeLocale, activeLocale);
   const languages = locale?.getLocale?.();
-  const prefs = (0, import_react9.useSyncExternalStore)(appearance.subscribe, appearance.getSnapshot);
-  (0, import_react9.useSyncExternalStore)(registry.subscribe, registry.getSnapshot);
+  const prefs = (0, import_react10.useSyncExternalStore)(appearance.subscribe, appearance.getSnapshot);
+  (0, import_react10.useSyncExternalStore)(registry.subscribe, registry.getSnapshot);
   const themes = allThemes();
   const theme = Object.hasOwn(themes, prefs.theme) ? prefs.theme : DEFAULTS.theme;
+  const selectTheme = (id) => setAppearance({ theme: id });
   const custom = prefs.accent !== null && !ACCENT_INKS.some((ink) => INKS[ink][0] === prefs.accent);
-  const accentButton = (color, label2, ink) => (0, import_react9.createElement)("button", {
+  const accentButton = (color, label2, ink) => (0, import_react10.createElement)("button", {
     key: label2,
     type: "button",
     className: ink ? "bt-swatch" : "bt-swatch bt-swatch-default",
@@ -13410,37 +13687,31 @@ function AppearanceSettings({ ctx }) {
     style: ink ? { background: inkFill(ink) } : void 0,
     onClick: () => setAppearance({ accent: color })
   });
-  return (0, import_react9.createElement)(
+  return (0, import_react10.createElement)(
     "section",
     { className: "bt-set-section bt-appearance" },
-    (0, import_react9.createElement)("h3", null, t("Display appearance")),
-    (0, import_react9.createElement)(
+    (0, import_react10.createElement)(AppearancePreview, { size: hostSnapshot.fontSizes.text }),
+    (0, import_react10.createElement)(
       "div",
       { className: "bt-set-card" },
-      languages?.locales?.length && locale.setLocale ? (0, import_react9.createElement)(AppearanceRow, { label: t("Language") }, (0, import_react9.createElement)(MenuSelect, {
-        "data-choice": "language",
-        label: t("Language"),
-        value: language2,
-        onChange: (id) => locale.setLocale(id),
-        options: languages.locales.map(({ id, label: label2 }) => ({ value: id, label: label2 ?? id, lang: id }))
-      })) : null,
-      (0, import_react9.createElement)(ChoiceRow, { label: t("Color mode"), value: hostSnapshot.preference, labels: MODE_LABELS, onChange: (id) => hostTheme.setTheme(id) }),
-      (0, import_react9.createElement)(AppearanceRow, { label: t("Theme") }, (0, import_react9.createElement)(MenuSelect, {
+      (0, import_react10.createElement)(ChoiceRow, { label: t("Color mode"), value: hostSnapshot.preference, labels: MODE_LABELS, onChange: (id) => hostTheme.setTheme(id) }),
+      (0, import_react10.createElement)(AppearanceRow, { label: t("Theme") }, (0, import_react10.createElement)(MenuSelect, {
         "data-choice": "theme",
         label: t("Theme"),
         value: theme,
-        onChange: (id) => setAppearance({ theme: id }),
+        onChange: selectTheme,
         options: Object.entries(themes).map(([id, palette]) => ({ value: id, label: t(palette.label) }))
       })),
-      (0, import_react9.createElement)(AppearanceRow, { label: t("Accent") }, (0, import_react9.createElement)(
+      (0, import_react10.createElement)(ThemeSamples, { themes, selected: theme, onChange: selectTheme }),
+      (0, import_react10.createElement)(AppearanceRow, { label: t("Accent") }, (0, import_react10.createElement)(
         "div",
         { className: "bt-swatches", role: "group", "aria-label": t("Accent") },
         accentButton(null, t("Theme accent")),
         ACCENT_INKS.map((ink) => accentButton(INKS[ink][0], t(ink === "deepseek" ? "DeepSeek" : ink[0].toUpperCase() + ink.slice(1)), ink)),
-        (0, import_react9.createElement)(
+        (0, import_react10.createElement)(
           "label",
           { className: "bt-swatch bt-swatch-custom", title: t("Custom accent"), "data-on": custom },
-          (0, import_react9.createElement)("input", {
+          (0, import_react10.createElement)("input", {
             type: "color",
             value: prefs.accent ?? themes[theme].light.accent,
             "aria-label": t("Custom accent"),
@@ -13448,10 +13719,24 @@ function AppearanceSettings({ ctx }) {
           })
         )
       )),
-      (0, import_react9.createElement)(ChoiceRow, { label: t("Animation"), value: prefs.motion, labels: MOTION_LABELS, onChange: (motion) => setAppearance({ motion }) }),
-      (0, import_react9.createElement)(FontSizeRow, { service: hostTheme, size: hostSnapshot.fontSizes.text })
+      (0, import_react10.createElement)(ChoiceRow, {
+        label: t("Animation"),
+        value: prefs.motion,
+        labels: MOTION_LABELS,
+        target: "animation",
+        onChange: (motion) => setAppearance({ motion })
+      }),
+      (0, import_react10.createElement)(FontSizeRow, { service: hostTheme, size: hostSnapshot.fontSizes.text }),
+      languages?.locales?.length && locale.setLocale ? (0, import_react10.createElement)(AppearanceRow, { label: t("Language") }, (0, import_react10.createElement)(MenuSelect, {
+        "data-choice": "language",
+        label: t("Language"),
+        value: language2,
+        onChange: (id) => locale.setLocale(id),
+        options: languages.locales.map(({ id, label: label2 }) => ({ value: id, label: label2 ?? id, lang: id }))
+      })) : null
     ),
-    (0, import_react9.createElement)(NotificationSettings)
+    (0, import_react10.createElement)("h3", null, t("Notifications")),
+    (0, import_react10.createElement)(NotificationSettings)
   );
 }
 
@@ -13503,7 +13788,7 @@ var productEndpoints = new Set(`
   usage-breakdown
   phone-status phone-set phone-pair phone-pair-cancel phone-remove
   capability-list capability-resolve capability-save capability-delete capability-approve capability-bind capability-policy capability-select
-  worker-profile-list worker-profile-create worker-profile-update capability-request-list
+  worker-engine-status worker-profile-list worker-profile-create worker-profile-update capability-request-list
   capability-request-review capability-request-install capability-request-verify capability-request-enable
   operation-policy-list operation-policy-save operation-policy-delete operation-authorization
   operation-approval-list operation-approval-decide operation-approval-revoke
@@ -13794,7 +14079,7 @@ function conversationSections(items, organization) {
 }
 
 // src/client/conversation-removed.js
-var import_react10 = require("react");
+var import_react11 = require("react");
 function obligationLabel(reason) {
   const label2 = {
     turn: t("Main is responding"),
@@ -13808,20 +14093,20 @@ function obligationLabel(reason) {
   return reason.title ? `${label2} · ${reason.title}` : label2;
 }
 function ArchiveNotice({ undo, onDismiss, onRestore, busy }) {
-  return (0, import_react10.createElement)(
+  return (0, import_react11.createElement)(
     "div",
     { className: "bt-archive-notice", role: "status" },
-    (0, import_react10.createElement)("span", null, t("Conversation archived")),
-    (0, import_react10.createElement)("button", { type: "button", className: "bt-soft", disabled: busy, onClick: () => onRestore(undo) }, t("Undo")),
-    (0, import_react10.createElement)("button", { type: "button", className: "bt-conversation-tool", "aria-label": t("Dismiss"), onClick: onDismiss }, (0, import_react10.createElement)(CloseIcon))
+    (0, import_react11.createElement)("span", null, t("Conversation archived")),
+    (0, import_react11.createElement)("button", { type: "button", className: "bt-soft", disabled: busy, onClick: () => onRestore(undo) }, t("Undo")),
+    (0, import_react11.createElement)("button", { type: "button", className: "bt-conversation-tool", "aria-label": t("Dismiss"), onClick: onDismiss }, (0, import_react11.createElement)(CloseIcon))
   );
 }
 function Collection({ collection, count: count4, access, revision, onRestore, title: title2, busy }) {
-  const [open, setOpen] = (0, import_react10.useState)(false);
-  const [page, setPage] = (0, import_react10.useState)(null);
-  const [error, setError] = (0, import_react10.useState)("");
-  const [loading, setLoading] = (0, import_react10.useState)(false);
-  const request = (0, import_react10.useRef)(0);
+  const [open, setOpen] = (0, import_react11.useState)(false);
+  const [page, setPage] = (0, import_react11.useState)(null);
+  const [error, setError] = (0, import_react11.useState)("");
+  const [loading, setLoading] = (0, import_react11.useState)(false);
+  const request = (0, import_react11.useRef)(0);
   const { instanceId, scope: scope2, onRevoked } = access;
   const archive = collection === "archived";
   const read = async (previous) => {
@@ -13846,17 +14131,17 @@ function Collection({ collection, count: count4, access, revision, onRestore, ti
       if (request.current === query) setLoading(false);
     }
   };
-  (0, import_react10.useEffect)(() => {
+  (0, import_react11.useEffect)(() => {
     setPage(null);
     if (open) void read();
     return () => {
       request.current++;
     };
   }, [instanceId, scope2, revision, open]);
-  return (0, import_react10.createElement)(
+  return (0, import_react11.createElement)(
     "div",
     { className: "bt-conversation-section bt-removed-section" },
-    (0, import_react10.createElement)(
+    (0, import_react11.createElement)(
       "button",
       {
         className: "bt-conversation-toggle",
@@ -13864,30 +14149,30 @@ function Collection({ collection, count: count4, access, revision, onRestore, ti
         "aria-expanded": open,
         onClick: () => setOpen((value) => !value)
       },
-      (0, import_react10.createElement)(archive ? ArchiveIcon : TrashIcon),
-      (0, import_react10.createElement)("span", null, archive ? t("Archived") : t("Trash")),
-      (0, import_react10.createElement)("small", null, count4),
-      (0, import_react10.createElement)(open ? ChevronDownIcon : ChevronRightIcon)
+      (0, import_react11.createElement)(archive ? ArchiveIcon : TrashIcon),
+      (0, import_react11.createElement)("span", null, archive ? t("Archived") : t("Trash")),
+      (0, import_react11.createElement)("small", null, count4),
+      (0, import_react11.createElement)(open ? ChevronDownIcon : ChevronRightIcon)
     ),
-    open ? (0, import_react10.createElement)(
+    open ? (0, import_react11.createElement)(
       "div",
       { "aria-busy": loading },
-      page?.items.map((item) => (0, import_react10.createElement)(
+      page?.items.map((item) => (0, import_react11.createElement)(
         "div",
         { key: item.mainId, className: "bt-conversation-tools bt-removed-row" },
-        (0, import_react10.createElement)("span", { title: title2(item) }, title2(item)),
-        (0, import_react10.createElement)("button", {
+        (0, import_react11.createElement)("span", { title: title2(item) }, title2(item)),
+        (0, import_react11.createElement)("button", {
           className: "bt-conversation-tool",
           type: "button",
           disabled: busy,
           onClick: () => onRestore(item),
           "aria-label": t("Restore “{name}”", { name: title2(item) }),
           title: t("Restore")
-        }, (0, import_react10.createElement)(ReplyIcon))
+        }, (0, import_react11.createElement)(ReplyIcon))
       )),
-      error ? (0, import_react10.createElement)("span", { role: "alert" }, error) : null,
-      loading ? (0, import_react10.createElement)("span", { role: "status" }, t("Loading…")) : null,
-      error || page?.cursor ? (0, import_react10.createElement)("button", {
+      error ? (0, import_react11.createElement)("span", { role: "alert" }, error) : null,
+      loading ? (0, import_react11.createElement)("span", { role: "status" }, t("Loading…")) : null,
+      error || page?.cursor ? (0, import_react11.createElement)("button", {
         type: "button",
         className: "bt-conversation-load",
         disabled: loading,
@@ -13899,17 +14184,17 @@ function Collection({ collection, count: count4, access, revision, onRestore, ti
 function RemovedConversations({ organization, access, onRestore, title: title2, busy }) {
   const { collections, revision } = organization;
   if (!collections?.archived && !collections?.trash) return null;
-  return (0, import_react10.createElement)("div", { className: "bt-removed" }, ["archived", "trash"].map((collection) => collections[collection] ? (0, import_react10.createElement)(Collection, { key: collection, collection, count: collections[collection], access, revision, onRestore, title: title2, busy }) : null));
+  return (0, import_react11.createElement)("div", { className: "bt-removed" }, ["archived", "trash"].map((collection) => collections[collection] ? (0, import_react11.createElement)(Collection, { key: collection, collection, count: collections[collection], access, revision, onRestore, title: title2, busy }) : null));
 }
 function RemovedAttention({ items, title: title2, onRestore, busy }) {
   if (!items?.length) return null;
-  return (0, import_react10.createElement)("div", { className: "bt-removed-attention", "aria-label": t("Needs attention") }, items.map((item) => (0, import_react10.createElement)(
+  return (0, import_react11.createElement)("div", { className: "bt-removed-attention", "aria-label": t("Needs attention") }, items.map((item) => (0, import_react11.createElement)(
     "div",
     { key: item.mainId },
-    (0, import_react10.createElement)("strong", null, title2(item)),
-    (0, import_react10.createElement)("span", null, item.collection === "trash" ? t("Trash") : t("Archived")),
-    item.reasons.map((reason, index) => (0, import_react10.createElement)("span", { key: index }, obligationLabel(reason))),
-    (0, import_react10.createElement)("button", { className: "bt-soft", type: "button", disabled: busy, onClick: () => onRestore(rowIdentity(item)) }, t("Restore"))
+    (0, import_react11.createElement)("strong", null, title2(item)),
+    (0, import_react11.createElement)("span", null, item.collection === "trash" ? t("Trash") : t("Archived")),
+    item.reasons.map((reason, index) => (0, import_react11.createElement)("span", { key: index }, obligationLabel(reason))),
+    (0, import_react11.createElement)("button", { className: "bt-soft", type: "button", disabled: busy, onClick: () => onRestore(rowIdentity(item)) }, t("Restore"))
   )));
 }
 var REMOVED_CSS = `
@@ -13927,12 +14212,12 @@ var REMOVED_CSS = `
 `;
 
 // src/client/conversation-group.js
-var import_react11 = require("react");
+var import_react12 = require("react");
 var import_react_dom2 = require("react-dom");
 function GroupEditor({ group, onSave, onCancel, disabled }) {
-  const input = (0, import_react11.useRef)(null);
-  const [name2, setName] = (0, import_react11.useState)(group?.name ?? "");
-  (0, import_react11.useLayoutEffect)(() => {
+  const input = (0, import_react12.useRef)(null);
+  const [name2, setName] = (0, import_react12.useState)(group?.name ?? "");
+  (0, import_react12.useLayoutEffect)(() => {
     input.current.select();
     input.current.focus();
   }, []);
@@ -13940,7 +14225,7 @@ function GroupEditor({ group, onSave, onCancel, disabled }) {
   const save = () => {
     if (!disabled && valid) onSave(group ? { action: "rename", groupId: group.id, name: name2 } : { action: "create", name: name2 });
   };
-  return (0, import_react11.createElement)(
+  return (0, import_react12.createElement)(
     "div",
     { className: "bt-conversation-edit", onKeyDown: (event) => {
       event.stopPropagation();
@@ -13954,7 +14239,7 @@ function GroupEditor({ group, onSave, onCancel, disabled }) {
         save();
       }
     } },
-    (0, import_react11.createElement)("input", {
+    (0, import_react12.createElement)("input", {
       ref: input,
       value: name2,
       readOnly: disabled,
@@ -13962,37 +14247,37 @@ function GroupEditor({ group, onSave, onCancel, disabled }) {
       placeholder: t("Conversation group name"),
       onChange: (event) => setName(event.target.value)
     }),
-    (0, import_react11.createElement)("button", {
+    (0, import_react12.createElement)("button", {
       type: "button",
       className: "bt-conversation-tool",
       "aria-label": t("Save"),
       title: t("Save"),
       disabled: disabled || !valid,
       onClick: save
-    }, (0, import_react11.createElement)(CheckIcon)),
-    (0, import_react11.createElement)("button", {
+    }, (0, import_react12.createElement)(CheckIcon)),
+    (0, import_react12.createElement)("button", {
       type: "button",
       className: "bt-conversation-tool",
       "aria-label": t("Cancel"),
       title: t("Cancel"),
       disabled,
       onClick: onCancel
-    }, (0, import_react11.createElement)(CloseIcon)),
-    Array.from(name2).length > 80 ? (0, import_react11.createElement)("span", { role: "alert" }, t("Use up to 80 characters.")) : null
+    }, (0, import_react12.createElement)(CloseIcon)),
+    Array.from(name2).length > 80 ? (0, import_react12.createElement)("span", { role: "alert" }, t("Use up to 80 characters.")) : null
   );
 }
 function DeleteGroup({ group, conversation, container, cancel, confirm }) {
-  const title2 = (0, import_react11.useId)();
-  const text = (0, import_react11.useId)();
-  const dialog = (0, import_react11.useRef)(null);
-  (0, import_react11.useLayoutEffect)(() => {
+  const title2 = (0, import_react12.useId)();
+  const text = (0, import_react12.useId)();
+  const dialog = (0, import_react12.useRef)(null);
+  (0, import_react12.useLayoutEffect)(() => {
     const node = dialog.current;
     if (node.showModal) node.showModal();
     else node.open = true;
     node.querySelector("button").focus();
     return () => node.close?.();
   }, []);
-  return (0, import_react_dom2.createPortal)((0, import_react11.createElement)(
+  return (0, import_react_dom2.createPortal)((0, import_react12.createElement)(
     "dialog",
     {
       ref: dialog,
@@ -14011,25 +14296,25 @@ function DeleteGroup({ group, conversation, container, cancel, confirm }) {
         }
       }
     },
-    (0, import_react11.createElement)("strong", { id: title2 }, conversation ? t("Move “{name}” to Trash?", { name: conversation.name }) : t("Delete “{name}”?", { name: group.name })),
-    (0, import_react11.createElement)("p", { id: text }, conversation ? t("You can restore this conversation and its history from Trash.") : group.count === 1 ? t("1 conversation will move to Ungrouped. Its work stays attached.") : t("{count} conversations will move to Ungrouped. Their work stays attached.", { count: group.count })),
-    (0, import_react11.createElement)(
+    (0, import_react12.createElement)("strong", { id: title2 }, conversation ? t("Move “{name}” to Trash?", { name: conversation.name }) : t("Delete “{name}”?", { name: group.name })),
+    (0, import_react12.createElement)("p", { id: text }, conversation ? t("You can restore this conversation and its history from Trash.") : group.count === 1 ? t("1 conversation will move to Ungrouped. Its work stays attached.") : t("{count} conversations will move to Ungrouped. Their work stays attached.", { count: group.count })),
+    (0, import_react12.createElement)(
       "div",
       null,
-      (0, import_react11.createElement)("button", { className: "bt-soft", type: "button", onClick: cancel }, t("Cancel")),
-      (0, import_react11.createElement)("button", { className: "bt-soft bt-danger", type: "button", onClick: confirm }, conversation ? t("Move to Trash") : t("Delete conversation group"))
+      (0, import_react12.createElement)("button", { className: "bt-soft", type: "button", onClick: cancel }, t("Cancel")),
+      (0, import_react12.createElement)("button", { className: "bt-soft bt-danger", type: "button", onClick: confirm }, conversation ? t("Move to Trash") : t("Delete conversation group"))
     )
   ), container);
 }
 function useOrganizationActions(organization, items, onOrganize, root, onInspect) {
-  const [pending, setPending] = (0, import_react11.useState)(false);
-  const [review, setReview] = (0, import_react11.useState)(null);
-  const [edit, setEdit] = (0, import_react11.useState)(null);
-  const [deleting, setDeleting] = (0, import_react11.useState)(null);
-  const focus = (0, import_react11.useRef)(null);
-  const lock = (0, import_react11.useRef)(false);
-  const feedback = (0, import_react11.useRef)(null);
-  (0, import_react11.useLayoutEffect)(() => {
+  const [pending, setPending] = (0, import_react12.useState)(false);
+  const [review, setReview] = (0, import_react12.useState)(null);
+  const [edit, setEdit] = (0, import_react12.useState)(null);
+  const [deleting, setDeleting] = (0, import_react12.useState)(null);
+  const focus = (0, import_react12.useRef)(null);
+  const lock = (0, import_react12.useRef)(false);
+  const feedback = (0, import_react12.useRef)(null);
+  (0, import_react12.useLayoutEffect)(() => {
     if (pending || deleting) return;
     if (review) {
       feedback.current?.focus();
@@ -14132,7 +14417,7 @@ function useOrganizationActions(organization, items, onOrganize, root, onInspect
     if (edit) setEdit({ ...edit, revision: organization.revision });
     setReview(null);
   };
-  const feedbackView = review ? (0, import_react11.createElement)(
+  const feedbackView = review ? (0, import_react12.createElement)(
     "div",
     {
       className: "bt-conversation-review",
@@ -14144,8 +14429,8 @@ function useOrganizationActions(organization, items, onOrganize, root, onInspect
         }
       }
     },
-    (0, import_react11.createElement)("span", null, review.reasons ? t("Resolve these items first.") : review.conflict ? t("Conversations changed. Review the latest list before applying “{action}”.", { action: review.label }) : review.error),
-    review.reasons?.map((reason, index) => (0, import_react11.createElement)("button", {
+    (0, import_react12.createElement)("span", null, review.reasons ? t("Resolve these items first.") : review.conflict ? t("Conversations changed. Review the latest list before applying “{action}”.", { action: review.label }) : review.error),
+    review.reasons?.map((reason, index) => (0, import_react12.createElement)("button", {
       type: "button",
       key: index,
       className: "bt-obligation-link",
@@ -14154,14 +14439,14 @@ function useOrganizationActions(organization, items, onOrganize, root, onInspect
         onInspect(review.command.conversationId, reason);
       }
     }, obligationLabel(reason))),
-    (0, import_react11.createElement)(
+    (0, import_react12.createElement)(
       "div",
       null,
-      (0, import_react11.createElement)("button", { type: "button", className: "bt-soft", ref: feedback, onClick: retry }, review.conflict ? t("Review and apply") : t("Retry")),
-      (0, import_react11.createElement)("button", { type: "button", className: "bt-soft", onClick: dismiss }, t("Cancel"))
+      (0, import_react12.createElement)("button", { type: "button", className: "bt-soft", ref: feedback, onClick: retry }, review.conflict ? t("Review and apply") : t("Retry")),
+      (0, import_react12.createElement)("button", { type: "button", className: "bt-soft", onClick: dismiss }, t("Cancel"))
     )
   ) : null;
-  const dialog = deleting ? (0, import_react11.createElement)(DeleteGroup, { ...deleting, cancel: cancelDelete, confirm: confirmDelete }) : null;
+  const dialog = deleting ? (0, import_react12.createElement)(DeleteGroup, { ...deleting, cancel: cancelDelete, confirm: confirmDelete }) : null;
   return {
     pending,
     blocked: Boolean(pending || review || deleting),
@@ -14319,27 +14604,27 @@ async function exportConversation({ call: call2, target, signal, format: format3
 }
 
 // src/client/conversation-actions.js
-var import_react12 = require("react");
+var import_react13 = require("react");
 var menuItem = { type: "button", role: "menuitem", tabIndex: -1 };
 function ConversationActions({ item, access, open, close, children, removal }) {
-  if (!access) return (0, import_react12.createElement)(import_react12.Fragment, null, children, removal);
-  return (0, import_react12.createElement)(ReadableActions, { item, access, open, close, removal }, children);
+  if (!access) return (0, import_react13.createElement)(import_react13.Fragment, null, children, removal);
+  return (0, import_react13.createElement)(ReadableActions, { item, access, open, close, removal }, children);
 }
 function ReadableActions({ item, access, open, close, children, removal }) {
   const { instanceId, scope: scope2, remote, offerDownload: offerDownload2, onRevoked } = access;
   const { conversationId, mainId } = item;
   const target = { instanceId, scope: scope2, conversationId, mainId };
   const directory = !remote && window.dsSuperagentApp?.conversationDirectory;
-  const directoryButton = (0, import_react12.useRef)(null);
-  const [reachable, setReachable] = (0, import_react12.useState)(null);
-  const [feedback, setFeedback] = (0, import_react12.useState)("");
-  const [exporting, setExporting] = (0, import_react12.useState)(false);
-  const operation = (0, import_react12.useRef)(null);
-  const cancelButton = (0, import_react12.useRef)(null);
-  const retry = (0, import_react12.useRef)(null);
-  const markdown2 = (0, import_react12.useRef)(null);
-  const json = (0, import_react12.useRef)(null);
-  (0, import_react12.useLayoutEffect)(() => {
+  const directoryButton = (0, import_react13.useRef)(null);
+  const [reachable, setReachable] = (0, import_react13.useState)(null);
+  const [feedback, setFeedback] = (0, import_react13.useState)("");
+  const [exporting, setExporting] = (0, import_react13.useState)(false);
+  const operation = (0, import_react13.useRef)(null);
+  const cancelButton = (0, import_react13.useRef)(null);
+  const retry = (0, import_react13.useRef)(null);
+  const markdown2 = (0, import_react13.useRef)(null);
+  const json = (0, import_react13.useRef)(null);
+  (0, import_react13.useLayoutEffect)(() => {
     if (!open) return;
     const probe = new AbortController();
     setFeedback("");
@@ -14353,7 +14638,7 @@ function ReadableActions({ item, access, open, close, children, removal }) {
       retry.current = null;
     };
   }, [open, instanceId, scope2, conversationId, mainId, directory]);
-  (0, import_react12.useLayoutEffect)(() => {
+  (0, import_react13.useLayoutEffect)(() => {
     if (exporting) cancelButton.current?.focus();
     else if (retry.current) {
       retry.current.current?.focus();
@@ -14411,27 +14696,27 @@ function ReadableActions({ item, access, open, close, children, removal }) {
       }
     }
   };
-  if (exporting) return (0, import_react12.createElement)(
-    import_react12.Fragment,
+  if (exporting) return (0, import_react13.createElement)(
+    import_react13.Fragment,
     null,
-    (0, import_react12.createElement)("div", { className: "bt-conversation-note", role: "status" }, t("Exporting conversation…")),
-    (0, import_react12.createElement)("button", { ...menuItem, ref: cancelButton, onClick: () => {
+    (0, import_react13.createElement)("div", { className: "bt-conversation-note", role: "status" }, t("Exporting conversation…")),
+    (0, import_react13.createElement)("button", { ...menuItem, ref: cancelButton, onClick: () => {
       operation.current?.abort();
       operation.current = null;
       setExporting(false);
       setFeedback(t("Export cancelled."));
-    } }, (0, import_react12.createElement)(CloseIcon), t("Cancel export"))
+    } }, (0, import_react13.createElement)(CloseIcon), t("Cancel export"))
   );
   const notice = remote ? t("This directory is on the remote Host.") : !directory ? t("Open directories in the desktop app.") : reachable === false ? t("Unavailable work directory") : null;
-  return (0, import_react12.createElement)(
-    import_react12.Fragment,
+  return (0, import_react13.createElement)(
+    import_react13.Fragment,
     null,
     children,
-    reachable ? (0, import_react12.createElement)("button", { ...menuItem, ref: directoryButton, onClick: () => run2("directory") }, (0, import_react12.createElement)(FolderIcon), t("Open work directory")) : null,
-    (0, import_react12.createElement)("button", { ...menuItem, ref: markdown2, onClick: () => run2("md") }, (0, import_react12.createElement)(DownloadIcon), t("Export as Markdown")),
-    (0, import_react12.createElement)("button", { ...menuItem, ref: json, onClick: () => run2("json") }, (0, import_react12.createElement)(DownloadIcon), t("Export as JSON")),
-    (0, import_react12.createElement)("button", { ...menuItem, onClick: () => run2("copy") }, (0, import_react12.createElement)(CopyIcon), t("Copy conversation ID")),
-    (0, import_react12.createElement)("div", { className: "bt-conversation-note", role: "status" }, feedback || notice),
+    reachable ? (0, import_react13.createElement)("button", { ...menuItem, ref: directoryButton, onClick: () => run2("directory") }, (0, import_react13.createElement)(FolderIcon), t("Open work directory")) : null,
+    (0, import_react13.createElement)("button", { ...menuItem, ref: markdown2, onClick: () => run2("md") }, (0, import_react13.createElement)(DownloadIcon), t("Export as Markdown")),
+    (0, import_react13.createElement)("button", { ...menuItem, ref: json, onClick: () => run2("json") }, (0, import_react13.createElement)(DownloadIcon), t("Export as JSON")),
+    (0, import_react13.createElement)("button", { ...menuItem, onClick: () => run2("copy") }, (0, import_react13.createElement)(CopyIcon), t("Copy conversation ID")),
+    (0, import_react13.createElement)("div", { className: "bt-conversation-note", role: "status" }, feedback || notice),
     removal
   );
 }
@@ -14441,7 +14726,7 @@ var CONVERSATION_ACTIONS_CSS = `
 `;
 
 // src/client/conversation-fork.js
-var import_react13 = require("react");
+var import_react14 = require("react");
 var import_react_dom3 = require("react-dom");
 var canFork = (state) => Boolean(state.binding && state.conversationScope && (!state.connection?.connected || state.connection.capabilities?.includes("command")));
 function nativeForkMessage(state, entries, ids, turn) {
@@ -14510,9 +14795,9 @@ function createConversationFork({ view, currentEpoch, selectConversation, clearR
   };
 }
 function ConversationForkAction({ item, message, onFork, close }) {
-  const [pending, setPending] = (0, import_react13.useState)(false);
-  const [failure, setFailure] = (0, import_react13.useState)(false);
-  const [unavailable12, setUnavailable] = (0, import_react13.useState)(null);
+  const [pending, setPending] = (0, import_react14.useState)(false);
+  const [failure, setFailure] = (0, import_react14.useState)(false);
+  const [unavailable12, setUnavailable] = (0, import_react14.useState)(null);
   const execute = async () => {
     if (pending) return;
     setPending(true);
@@ -14531,10 +14816,10 @@ function ConversationForkAction({ item, message, onFork, close }) {
   if (message) label2 = message.role === "main" ? t("Branch after this reply") : t("Branch after the reply to this message");
   if (unavailable12?.boundary) label2 = t("Branch after message {number}", { number: unavailable12.boundary.sequence });
   if (failure) label2 = t("Retry branch");
-  return (0, import_react13.createElement)(
-    import_react13.Fragment,
+  return (0, import_react14.createElement)(
+    import_react14.Fragment,
     null,
-    (0, import_react13.createElement)("button", {
+    (0, import_react14.createElement)("button", {
       type: "button",
       role: "menuitem",
       tabIndex: -1,
@@ -14542,8 +14827,8 @@ function ConversationForkAction({ item, message, onFork, close }) {
       onClick: execute,
       "aria-busy": pending,
       "aria-disabled": pending || void 0
-    }, (0, import_react13.createElement)(ChatsIcon), pending ? t("Creating branch…") : label2),
-    failure || unavailable12 ? (0, import_react13.createElement)("span", { className: "bt-fork-note", role: "status" }, failure ? t("Branch not confirmed. Retry to check the original request.") : unavailable12.boundary ? t("This turn is incomplete or unavailable. You can use the earlier reply.") : t("No complete turn is available yet.")) : null
+    }, (0, import_react14.createElement)(ChatsIcon), pending ? t("Creating branch…") : label2),
+    failure || unavailable12 ? (0, import_react14.createElement)("span", { className: "bt-fork-note", role: "status" }, failure ? t("Branch not confirmed. Retry to check the original request.") : unavailable12.boundary ? t("This turn is incomplete or unavailable. You can use the earlier reply.") : t("No complete turn is available yet.")) : null
   );
 }
 function ForkMenu({ trigger, id, label: label2, item, message, branches, onSelect, onFork, onClose }) {
@@ -14551,19 +14836,19 @@ function ForkMenu({ trigger, id, label: label2, item, message, branches, onSelec
     minWidth: 268,
     align: message.role === "main" ? "start" : "end"
   });
-  const opened = (0, import_react13.useRef)(false);
-  (0, import_react13.useLayoutEffect)(() => {
+  const opened = (0, import_react14.useRef)(false);
+  (0, import_react14.useLayoutEffect)(() => {
     button6.current = trigger.current;
     open();
   }, []);
-  (0, import_react13.useLayoutEffect)(() => {
+  (0, import_react14.useLayoutEffect)(() => {
     if (shownPlace && !leaving) menu.current?.querySelector('[role="menuitem"]')?.focus({ preventScroll: true });
     if (isOpen) opened.current = true;
     else if (opened.current && !shownPlace) onClose();
   }, [isOpen, Boolean(shownPlace), leaving]);
   if (!shownPlace) return null;
   const container = trigger.current?.closest('[role="dialog"][aria-modal="true"]') ?? document.body;
-  return (0, import_react_dom3.createPortal)((0, import_react13.createElement)(
+  return (0, import_react_dom3.createPortal)((0, import_react14.createElement)(
     "div",
     {
       id,
@@ -14583,9 +14868,9 @@ function ForkMenu({ trigger, id, label: label2, item, message, branches, onSelec
         } else focusMenuItem(event, menu.current);
       }
     },
-    (0, import_react13.createElement)("span", { className: "bt-fork-note" }, label2),
-    (0, import_react13.createElement)(ConversationForkAction, { item, message, onFork, close }),
-    branches.map((branch) => (0, import_react13.createElement)("button", {
+    (0, import_react14.createElement)("span", { className: "bt-fork-note" }, label2),
+    (0, import_react14.createElement)(ConversationForkAction, { item, message, onFork, close }),
+    branches.map((branch) => (0, import_react14.createElement)("button", {
       key: branch.mainId,
       type: "button",
       role: "menuitem",
@@ -14594,23 +14879,23 @@ function ForkMenu({ trigger, id, label: label2, item, message, branches, onSelec
         close();
         onSelect(branch.conversationId);
       }
-    }, (0, import_react13.createElement)(ChatsIcon), t("Open branch “{name}”", { name: branch.title })))
+    }, (0, import_react14.createElement)(ChatsIcon), t("Open branch “{name}”", { name: branch.title })))
   ), container);
 }
 function MessageForkMenu({ state, message, onFork, onSelect }) {
-  const id = (0, import_react13.useId)();
-  const trigger = (0, import_react13.useRef)(null);
-  const [show2, setShow] = (0, import_react13.useState)(false);
+  const id = (0, import_react14.useId)();
+  const trigger = (0, import_react14.useRef)(null);
+  const [show2, setShow] = (0, import_react14.useState)(false);
   if (!canFork(state) || !message?.id || message.id.startsWith("reply:main-update:")) return null;
   const item = state.conversations.find((row2) => row2.conversationId === state.conversationId);
   if (!item?.mainId) return null;
   const branches = state.conversations.filter((row2) => row2.fork?.mainId === item.mainId && (row2.fork.messageId === message.id || row2.fork.replyId === message.id));
   const text = message.text?.trim().slice(0, 72) ?? "";
   const label2 = message.sequence ? t("Message {number} · {text}", { number: message.sequence, text }) : message.turn ? t("Turn {number} · {text}", { number: message.turn, text }) : text || t("Message actions");
-  return (0, import_react13.createElement)(
-    import_react13.Fragment,
+  return (0, import_react14.createElement)(
+    import_react14.Fragment,
     null,
-    (0, import_react13.createElement)("button", {
+    (0, import_react14.createElement)("button", {
       ref: trigger,
       type: "button",
       className: "bt-conversation-tool bt-fork-trigger",
@@ -14626,8 +14911,8 @@ function MessageForkMenu({ state, message, onFork, onSelect }) {
           setShow(true);
         }
       }
-    }, (0, import_react13.createElement)(branches.length ? ChatsIcon : DotsIcon)),
-    show2 ? (0, import_react13.createElement)(ForkMenu, { trigger, id, label: label2, item, message, branches, onSelect, onFork, onClose: () => setShow(false) }) : null
+    }, (0, import_react14.createElement)(branches.length ? ChatsIcon : DotsIcon)),
+    show2 ? (0, import_react14.createElement)(ForkMenu, { trigger, id, label: label2, item, message, branches, onSelect, onFork, onClose: () => setShow(false) }) : null
   );
 }
 var CONVERSATION_FORK_CSS = `
@@ -14684,21 +14969,21 @@ body[data-bt-motion=quiet] .bt-conversation-search[open]{animation:none}
 `;
 
 // src/client/conversation-nav.js
-var import_react14 = require("react");
+var import_react15 = require("react");
 var import_react_dom4 = require("react-dom");
 function conversationTitle(item) {
   const legacy = !item?.titleSource && ["Main conversation", "New conversation"].includes(item?.title);
   return !item?.title || item.titleSource === "placeholder" || legacy ? t("New conversation") : item.title;
 }
 function RenameField({ item, onCancel, onSave }) {
-  const input = (0, import_react14.useRef)(null);
-  const command = (0, import_react14.useRef)(null);
-  const feedback = (0, import_react14.useId)();
-  const [draft, setDraft] = (0, import_react14.useState)(conversationTitle(item));
-  const [current, setCurrent] = (0, import_react14.useState)(item);
-  const [error, setError] = (0, import_react14.useState)("");
-  const [pending, setPending] = (0, import_react14.useState)(false);
-  (0, import_react14.useLayoutEffect)(() => {
+  const input = (0, import_react15.useRef)(null);
+  const command = (0, import_react15.useRef)(null);
+  const feedback = (0, import_react15.useId)();
+  const [draft, setDraft] = (0, import_react15.useState)(conversationTitle(item));
+  const [current, setCurrent] = (0, import_react15.useState)(item);
+  const [error, setError] = (0, import_react15.useState)("");
+  const [pending, setPending] = (0, import_react15.useState)(false);
+  (0, import_react15.useLayoutEffect)(() => {
     input.current.focus();
     input.current.select();
   }, []);
@@ -14729,7 +15014,7 @@ function RenameField({ item, onCancel, onSave }) {
       setPending(false);
     }
   };
-  return (0, import_react14.createElement)(
+  return (0, import_react15.createElement)(
     "div",
     {
       className: "bt-conversation-edit",
@@ -14747,7 +15032,7 @@ function RenameField({ item, onCancel, onSave }) {
         }
       }
     },
-    (0, import_react14.createElement)("input", {
+    (0, import_react15.createElement)("input", {
       ref: input,
       value: draft,
       readOnly: pending,
@@ -14758,23 +15043,23 @@ function RenameField({ item, onCancel, onSave }) {
         setDraft(event.target.value);
       }
     }),
-    (0, import_react14.createElement)("button", {
+    (0, import_react15.createElement)("button", {
       type: "button",
       className: "bt-conversation-tool",
       "aria-label": t("Save"),
       title: t("Save"),
       disabled: pending || !draft.trim(),
       onClick: save
-    }, (0, import_react14.createElement)(CheckIcon)),
-    (0, import_react14.createElement)("button", {
+    }, (0, import_react15.createElement)(CheckIcon)),
+    (0, import_react15.createElement)("button", {
       type: "button",
       className: "bt-conversation-tool",
       "aria-label": t("Cancel"),
       title: t("Cancel"),
       disabled: pending,
       onClick: onCancel
-    }, (0, import_react14.createElement)(CloseIcon)),
-    error ? (0, import_react14.createElement)("span", { id: feedback, role: "alert" }, error) : null
+    }, (0, import_react15.createElement)(CloseIcon)),
+    error ? (0, import_react15.createElement)("span", { id: feedback, role: "alert" }, error) : null
   );
 }
 function ConversationNav({
@@ -14794,14 +15079,14 @@ function ConversationNav({
   onInspect,
   search
 }) {
-  const id = (0, import_react14.useId)();
-  const root = (0, import_react14.useRef)(null);
-  const [loading, setLoading] = (0, import_react14.useState)(false);
-  const [target, setTarget] = (0, import_react14.useState)(null);
-  const [editing, setEditing] = (0, import_react14.useState)(null);
-  const [drop, setDrop] = (0, import_react14.useState)(null);
-  const drag = (0, import_react14.useRef)(null);
-  const restore2 = (0, import_react14.useRef)(null);
+  const id = (0, import_react15.useId)();
+  const root = (0, import_react15.useRef)(null);
+  const [loading, setLoading] = (0, import_react15.useState)(false);
+  const [target, setTarget] = (0, import_react15.useState)(null);
+  const [editing, setEditing] = (0, import_react15.useState)(null);
+  const [drop, setDrop] = (0, import_react15.useState)(null);
+  const drag = (0, import_react15.useRef)(null);
+  const restore2 = (0, import_react15.useRef)(null);
   const controls = useOrganizationActions(organization, items, onOrganize, root, onInspect);
   const managed = Boolean(organization && onOrganize);
   const writable = managed && Boolean(onRename);
@@ -14814,10 +15099,10 @@ function ConversationNav({
     point: target?.point,
     dismiss: !wide || !managed && !onRename && !access && !onFork
   });
-  (0, import_react14.useLayoutEffect)(() => {
+  (0, import_react15.useLayoutEffect)(() => {
     if (isOpen && shownPlace && !leaving) menu.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
   }, [isOpen, Boolean(shownPlace), leaving, target]);
-  (0, import_react14.useLayoutEffect)(() => {
+  (0, import_react15.useLayoutEffect)(() => {
     if (editing || !restore2.current) return;
     restore2.current.focus({ preventScroll: true });
     restore2.current = null;
@@ -14853,7 +15138,7 @@ function ConversationNav({
   };
   const moreButton = (entry) => {
     const more = t("More actions for {name}", { name: entry.name });
-    return (0, import_react14.createElement)("button", {
+    return (0, import_react15.createElement)("button", {
       ...menuProps(entry),
       type: "button",
       className: "bt-conversation-tool bt-conversation-more",
@@ -14861,7 +15146,7 @@ function ConversationNav({
       "aria-label": more,
       title: more,
       onClick: (event) => isOpen && target?.key === entry.key ? close() : showMenu(event, entry)
-    }, (0, import_react14.createElement)(DotsIcon));
+    }, (0, import_react15.createElement)(DotsIcon));
   };
   const canEdit = (item) => onRename && item?.mainId && Number.isSafeInteger(item.revision);
   const makeAction = (label2, icon, run2, options2) => ({ id: label2, label: label2, icon, run: run2, ...options2 });
@@ -14986,11 +15271,11 @@ function ConversationNav({
     t("Restore")
   );
   const removal = writable && active2?.placement && !target.moving ? [
-    (0, import_react14.createElement)("button", { key: "archive", type: "button", role: "menuitem", tabIndex: -1, onClick: () => {
+    (0, import_react15.createElement)("button", { key: "archive", type: "button", role: "menuitem", tabIndex: -1, onClick: () => {
       close();
       controls.change("conversation-organize", { ...rowIdentity(active2), action: "archive" }, { key: "view" }, t("Archive"), target.revision);
-    } }, (0, import_react14.createElement)(ArchiveIcon), t("Archive")),
-    (0, import_react14.createElement)("button", { key: "trash", type: "button", role: "menuitem", className: "bt-danger", tabIndex: -1, onClick: () => {
+    } }, (0, import_react15.createElement)(ArchiveIcon), t("Archive")),
+    (0, import_react15.createElement)("button", { key: "trash", type: "button", role: "menuitem", className: "bt-danger", tabIndex: -1, onClick: () => {
       controls.setDeleting({
         conversation: { ...rowIdentity(active2), name: conversationTitle(active2) },
         node: button6.current,
@@ -14998,9 +15283,9 @@ function ConversationNav({
         revision: target.revision
       });
       close();
-    } }, (0, import_react14.createElement)(TrashIcon), t("Move to Trash"))
+    } }, (0, import_react15.createElement)(TrashIcon), t("Move to Trash"))
   ] : null;
-  const buttons = actions6.map((action2) => (0, import_react14.createElement)("button", {
+  const buttons = actions6.map((action2) => (0, import_react15.createElement)("button", {
     type: "button",
     key: action2.id,
     role: "menuitem",
@@ -15012,8 +15297,8 @@ function ConversationNav({
       if (!action2.keep) close();
       action2.run();
     }
-  }, action2.icon ? (0, import_react14.createElement)(action2.icon) : null, action2.label, action2.submenu ? (0, import_react14.createElement)(ChevronRightIcon) : null));
-  const popup = actions6.length || rowMenu ? (0, import_react_dom4.createPortal)((0, import_react14.createElement)("div", {
+  }, action2.icon ? (0, import_react15.createElement)(action2.icon) : null, action2.label, action2.submenu ? (0, import_react15.createElement)(ChevronRightIcon) : null));
+  const popup = actions6.length || rowMenu ? (0, import_react_dom4.createPortal)((0, import_react15.createElement)("div", {
     id,
     ref: menu,
     role: "menu",
@@ -15039,11 +15324,11 @@ function ConversationNav({
         close();
       } else focusMenuItem(event, menu.current);
     }
-  }, rowMenu ? (0, import_react14.createElement)(
+  }, rowMenu ? (0, import_react15.createElement)(
     ConversationActions,
     { key: active2.mainId, item: active2, access, open: isOpen, close, removal },
     buttons,
-    onFork ? (0, import_react14.createElement)(ConversationForkAction, { item: active2, onFork, close }) : null
+    onFork ? (0, import_react15.createElement)(ConversationForkAction, { item: active2, onFork, close }) : null
   ) : [buttons, removal]), target.container) : null;
   const dragProps = (entry, section) => {
     if (!writable || busy || !(organization.view === "grouped" || section.id === "pinned")) return {};
@@ -15093,13 +15378,13 @@ function ConversationNav({
     const current = item.conversationId === selected;
     const editHere = editing && editing.mainId === item.mainId && editing.conversationId === item.conversationId;
     const options2 = canEdit(item) || managed && item.placement || extraActions || (access || onFork) && item.mainId && item.conversationId;
-    return (0, import_react14.createElement)(
+    return (0, import_react15.createElement)(
       "div",
       { key: item.conversationId, className: "bt-conversation-item" },
-      (0, import_react14.createElement)(
+      (0, import_react15.createElement)(
         "div",
         { ...dragProps(entry, section), className: "bt-conversation-tools", hidden: Boolean(editHere), "data-selected": current || void 0 },
-        (0, import_react14.createElement)(
+        (0, import_react15.createElement)(
           "button",
           {
             ...options2 ? menuProps(entry) : {},
@@ -15113,15 +15398,15 @@ function ConversationNav({
               onSelect(item.conversationId);
             }
           },
-          item.placement?.unread ? (0, import_react14.createElement)("span", { className: "bt-conversation-unread", role: "img", "aria-label": t("Unread") }) : null,
-          (0, import_react14.createElement)("span", { className: "bt-conversation-title" }, name2)
+          item.placement?.unread ? (0, import_react15.createElement)("span", { className: "bt-conversation-unread", role: "img", "aria-label": t("Unread") }) : null,
+          (0, import_react15.createElement)("span", { className: "bt-conversation-title" }, name2)
         ),
         options2 ? moreButton(entry) : null
       ),
-      editHere ? (0, import_react14.createElement)(RenameField, { item: editing, onSave: onRename, onCancel: () => setEditing(null) }) : null
+      editHere ? (0, import_react15.createElement)(RenameField, { item: editing, onSave: onRename, onCancel: () => setEditing(null) }) : null
     );
   };
-  const groupEditor = () => (0, import_react14.createElement)(GroupEditor, {
+  const groupEditor = () => (0, import_react15.createElement)(GroupEditor, {
     group: controls.edit.group,
     onSave: controls.saveEdit,
     onCancel: controls.cancelEdit,
@@ -15129,19 +15414,19 @@ function ConversationNav({
   });
   const sectionHeader = (section) => {
     const { group, name: name2 } = section;
-    if (!group) return name2 ? (0, import_react14.createElement)(
+    if (!group) return name2 ? (0, import_react15.createElement)(
       "div",
       { className: "bt-conversation-heading bt-conversation-section-title" },
-      (0, import_react14.createElement)(section.id === "pinned" ? PinIcon : FolderIcon),
-      (0, import_react14.createElement)("span", { title: name2 }, name2)
+      (0, import_react15.createElement)(section.id === "pinned" ? PinIcon : FolderIcon),
+      (0, import_react15.createElement)("span", { title: name2 }, name2)
     ) : null;
     if (controls.edit?.group?.id === group.id) return groupEditor();
     const entry = { name: name2, group, key: group.id };
     const toggle = () => controls.groupChange({ action: "collapse", groupId: group.id, collapsed: !group.collapsed }, { key: group.id }, name2);
-    return (0, import_react14.createElement)(
+    return (0, import_react15.createElement)(
       "div",
       { ...dragProps(entry, section), className: "bt-conversation-tools bt-conversation-folder" },
-      (0, import_react14.createElement)(
+      (0, import_react15.createElement)(
         "button",
         {
           ...writable ? menuProps(entry) : {},
@@ -15153,23 +15438,23 @@ function ConversationNav({
           title: name2,
           onClick: toggle
         },
-        writable ? (0, import_react14.createElement)(ChevronRightIcon) : (0, import_react14.createElement)(FolderIcon),
-        (0, import_react14.createElement)("span", null, name2),
-        (0, import_react14.createElement)("small", null, group.visibleCount)
+        writable ? (0, import_react15.createElement)(ChevronRightIcon) : (0, import_react15.createElement)(FolderIcon),
+        (0, import_react15.createElement)("span", null, name2),
+        (0, import_react15.createElement)("small", null, group.visibleCount)
       ),
       writable ? moreButton(entry) : null
     );
   };
   if (!wide) return null;
   const viewEntry = { key: "view", name: t("Conversation view") };
-  return (0, import_react14.createElement)(
+  return (0, import_react15.createElement)(
     "section",
     { ref: root, className: "bt-conversation-nav", "aria-label": t("Conversations"), "aria-busy": controls.pending },
-    (0, import_react14.createElement)(
+    (0, import_react15.createElement)(
       "div",
       { className: "bt-conversation-heading bt-conversation-bar" },
-      (0, import_react14.createElement)("span", null, t("Conversations")),
-      search && access ? (0, import_react14.createElement)("button", {
+      (0, import_react15.createElement)("span", null, t("Conversations")),
+      search && access ? (0, import_react15.createElement)("button", {
         type: "button",
         className: "bt-conversation-tool",
         "data-nav-key": "search",
@@ -15179,8 +15464,8 @@ function ConversationNav({
         title: t("Search conversations"),
         disabled: busy,
         onClick: (event) => search.open(event.currentTarget)
-      }, (0, import_react14.createElement)(SearchIcon)) : null,
-      writable ? (0, import_react14.createElement)(
+      }, (0, import_react15.createElement)(SearchIcon)) : null,
+      writable ? (0, import_react15.createElement)(
         "button",
         {
           ...menuProps(viewEntry),
@@ -15192,11 +15477,11 @@ function ConversationNav({
           disabled: busy,
           onClick: (event) => isOpen && target?.key === "view" ? close() : showMenu(event, viewEntry)
         },
-        (0, import_react14.createElement)(SlidersIcon),
-        (0, import_react14.createElement)("span", null, names8[organization.view]),
-        (0, import_react14.createElement)(ChevronDownIcon)
+        (0, import_react15.createElement)(SlidersIcon),
+        (0, import_react15.createElement)("span", null, names8[organization.view]),
+        (0, import_react15.createElement)(ChevronDownIcon)
       ) : null,
-      writable ? (0, import_react14.createElement)("button", {
+      writable ? (0, import_react15.createElement)("button", {
         type: "button",
         "data-nav-key": "create",
         className: "bt-conversation-tool",
@@ -15204,19 +15489,19 @@ function ConversationNav({
         title: t("New conversation group"),
         disabled: busy,
         onClick: (event) => controls.editGroup(null, event.currentTarget)
-      }, (0, import_react14.createElement)(PlusIcon)) : null
+      }, (0, import_react15.createElement)(PlusIcon)) : null
     ),
     controls.feedbackView,
-    writable && archiveUndo ? (0, import_react14.createElement)(ArchiveNotice, { undo: archiveUndo, onDismiss: dismissUndo, onRestore, busy }) : null,
-    writable ? (0, import_react14.createElement)(RemovedAttention, { items: organization.attention, title: conversationTitle, onRestore, busy }) : null,
+    writable && archiveUndo ? (0, import_react15.createElement)(ArchiveNotice, { undo: archiveUndo, onDismiss: dismissUndo, onRestore, busy }) : null,
+    writable ? (0, import_react15.createElement)(RemovedAttention, { items: organization.attention, title: conversationTitle, onRestore, busy }) : null,
     controls.edit && !controls.edit.group ? groupEditor() : null,
-    sections4.map((section) => (0, import_react14.createElement)(
+    sections4.map((section) => (0, import_react15.createElement)(
       "div",
       { key: section.id, className: "bt-conversation-section" },
       sectionHeader(section),
       section.group?.collapsed ? null : section.items.map((item) => renderRow(item, section))
     )),
-    onMore ? (0, import_react14.createElement)("button", {
+    onMore ? (0, import_react15.createElement)("button", {
       type: "button",
       className: "bt-conversation-load",
       disabled: busy,
@@ -15229,21 +15514,21 @@ function ConversationNav({
         }
       }
     }, t("Load more")) : null,
-    writable && access ? (0, import_react14.createElement)(RemovedConversations, { organization, access, title: conversationTitle, onRestore, busy }) : null,
+    writable && access ? (0, import_react15.createElement)(RemovedConversations, { organization, access, title: conversationTitle, onRestore, busy }) : null,
     popup,
     controls.dialog
   );
 }
 var CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}${REMOVED_CSS}${CONVERSATION_SEARCH_CSS}
-.bt-conversation-nav{display:flex;flex-direction:column;min-width:0;gap:4px;padding:4px 0;box-sizing:border-box;container:bt-chats/inline-size}
+.bt-conversation-nav{display:flex;flex-direction:column;min-width:0;gap:4px;padding:0 0 4px;box-sizing:border-box;container:bt-chats/inline-size}
 .bt-conversation-heading{padding:4px 8px;color:var(--bt-ink-2);font:500 13px/18px var(--bt-font)}
 .bt-conversation-item{min-width:0}
 .bt-conversation-load{align-self:start;min-height:32px;padding:4px 8px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:500 13px/18px var(--bt-font);cursor:pointer}
 .bt-conversation-load:hover{color:var(--bt-ink);background:var(--bt-surface-hover,var(--bt-hover))}
 .bt-conversation-tools:not([hidden]),.bt-conversation-edit{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;min-width:0;min-height:36px;border-radius:var(--bt-radius-row)}
-.bt-conversation-tools:is(:hover,:focus-within,:has(>.bt-conversation-more[aria-expanded=true])){background:var(--bt-surface-hover,var(--bt-hover))}
-.bt-conversation-nav .bt-conversation-tools[data-selected]{background:var(--bt-accent-soft,var(--bt-active))}
-.bt-conversation-tools .bt-conversation-row,.bt-conversation-tool{box-sizing:border-box;min-width:0;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink);font:400 14px/20px var(--bt-font);cursor:pointer}
+.bt-conversation-tools:is(:hover,:focus-within,:has(>.bt-conversation-more[aria-expanded=true])){background:var(--bt-surface-hover)}
+.bt-conversation-nav .bt-conversation-tools[data-selected]{background:var(--bt-active)}
+.bt-conversation-tools .bt-conversation-row,.bt-conversation-tool{box-sizing:border-box;min-width:0;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink);font:400 var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);cursor:pointer}
 .bt-conversation-tools .bt-conversation-row{display:flex;align-items:center;gap:8px;text-align:start;min-height:36px;padding:8px 12px}
 .bt-conversation-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .bt-conversation-tools .bt-conversation-row.is-selected,.bt-conversation-tools .bt-conversation-row:hover{background:transparent}
@@ -15258,17 +15543,21 @@ var CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}${REMOVED_CSS}${CONVERSAT
 .bt-conversation-edit input{width:100%;min-width:0;box-sizing:border-box;min-height:36px;border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-input);background:var(--bt-main);color:var(--bt-ink);font:400 14px/20px var(--bt-font);padding:4px 8px}
 .bt-conversation-edit [role=alert]{grid-column:1/-1;color:var(--bt-ink);font-size:12px;line-height:18px;overflow-wrap:anywhere;padding:4px 8px;border-inline-start:2px solid var(--bt-danger)}
 .bt-conversation-menu.bt-menu{min-width:0;overflow:auto;overscroll-behavior:contain;background:var(--bt-surface-raised,var(--bt-card));box-shadow:var(--bt-shadow-md,var(--bt-glass-shadow))}
-.bt-conversation-menu.bt-menu button{min-height:34px;gap:8px;overflow-wrap:anywhere}
+.bt-conversation-menu.bt-menu button{min-height:36px;gap:10px;overflow-wrap:anywhere}
 .bt-conversation-nav :is(button,input):focus-visible,.bt-conversation-menu button:focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:-2px}
 .bt-conversation-bar,.bt-conversation-section-title,.bt-conversation-toggle,.bt-conversation-view{display:flex;align-items:center;min-width:0;gap:8px}
 .bt-conversation-bar{padding:0 0 0 8px;min-height:32px;gap:4px;color:var(--bt-ink);font:600 14px/20px var(--bt-font)}
 .bt-conversation-bar>span{margin-inline-end:auto}
+.bt-sidebar-conversations .bt-conversation-bar{padding-inline:4px;gap:4px}
+.bt-sidebar-conversations .bt-conversation-bar>span,.bt-sidebar-conversations .bt-conversation-bar:not(:has(button)){display:none}
+.bt-sidebar-conversations .bt-conversation-bar [data-nav-key=create]{margin-inline-start:auto}
 :is(.bt-conversation-bar,.bt-conversation-section-title,.bt-conversation-toggle,.bt-conversation-view)>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-conversation-toggle,.bt-conversation-view{box-sizing:border-box;min-height:32px;border:0;padding:4px 8px;background:transparent;color:var(--bt-ink-2);border-radius:var(--bt-radius-input);font:500 13px/18px var(--bt-font);cursor:pointer}
 .bt-conversation-toggle{text-align:start}
 .bt-conversation-toggle:disabled{cursor:default}
 .bt-conversation-toggle small{flex:none;color:var(--bt-ink-3);font:400 12px/16px var(--bt-font);font-variant-numeric:tabular-nums}
 .bt-conversation-view{max-width:40%;gap:4px;font-size:12px}
+.bt-sidebar-conversations .bt-conversation-view{max-width:calc(100% - 72px)}
 .bt-conversation-view:is(:hover,[aria-expanded=true]){background:var(--bt-surface-hover,var(--bt-hover));color:var(--bt-ink)}
 .bt-conversation-section{min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-conversation-section+.bt-conversation-section{margin-block-start:8px}
@@ -15285,7 +15574,7 @@ var CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}${REMOVED_CSS}${CONVERSAT
 .bt-conversation-tools[data-drop=before]{box-shadow:inset 0 2px var(--bt-accent)}
 .bt-conversation-tools[data-drop=after]{box-shadow:inset 0 -2px var(--bt-accent)}
 .bt-conversation-tools[data-drop=inside]{outline:2px solid var(--bt-accent);outline-offset:-2px}
-@container bt-chats (width < 264px){
+@container bt-chats (width < 180px){
   .bt-conversation-view{flex:none;width:32px;justify-content:center;padding:0}
   .bt-conversation-view>svg:first-child{display:block;width:16px;height:16px}
   .bt-conversation-view>:not(:first-child){display:none}
@@ -15305,11 +15594,12 @@ var CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}${REMOVED_CSS}${CONVERSAT
   .bt-conversation-tools:has(>.bt-conversation-more){grid-template-columns:minmax(0,1fr)}
   .bt-conversation-tools>.bt-conversation-more{position:absolute;inset-inline-end:0;inset-block:0;margin-block:auto}
   .bt-conversation-tools:not(:hover,:focus-within)>.bt-conversation-more:not([aria-expanded=true]){opacity:0;pointer-events:none}
-  .bt-conversation-tools:is(:hover,:focus-within)>:first-child:has(+.bt-conversation-more),.bt-conversation-tools>:first-child:has(+.bt-conversation-more[aria-expanded=true]){padding-inline-end:40px}
+  .bt-conversation-tools>:first-child:has(+.bt-conversation-more){padding-inline-end:40px}
 }
 @media (prefers-reduced-motion:no-preference){
   body:not([data-bt-motion=quiet]) .bt-conversation-nav :is(.bt-conversation-tools,.bt-conversation-tool,.bt-conversation-view){transition:background-color var(--bt-duration-fast) var(--bt-ease-out),color var(--bt-duration-fast) var(--bt-ease-out),opacity var(--bt-duration-fast) var(--bt-ease-out)}
   body:not([data-bt-motion=quiet]) .bt-conversation-folder .bt-conversation-toggle>svg{transition:rotate var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) .bt-conversation-tool:enabled:active{scale:.94;transition:scale var(--bt-duration-fast) var(--bt-ease-spring)}
   body:not([data-bt-motion=quiet]) .bt-conversation-tools:is(:hover,:focus-within)>.bt-conversation-more:not([aria-expanded=true]) svg{animation:bt-conversation-more-in var(--bt-duration-base) var(--bt-ease-out)}
 }
 @keyframes bt-conversation-more-in{from{translate:4px 0}}
@@ -15321,15 +15611,15 @@ body[data-bt-motion=quiet] :is(.bt-conversation-tools,.bt-conversation-menu){ani
 var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
 
 // src/client/copy-text.js
-var import_react15 = require("react");
+var import_react16 = require("react");
 function CopyText({ text, label: label2 = t("Copy") }) {
-  const [result, setResult] = (0, import_react15.useState)("");
-  (0, import_react15.useEffect)(() => {
+  const [result, setResult] = (0, import_react16.useState)("");
+  (0, import_react16.useEffect)(() => {
     if (!result) return;
     const timer = setTimeout(() => setResult(""), 1800);
     return () => clearTimeout(timer);
   }, [result]);
-  return (0, import_react15.createElement)("button", { type: "button", className: "bt-soft", onClick: async () => {
+  return (0, import_react16.createElement)("button", { type: "button", className: "bt-soft", onClick: async () => {
     try {
       await navigator.clipboard.writeText(text);
       setResult(t("Copied"));
@@ -15340,12 +15630,12 @@ function CopyText({ text, label: label2 = t("Copy") }) {
 }
 
 // src/client/product-chat.js
-var import_react16 = require("react");
+var import_react17 = require("react");
 function MainMessageActions({ message, workIds, onQuote, label: label2, native, children }) {
-  const [error, setError] = (0, import_react16.useState)("");
+  const [error, setError] = (0, import_react17.useState)("");
   const copy20 = message.text && !(native && message.role === "user");
   const quote = message.text && onQuote;
-  return (0, import_react16.createElement)(
+  return (0, import_react17.createElement)(
     "div",
     {
       className: "bt-message-actions",
@@ -15354,16 +15644,16 @@ function MainMessageActions({ message, workIds, onQuote, label: label2, native, 
       role: label2 ? "group" : void 0,
       "aria-label": label2
     },
-    label2 ? (0, import_react16.createElement)("span", { className: "bt-message-speaker" }, label2) : null,
-    copy20 ? (0, import_react16.createElement)(CopyText, { text: message.text }) : null,
-    quote ? (0, import_react16.createElement)("button", {
+    label2 ? (0, import_react17.createElement)("span", { className: "bt-message-speaker" }, label2) : null,
+    copy20 ? (0, import_react17.createElement)(CopyText, { text: message.text }) : null,
+    quote ? (0, import_react17.createElement)("button", {
       type: "button",
       className: "bt-soft bt-message-quote",
       title: t("Quote message"),
       onClick: () => setError(onQuote(message.text) ?? "")
-    }, (0, import_react16.createElement)(ReplyIcon), (0, import_react16.createElement)("span", null, t("Quote message"))) : null,
+    }, (0, import_react17.createElement)(ReplyIcon), (0, import_react17.createElement)("span", null, t("Quote message"))) : null,
     children,
-    [...workIds ?? []].map((id, index) => (0, import_react16.createElement)("button", { type: "button", className: "bt-soft", key: id, onClick: () => {
+    [...workIds ?? []].map((id, index) => (0, import_react17.createElement)("button", { type: "button", className: "bt-soft", key: id, onClick: () => {
       const card = [...document.querySelectorAll("[data-work-brief-id]")].find((node) => node.dataset.workBriefId === id);
       if (!card) {
         setError(t("Load the original turn to view this delegation."));
@@ -15374,8 +15664,8 @@ function MainMessageActions({ message, workIds, onQuote, label: label2, native, 
       if (parent) parent.open = true;
       card.focus({ preventScroll: true });
       card.scrollIntoView({ block: "center" });
-    } }, workIds.size > 1 ? t("Locate delegation {number}", { number: index + 1 }) : t("Locate work"), (0, import_react16.createElement)(ChevronRightIcon))),
-    error ? (0, import_react16.createElement)("span", { className: "bt-message-feedback", role: "status" }, error) : null
+    } }, workIds.size > 1 ? t("Locate delegation {number}", { number: index + 1 }) : t("Locate work"), (0, import_react17.createElement)(ChevronRightIcon))),
+    error ? (0, import_react17.createElement)("span", { className: "bt-message-feedback", role: "status" }, error) : null
   );
 }
 function showThinking() {
@@ -15386,10 +15676,10 @@ function showThinking() {
   }
 }
 function ProductChatRow({ kind, text, message, workIds, onQuote, children }) {
-  const body = (0, import_react16.createElement)(
+  const body = (0, import_react17.createElement)(
     "div",
     { className: `bt-product-message bt-product-message-${kind}`, "data-main-chat": message ? kind : void 0 },
-    (0, import_react16.createElement)("div", { className: "bt-bubble" }, (0, import_react16.createElement)(import_dsh_client_ui_primitives.MarkdownText, {
+    (0, import_react17.createElement)("div", { className: "bt-bubble" }, (0, import_react17.createElement)(import_dsh_client_ui_primitives.MarkdownText, {
       text,
       labels: { code: { copyLabel: t("Copy"), copiedLabel: t("Copied") }, footnotes: t("Footnotes") },
       variant: "compact"
@@ -15397,24 +15687,24 @@ function ProductChatRow({ kind, text, message, workIds, onQuote, children }) {
   );
   if (!message) return body;
   const thinking = message.details?.length && showThinking();
-  return (0, import_react16.createElement)(
-    import_react16.Fragment,
+  return (0, import_react17.createElement)(
+    import_react17.Fragment,
     null,
-    message.details?.map((detail, index) => detail.kind === "reasoning" && !thinking ? null : (0, import_react16.createElement)(
+    message.details?.map((detail, index) => detail.kind === "reasoning" && !thinking ? null : (0, import_react17.createElement)(
       "details",
       { key: index, className: "bt-message-extra" },
-      (0, import_react16.createElement)("summary", null, detail.kind === "reasoning" ? t("Thinking process") : t("Tool output"), (0, import_react16.createElement)(ChevronDownIcon)),
-      (0, import_react16.createElement)("pre", { tabIndex: 0 }, detail.text),
-      detail.truncated ? (0, import_react16.createElement)("p", null, t("Only the first part of this turn is available here.")) : null
+      (0, import_react17.createElement)("summary", null, detail.kind === "reasoning" ? t("Thinking process") : t("Tool output"), (0, import_react17.createElement)(ChevronDownIcon)),
+      (0, import_react17.createElement)("pre", { tabIndex: 0 }, detail.text),
+      detail.truncated ? (0, import_react17.createElement)("p", null, t("Only the first part of this turn is available here.")) : null
     )),
-    text ? body : !message.attachments?.length && !message.nativeAttachments?.length && message.status === "completed" ? (0, import_react16.createElement)("p", { className: "bt-main-status" }, t("Message text unavailable in this history.")) : null,
-    !message.attachments?.length ? message.nativeAttachments?.map(({ type, attachment }, index) => (0, import_react16.createElement)(
+    text ? body : !message.attachments?.length && !message.nativeAttachments?.length && message.status === "completed" ? (0, import_react17.createElement)("p", { className: "bt-main-status" }, t("Message text unavailable in this history.")) : null,
+    !message.attachments?.length ? message.nativeAttachments?.map(({ type, attachment }, index) => (0, import_react17.createElement)(
       "span",
       { key: index, className: "bt-main-attachment bt-message-file" },
-      (0, import_react16.createElement)(PaperclipIcon),
+      (0, import_react17.createElement)(PaperclipIcon),
       attachment.name || (type === "file" ? t("File attachment") : t("Image attachment"))
     )) : null,
-    text || workIds?.size ? (0, import_react16.createElement)(MainMessageActions, { message, workIds, onQuote }, children) : null
+    text || workIds?.size ? (0, import_react17.createElement)(MainMessageActions, { message, workIds, onQuote }, children) : null
   );
 }
 var MAIN_CHAT_CSS = `
@@ -15446,17 +15736,17 @@ var MAIN_CHAT_CSS = `
 
 // src/client/result-review-styles.js
 var RESULT_REVIEW_CSS = `
-.bt-confirm-version{padding:10px 12px;border:1px solid var(--bt-line);border-radius:var(--bt-radius,10px)}
+.bt-confirm-version{padding:4px 12px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input)}
 .bt-confirm-version>summary{font-weight:600;color:var(--bt-accent-text)}
 .bt-confirm-version button{margin-block:6px}
-.bt-result-review{min-width:0;container:bt-results / inline-size;overflow-wrap:anywhere;font:14px/1.5 var(--bt-font);color:var(--bt-ink);margin-block:18px}
+.bt-result-review{min-width:0;container:bt-results / inline-size;overflow-wrap:anywhere;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);margin:12px 0 20px}
 .bt-result-review h3,.bt-result-review h4{font-size:14px;line-height:1.5;font-weight:600;margin:16px 0 6px}
 .bt-result-review h3,.bt-result-condition,.bt-result-summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
 .bt-result-condition strong{flex:1 1 140px;white-space:pre-wrap;min-width:0;font-weight:500}
 .bt-result-review small,.bt-result-summary{font-size:13px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-result-review h3 small{margin-inline-start:auto}
 [data-result-status]{color:var(--bt-ink-2);font-size:13px;font-weight:500}
-[data-result-status=passed]{color:var(--bt-accent-text)}
+[data-result-status=passed]{color:var(--bt-green)}
 [data-result-status=failed]{color:var(--bt-danger,var(--bt-ink))}
 [data-result-status=expired]{color:var(--bt-warn,var(--bt-ink))}
 .bt-result-review dl{display:grid;gap:5px;border:0;padding:0;margin:8px 0;font-size:13px}
@@ -15465,8 +15755,14 @@ var RESULT_REVIEW_CSS = `
 .bt-result-review dl.bt-result-facts{padding-block:10px;border-block:1px solid var(--bt-line);gap:8px}
 .bt-result-review p{white-space:pre-wrap;margin:8px 0;font-size:13px;color:var(--bt-ink-2)}
 .bt-result-review .bt-result-report>p,.bt-result-review p.bt-result-needed{color:var(--bt-ink)}
+.bt-result-review>.bt-result-report>p{font-size:var(--bt-font-body);line-height:1.6}
 .bt-result-review ul,.bt-result-review ol{list-style:none;padding:0;margin:0}
 .bt-result-review li{padding-block:6px}.bt-result-conditions>li{padding-block:12px;border-top:1px solid var(--bt-line)}
+.bt-result-conditions>li:first-child{border-top:0}
+.bt-result-report>ul>li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;min-width:0}
+.bt-result-report>ul>li>button.bt-soft{background:var(--bt-surface-soft);color:var(--bt-accent-text);border-color:transparent;font-weight:500;text-align:start}
+.bt-result-report>ul>li>button.bt-soft:hover{background:var(--bt-surface-hover)}
+.bt-result-review>.bt-confirm-version{margin-block:12px}
 .bt-result-review button,.bt-result-review summary{min-height:32px;height:auto;max-width:100%;white-space:normal;text-align:start;cursor:pointer;overflow-wrap:anywhere}
 .bt-result-review summary{color:var(--bt-accent-text);font-size:13px;box-sizing:border-box;padding-block:6px}
 .bt-result-review :is(button,summary):focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
@@ -15477,7 +15773,7 @@ var RESULT_REVIEW_CSS = `
 `;
 
 // src/client/result-review.js
-var import_react17 = require("react");
+var import_react18 = require("react");
 var statuses = { passed: "Passed", failed: "Failed", unverified: "Unverified", expired: "Expired" };
 var deliveryStates = { sent: "Delivered", dropped: "Abandoned", unknown: "Receipt unknown", pending: "Waiting for delivery" };
 var dependencyStates = { available: "Report available", pending: "Awaiting report", changed: "Version changed", unverified: "Unverified" };
@@ -15488,13 +15784,13 @@ var needed = {
 };
 function time(value) {
   if (!Number.isFinite(value) || !Number.isFinite(new Date(value).getTime())) return t("Not recorded");
-  return (0, import_react17.createElement)("time", { dateTime: new Date(value).toISOString() }, new Date(value).toLocaleString(dateLocale()));
+  return (0, import_react18.createElement)("time", { dateTime: new Date(value).toISOString() }, new Date(value).toLocaleString(dateLocale()));
 }
 function status(value) {
-  return (0, import_react17.createElement)("span", { "data-result-status": value }, t(statuses[value] ?? "Unverified"));
+  return (0, import_react18.createElement)("span", { "data-result-status": value }, t(statuses[value] ?? "Unverified"));
 }
 function field(label2, content) {
-  return (0, import_react17.createElement)("div", null, (0, import_react17.createElement)("dt", null, t(label2)), (0, import_react17.createElement)("dd", null, content || t("Not recorded")));
+  return (0, import_react18.createElement)("div", null, (0, import_react18.createElement)("dt", null, t(label2)), (0, import_react18.createElement)("dd", null, content || t("Not recorded")));
 }
 function direction(version2) {
   return version2 ? t("Direction v{version}", { version: version2 }) : t("Not recorded");
@@ -15509,87 +15805,94 @@ function method(check) {
 function measuredValue(kind, value) {
   if (kind === "bytes") return t("{bytes} bytes", { bytes: value });
   if (kind === "office") return t("Package findings · {count}", { count: value });
-  return (0, import_react17.createElement)("code", null, value);
+  return (0, import_react18.createElement)("code", null, value);
 }
 function ResultReviewSummary({ summary: summary2, showPersonal = true }) {
   if (!summary2) return null;
-  if (summary2.restricted) return (0, import_react17.createElement)("span", null, t("Verification restricted"));
-  return (0, import_react17.createElement)(
+  if (summary2.restricted) return (0, import_react18.createElement)("span", null, t("Verification restricted"));
+  return (0, import_react18.createElement)(
     "span",
     { className: "bt-result-summary", "data-result-report": summary2.reportId },
     status(summary2.verification),
-    summary2.total ? (0, import_react17.createElement)(
+    summary2.total ? (0, import_react18.createElement)(
       "span",
       null,
       t("{passed} of {total} passed", { passed: summary2.passed, total: summary2.total })
     ) : null,
-    showPersonal && Number.isFinite(summary2.confirmedAt) ? (0, import_react17.createElement)("span", null, t("Confirmed")) : null
+    showPersonal && Number.isFinite(summary2.confirmedAt) ? (0, import_react18.createElement)("span", null, t("Confirmed")) : null
   );
 }
-function Report({ report, onPreview, version: version2, criterionId }) {
+function Report({ report, onPreview, version: version2, criterionId, reportPanel, expanded }) {
   const selected = version2 && { ...version2, reportId: report.reportId, directionVersion: report.directionVersion, resultVersion: report.resultVersion };
-  return (0, import_react17.createElement)(
+  const facts2 = (0, import_react18.createElement)(
+    "dl",
+    null,
+    field("Report ID", report.reportId),
+    field("Direction", direction(report.directionVersion)),
+    field("Result fingerprint", (0, import_react18.createElement)("code", null, report.resultVersion)),
+    field("Reported by", report.assignmentId),
+    field("Reported at", time(report.at)),
+    field("Worker evidence", report.evidence),
+    Number.isFinite(report.confirmedAt) ? field("Personal confirmation", time(report.confirmedAt)) : null,
+    report.artifacts.map((file, index) => file.sha256 ? (0, import_react18.createElement)(
+      "div",
+      { key: index },
+      (0, import_react18.createElement)("dt", null, file.path),
+      (0, import_react18.createElement)("dd", null, (0, import_react18.createElement)("code", null, t("SHA-256 {sha256}", { sha256: file.sha256 })))
+    ) : null)
+  );
+  return (0, import_react18.createElement)(
     "div",
     { className: "bt-result-report" },
-    (0, import_react17.createElement)("p", null, report.result),
-    (0, import_react17.createElement)(
-      "dl",
-      null,
-      field("Report ID", report.reportId),
-      field("Direction", direction(report.directionVersion)),
-      field("Result fingerprint", (0, import_react17.createElement)("code", null, report.resultVersion)),
-      field("Reported by", report.assignmentId),
-      field("Reported at", time(report.at)),
-      field("Worker evidence", report.evidence),
-      Number.isFinite(report.confirmedAt) ? field("Personal confirmation", time(report.confirmedAt)) : null
-    ),
-    onPreview && selected && /https?:[/][/]/iu.test(report.result + " " + report.evidence) ? (0, import_react17.createElement)("button", { type: "button", className: "bt-soft", onClick: (event) => onPreview({ ...selected, criterionId }, event.currentTarget) }, t("Read report sources")) : null,
-    report.artifacts.length ? (0, import_react17.createElement)("ul", { "aria-label": t("Reported files") }, report.artifacts.map((file, index) => (0, import_react17.createElement)(
+    (0, import_react18.createElement)("p", null, report.result),
+    report.artifacts.length ? (0, import_react18.createElement)("ul", { "aria-label": t("Reported files") }, report.artifacts.map((file, index) => (0, import_react18.createElement)(
       "li",
       { key: index },
-      onPreview && version2 && file.sha256 ? (0, import_react17.createElement)("button", {
+      onPreview && version2 && file.sha256 ? (0, import_react18.createElement)("button", {
         type: "button",
         className: "bt-soft",
         onClick: (event) => onPreview({ ...selected, criterionId, artifact: file }, event.currentTarget)
       }, file.path) : file.path,
-      Number.isSafeInteger(file.bytes) ? (0, import_react17.createElement)("small", null, t("{bytes} bytes", { bytes: file.bytes })) : null,
-      (0, import_react17.createElement)("code", null, file.sha256 ? t("SHA-256 {sha256}", { sha256: file.sha256 }) : t("File fingerprint unavailable."))
+      Number.isSafeInteger(file.bytes) ? (0, import_react18.createElement)("small", null, t("{bytes} bytes", { bytes: file.bytes })) : null,
+      file.sha256 ? null : (0, import_react18.createElement)("small", null, t("File fingerprint unavailable."))
     ))) : null,
-    report.moreFiles ? (0, import_react17.createElement)("p", null, t("Only the first 10 files are shown.")) : null,
-    report.tools.length ? (0, import_react17.createElement)(
+    report.moreFiles ? (0, import_react18.createElement)("p", null, t("Only the first 10 files are shown.")) : null,
+    onPreview && selected && /https?:[/][/]/iu.test(report.result + " " + report.evidence) ? (0, import_react18.createElement)("button", { type: "button", className: "bt-soft", onClick: (event) => onPreview({ ...selected, criterionId }, event.currentTarget) }, t("Read report sources")) : null,
+    reportPanel ? (0, import_react18.createElement)("details", { ref: reportPanel, open: expanded }, (0, import_react18.createElement)("summary", null, t("Report and files")), facts2) : facts2,
+    report.tools.length ? (0, import_react18.createElement)(
       "details",
       null,
-      (0, import_react17.createElement)("summary", null, t("Tool runs in this report")),
-      (0, import_react17.createElement)("ul", null, report.tools.map((tool, index) => (0, import_react17.createElement)(
+      (0, import_react18.createElement)("summary", null, t("Tool runs in this report")),
+      (0, import_react18.createElement)("ul", null, report.tools.map((tool, index) => (0, import_react18.createElement)(
         "li",
         { key: index },
-        (0, import_react17.createElement)("code", null, tool.tool),
+        (0, import_react18.createElement)("code", null, tool.tool),
         " · ",
         t(tool.outcome === "success" ? "Succeeded" : "Failed")
       ))),
-      report.partial ? (0, import_react17.createElement)("p", null, t("Only the last 20 tool runs are shown.")) : null
+      report.partial ? (0, import_react18.createElement)("p", null, t("Only the last 20 tool runs are shown.")) : null
     ) : null
   );
 }
 function TestEvidence({ check }) {
   const { measurement } = check;
-  return (0, import_react17.createElement)(
+  return (0, import_react18.createElement)(
     "div",
     { className: "bt-result-check", "data-result-job": check.jobId, "data-result-checkpoint": check.checkpointId },
-    (0, import_react17.createElement)("strong", null, method(check) || t("Not recorded")),
+    (0, import_react18.createElement)("strong", null, method(check) || t("Not recorded")),
     " · ",
     status(check.status),
-    (0, import_react17.createElement)(
+    (0, import_react18.createElement)(
       "dl",
       null,
       measurement ? field("Verification target", measurement.path) : null,
       measurement ? field("Expected value", measuredValue(measurement.kind, measurement.expected)) : null,
       measurement ? field("Observed value", measuredValue(measurement.kind, measurement.observed)) : null,
-      measurement && measurement.kind !== "sha256" ? field("File fingerprint", (0, import_react17.createElement)("code", null, measurement.sha256)) : null,
+      measurement && measurement.kind !== "sha256" ? field("File fingerprint", (0, import_react18.createElement)("code", null, measurement.sha256)) : null,
       field("Direction", direction(check.directionVersion)),
       check.reportId ? field("Report ID", check.reportId) : null,
-      check.resultVersion ? field("Result fingerprint", (0, import_react17.createElement)("code", null, check.resultVersion)) : null,
-      field("Target version", (0, import_react17.createElement)("code", null, check.targetVersion)),
+      check.resultVersion ? field("Result fingerprint", (0, import_react18.createElement)("code", null, check.resultVersion)) : null,
+      field("Target version", (0, import_react18.createElement)("code", null, check.targetVersion)),
       check.decisionId ? field("Intake decision ID", check.decisionId) : null,
       check.mandateId ? field("Mandate ID", check.mandateId) : null,
       check.decision ? field("Decision", check.decision) : null,
@@ -15600,17 +15903,17 @@ function TestEvidence({ check }) {
       field("Last observed", time(check.at)),
       check.jobId ? field("Validation job", check.jobId) : null,
       Number.isInteger(check.exitCode) ? field("Exit code", String(check.exitCode)) : null,
-      field("Checkpoint", (0, import_react17.createElement)("code", null, check.checkpointId))
+      field("Checkpoint", (0, import_react18.createElement)("code", null, check.checkpointId))
     )
   );
 }
 function Condition({ criterion, review, onPreview }) {
   const { id, text, status: state, history = [], latest } = criterion;
-  const [expanded, setOpen] = (0, import_react17.useState)(false);
-  const button6 = (0, import_react17.useRef)(null);
-  const back = (0, import_react17.useRef)(null);
-  const position = (0, import_react17.useRef)(null);
-  const evidenceId = (0, import_react17.useId)();
+  const [expanded, setOpen] = (0, import_react18.useState)(false);
+  const button6 = (0, import_react18.useRef)(null);
+  const back = (0, import_react18.useRef)(null);
+  const position = (0, import_react18.useRef)(null);
+  const evidenceId = (0, import_react18.useId)();
   const restricted = review.summary.restricted;
   const available = !restricted && Boolean(review.report || history.length);
   const open = available && expanded;
@@ -15623,7 +15926,7 @@ function Condition({ criterion, review, onPreview }) {
     position.current = { scroll, top: scroll?.scrollTop };
     setOpen(true);
   }
-  (0, import_react17.useLayoutEffect)(() => {
+  (0, import_react18.useLayoutEffect)(() => {
     if (open) back.current?.focus();
     else if (position.current) {
       const { scroll, top } = position.current;
@@ -15632,7 +15935,7 @@ function Condition({ criterion, review, onPreview }) {
       position.current = null;
     }
   }, [open]);
-  return (0, import_react17.createElement)(
+  return (0, import_react18.createElement)(
     "li",
     { "data-result-criterion": id, onKeyDown: (event) => {
       if (open && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
@@ -15641,8 +15944,8 @@ function Condition({ criterion, review, onPreview }) {
         setOpen(false);
       }
     } },
-    (0, import_react17.createElement)("div", { className: "bt-result-condition" }, (0, import_react17.createElement)("strong", null, text), restricted ? null : status(state)),
-    restricted ? null : (0, import_react17.createElement)(
+    (0, import_react18.createElement)("div", { className: "bt-result-condition" }, (0, import_react18.createElement)("strong", null, text), restricted ? null : status(state)),
+    restricted ? null : (0, import_react18.createElement)(
       "dl",
       null,
       field("Verification target", target),
@@ -15650,8 +15953,8 @@ function Condition({ criterion, review, onPreview }) {
       check?.measurement ? field("Verified by", t("Product Host")) : field("Assignment ID", check?.assignmentId),
       field("Last observed", time(check?.at))
     ),
-    !restricted && proof ? (0, import_react17.createElement)("p", { className: "bt-result-needed" }, t(proof)) : null,
-    available ? (0, import_react17.createElement)("button", {
+    !restricted && proof ? (0, import_react18.createElement)("p", { className: "bt-result-needed" }, t(proof)) : null,
+    available ? (0, import_react18.createElement)("button", {
       ref: button6,
       type: "button",
       className: "bt-soft",
@@ -15660,38 +15963,38 @@ function Condition({ criterion, review, onPreview }) {
       "aria-label": t("Evidence for {condition}", { condition: text }),
       onClick: open ? () => setOpen(false) : show2
     }, t(open ? "Hide evidence" : "View evidence")) : null,
-    open ? (0, import_react17.createElement)(
+    open ? (0, import_react18.createElement)(
       "div",
       { className: "bt-result-evidence", id: evidenceId },
-      (0, import_react17.createElement)("button", { ref: back, type: "button", className: "bt-soft", onClick: () => setOpen(false) }, t("Back to condition")),
+      (0, import_react18.createElement)("button", { ref: back, type: "button", className: "bt-soft", onClick: () => setOpen(false) }, t("Back to condition")),
       history.map((attempt) => {
         const earlier = !attempt.current && review.previousReports?.find((row2) => row2.reportId === attempt.reportId && row2.resultVersion === attempt.resultVersion && row2.directionVersion === attempt.directionVersion && row2.assignmentId === attempt.assignmentId);
-        return (0, import_react17.createElement)(
+        return (0, import_react18.createElement)(
           "div",
           { key: attempt.checkpointId },
-          !attempt.current ? (0, import_react17.createElement)("p", null, t("Earlier evidence · expired for this result")) : attempt.checkpointId !== latest?.checkpointId ? (0, import_react17.createElement)("p", null, t("Earlier attempt")) : null,
-          (0, import_react17.createElement)(TestEvidence, { check: attempt }),
-          earlier ? (0, import_react17.createElement)(
+          !attempt.current ? (0, import_react18.createElement)("p", null, t("Earlier evidence · expired for this result")) : attempt.checkpointId !== latest?.checkpointId ? (0, import_react18.createElement)("p", null, t("Earlier attempt")) : null,
+          (0, import_react18.createElement)(TestEvidence, { check: attempt }),
+          earlier ? (0, import_react18.createElement)(
             "details",
             null,
-            (0, import_react17.createElement)("summary", null, t("Report for this check")),
-            (0, import_react17.createElement)(Report, { report: earlier, onPreview, version: review.version, criterionId: id })
+            (0, import_react18.createElement)("summary", null, t("Report for this check")),
+            (0, import_react18.createElement)(Report, { report: earlier, onPreview, version: review.version, criterionId: id })
           ) : null
         );
       }),
-      review.report ? (0, import_react17.createElement)(
+      review.report ? (0, import_react18.createElement)(
         "details",
         { open: !history.length || void 0 },
-        (0, import_react17.createElement)("summary", null, t("Worker report")),
-        (0, import_react17.createElement)(Report, { report: review.report, onPreview, version: review.version, criterionId: id })
+        (0, import_react18.createElement)("summary", null, t("Worker report")),
+        (0, import_react18.createElement)(Report, { report: review.report, onPreview, version: review.version, criterionId: id })
       ) : null
     ) : null
   );
 }
 function ConfirmVersion({ review, call: call2, onRefresh, onRevoked, onCheck }) {
-  const [state, setState] = (0, import_react17.useState)("idle");
-  const flight = (0, import_react17.useRef)(null);
-  (0, import_react17.useLayoutEffect)(() => () => {
+  const [state, setState] = (0, import_react18.useState)("idle");
+  const flight = (0, import_react18.useRef)(null);
+  (0, import_react18.useLayoutEffect)(() => () => {
     flight.current?.abort();
   }, []);
   async function confirm() {
@@ -15722,37 +16025,37 @@ function ConfirmVersion({ review, call: call2, onRefresh, onRevoked, onCheck }) 
     }
   }
   const missing2 = review.criteria.filter((row2) => row2.status !== "passed");
-  return (0, import_react17.createElement)(
+  return (0, import_react18.createElement)(
     "details",
     { className: "bt-confirm-version" },
-    (0, import_react17.createElement)("summary", null, t("Review this version")),
-    (0, import_react17.createElement)(
+    (0, import_react18.createElement)("summary", null, t("Review this version")),
+    (0, import_react18.createElement)(
       "dl",
       null,
       field("Review target", review.goal),
       field("Direction", direction(review.directionVersion)),
       field("Report ID", review.version.reportId),
-      field("Result fingerprint", (0, import_react17.createElement)("code", null, review.version.resultVersion))
+      field("Result fingerprint", (0, import_react18.createElement)("code", null, review.version.resultVersion))
     ),
-    missing2.length || !review.criteria.length || review.history === "partial" ? (0, import_react17.createElement)(
+    missing2.length || !review.criteria.length || review.history === "partial" ? (0, import_react18.createElement)(
       "div",
       null,
-      (0, import_react17.createElement)("p", null, t("Review the missing or failed checks below before confirming.")),
-      missing2.map((item) => (0, import_react17.createElement)("p", { key: item.id }, item.text, " · ", status(item.status))),
-      (0, import_react17.createElement)("button", { type: "button", className: "bt-soft", onClick: onCheck }, t("Check the evidence"))
+      (0, import_react18.createElement)("p", null, t("Review the missing or failed checks below before confirming.")),
+      missing2.map((item) => (0, import_react18.createElement)("p", { key: item.id }, item.text, " · ", status(item.status))),
+      (0, import_react18.createElement)("button", { type: "button", className: "bt-soft", onClick: onCheck }, t("Check the evidence"))
     ) : null,
-    (0, import_react17.createElement)("button", {
+    (0, import_react18.createElement)("button", {
       type: "button",
       className: "bt-soft bt-send",
       disabled: state === "saving",
       onClick: confirm
     }, t("Confirm this version")),
-    state === "unknown" && (0, import_react17.createElement)("p", { role: "alert" }, t("Confirmation could not be verified. Refresh and try again."))
+    state === "unknown" && (0, import_react18.createElement)("p", { role: "alert" }, t("Confirmation could not be verified. Refresh and try again."))
   );
 }
 function ReviewBody({ review, onPreview, evidence, canConfirm, ...actions6 }) {
   const { report, summary: summary2, deliveries, personal, criteria, tests, dependencies, previousReports } = review;
-  const reportPanel = (0, import_react17.useRef)(null);
+  const reportPanel = (0, import_react18.useRef)(null);
   const selected = (row2) => evidence?.reportId && row2?.reportId === evidence.reportId && (!evidence.resultVersion || evidence.resultVersion === row2.resultVersion) && (!evidence.assignmentId || evidence.assignmentId === row2.assignmentId) && (!evidence.directionVersion || evidence.directionVersion === row2.directionVersion);
   const past = previousReports?.find(selected);
   function check() {
@@ -15761,43 +16064,43 @@ function ReviewBody({ review, onPreview, evidence, canConfirm, ...actions6 }) {
     panel.open = true;
     panel.querySelector("summary")?.focus();
   }
-  const confirmation2 = personal.status === "confirmed" ? (0, import_react17.createElement)("span", null, t("Confirmed"), " · ", time(personal.confirmedAt)) : t(personal.status === "pending" ? "Awaiting your review" : "Confirmation unavailable");
-  return (0, import_react17.createElement)(
+  const confirmation2 = personal.status === "confirmed" ? (0, import_react18.createElement)("span", null, t("Confirmed"), " · ", time(personal.confirmedAt)) : t(personal.status === "pending" ? "Awaiting your review" : "Confirmation unavailable");
+  return (0, import_react18.createElement)(
     "section",
     { className: "bt-result-review", "aria-label": t("Result review"), "data-result-review": review.workItemId },
-    (0, import_react17.createElement)("small", null, direction(review.directionVersion)),
-    (0, import_react17.createElement)(
+    !summary2.restricted && report ? (0, import_react18.createElement)(Report, {
+      report,
+      onPreview,
+      version: review.version,
+      reportPanel,
+      expanded: selected(report) && evidence.assignmentId ? true : void 0
+    }) : (0, import_react18.createElement)("small", null, direction(review.directionVersion)),
+    (0, import_react18.createElement)(
       "dl",
       { className: "bt-result-facts" },
       field("Worker report", summary2.reportId ? t("Report received") : t("Awaiting report")),
-      field("Verification", (0, import_react17.createElement)(ResultReviewSummary, { summary: summary2, showPersonal: false })),
-      field("Delivery", deliveries.length ? deliveries.map((row2) => (0, import_react17.createElement)(
+      field("Verification", (0, import_react18.createElement)(ResultReviewSummary, { summary: summary2, showPersonal: false })),
+      field("Delivery", deliveries.length ? deliveries.map((row2) => (0, import_react18.createElement)(
         "div",
         { key: row2.sequence },
         t(deliveryStates[row2.state] ?? "Receipt unknown")
       )) : t("No visible receipt")),
       field("Personal confirmation", confirmation2)
     ),
-    evidence?.reportId && !selected(report) && !past ? (0, import_react17.createElement)("p", { role: "status" }, t("The selected report is unavailable.")) : null,
-    canConfirm && !summary2.restricted && review.confirmationId && review.version && personal.status === "pending" ? (0, import_react17.createElement)(ConfirmVersion, { ...actions6, review, onCheck: check }) : null,
-    !summary2.restricted && report ? (0, import_react17.createElement)(
-      "details",
-      { ref: reportPanel, open: selected(report) && evidence.assignmentId ? true : void 0 },
-      (0, import_react17.createElement)("summary", null, t("Report and files")),
-      (0, import_react17.createElement)(Report, { report, onPreview, version: review.version })
-    ) : null,
-    summary2.restricted ? (0, import_react17.createElement)("p", null, t("Checkpoints, files and verification history are available on the host only.")) : null,
-    !summary2.restricted && dependencies?.length ? (0, import_react17.createElement)(
+    evidence?.reportId && !selected(report) && !past ? (0, import_react18.createElement)("p", { role: "status" }, t("The selected report is unavailable.")) : null,
+    canConfirm && !summary2.restricted && review.confirmationId && review.version && personal.status === "pending" ? (0, import_react18.createElement)(ConfirmVersion, { ...actions6, review, onCheck: check }) : null,
+    summary2.restricted ? (0, import_react18.createElement)("p", null, t("Checkpoints, files and verification history are available on the host only.")) : null,
+    !summary2.restricted && dependencies?.length ? (0, import_react18.createElement)(
       "details",
       null,
-      (0, import_react17.createElement)("summary", null, t("Prerequisite results")),
-      (0, import_react17.createElement)("ul", null, dependencies.map((row2) => (0, import_react17.createElement)(
+      (0, import_react18.createElement)("summary", null, t("Prerequisite results")),
+      (0, import_react18.createElement)("ul", null, dependencies.map((row2) => (0, import_react18.createElement)(
         "li",
         { key: row2.ticketId },
-        (0, import_react17.createElement)("strong", null, row2.goal),
+        (0, import_react18.createElement)("strong", null, row2.goal),
         " · ",
         t(dependencyStates[row2.state]),
-        (0, import_react17.createElement)(
+        (0, import_react18.createElement)(
           "dl",
           null,
           field("Required direction", direction(row2.requiredVersion)),
@@ -15806,32 +16109,32 @@ function ReviewBody({ review, onPreview, evidence, canConfirm, ...actions6 }) {
         )
       )))
     ) : null,
-    (0, import_react17.createElement)("h4", null, t("Acceptance criteria")),
-    criteria.length ? (0, import_react17.createElement)("ol", { className: "bt-result-conditions" }, criteria.map((criterion) => (0, import_react17.createElement)(Condition, { key: criterion.id, criterion, review, onPreview }))) : (0, import_react17.createElement)("p", null, t("No acceptance criteria recorded.")),
-    !summary2.restricted && tests.length ? (0, import_react17.createElement)(
+    (0, import_react18.createElement)("h4", null, t("Acceptance criteria")),
+    criteria.length ? (0, import_react18.createElement)("ol", { className: "bt-result-conditions" }, criteria.map((criterion) => (0, import_react18.createElement)(Condition, { key: criterion.id, criterion, review, onPreview }))) : (0, import_react18.createElement)("p", null, t("No acceptance criteria recorded.")),
+    !summary2.restricted && tests.length ? (0, import_react18.createElement)(
       "details",
       null,
-      (0, import_react17.createElement)("summary", null, t("Tests without a condition link")),
-      tests.map((check2) => (0, import_react17.createElement)(
+      (0, import_react18.createElement)("summary", null, t("Tests without a condition link")),
+      tests.map((check2) => (0, import_react18.createElement)(
         "div",
         { key: JSON.stringify([check2.checkpointId, check2.measurement?.path]) },
-        check2.current === false ? (0, import_react17.createElement)("p", null, t("Earlier evidence · expired for this result")) : null,
-        (0, import_react17.createElement)(TestEvidence, { check: check2 })
+        check2.current === false ? (0, import_react18.createElement)("p", null, t("Earlier evidence · expired for this result")) : null,
+        (0, import_react18.createElement)(TestEvidence, { check: check2 })
       ))
     ) : null,
-    !summary2.restricted && previousReports?.length ? (0, import_react17.createElement)(
+    !summary2.restricted && previousReports?.length ? (0, import_react18.createElement)(
       "details",
       { open: past ? true : void 0 },
-      (0, import_react17.createElement)("summary", null, t("Earlier reports")),
-      previousReports.map((row2) => (0, import_react17.createElement)(
+      (0, import_react18.createElement)("summary", null, t("Earlier reports")),
+      previousReports.map((row2) => (0, import_react18.createElement)(
         "details",
         { key: row2.reportId, open: selected(row2) || void 0 },
-        (0, import_react17.createElement)("summary", null, direction(row2.directionVersion), " · ", time(row2.at)),
-        (0, import_react17.createElement)(Report, { report: row2, onPreview, version: review.version })
+        (0, import_react18.createElement)("summary", null, direction(row2.directionVersion), " · ", time(row2.at)),
+        (0, import_react18.createElement)(Report, { report: row2, onPreview, version: review.version })
       ))
     ) : null,
-    review.history === "partial" ? (0, import_react17.createElement)("p", null, t("Some checks, prerequisites or earlier reports are unavailable.")) : null,
-    review.history === "none" && (review.directionVersion > 1 || summary2.verification === "expired") ? (0, import_react17.createElement)("p", null, t("No earlier report is available for comparison.")) : null
+    review.history === "partial" ? (0, import_react18.createElement)("p", null, t("Some checks, prerequisites or earlier reports are unavailable.")) : null,
+    review.history === "none" && (review.directionVersion > 1 || summary2.verification === "expired") ? (0, import_react18.createElement)("p", null, t("No earlier report is available for comparison.")) : null
   );
 }
 function matchesReport(detail, review) {
@@ -15844,10 +16147,10 @@ function matchesReport(detail, review) {
 function ResultReview({ detail, onPreview, previous, ...actions6 }) {
   if (!detail?.ticketId || detail.intake && detail.intake !== "accepted") return null;
   const review = detail.resultReview;
-  if (!review?.summary) return (0, import_react17.createElement)("p", null, t("Result review unavailable."));
+  if (!review?.summary) return (0, import_react18.createElement)("p", null, t("Result review unavailable."));
   const identity2 = ["instanceId", "conversationId", "mainId", "workBriefId", "workItemId", "ticketId", "directionVersion"];
   if (identity2.some((key3) => detail[key3] !== review[key3]) || detail.assignment?.generation !== review.generation || !matchesReport(detail, review)) {
-    return (0, import_react17.createElement)("p", { role: "status" }, t("Work changed. Refresh to check the latest direction."));
+    return (0, import_react18.createElement)("p", { role: "status" }, t("Work changed. Refresh to check the latest direction."));
   }
   const key2 = JSON.stringify([
     ...identity2.map((name2) => review[name2]),
@@ -15856,10 +16159,10 @@ function ResultReview({ detail, onPreview, previous, ...actions6 }) {
     review.version?.resultVersion,
     review.summary.restricted
   ]);
-  return (0, import_react17.createElement)(
+  return (0, import_react18.createElement)(
     "div",
     null,
-    !review.summary.restricted && previous?.workItemId === review.workItemId && previous.ticketId === review.ticketId && (previous.reportId !== review.version?.reportId || previous.resultVersion !== review.version?.resultVersion || previous.directionVersion !== review.directionVersion) ? (0, import_react17.createElement)(
+    !review.summary.restricted && previous?.workItemId === review.workItemId && previous.ticketId === review.ticketId && (previous.reportId !== review.version?.reportId || previous.resultVersion !== review.version?.resultVersion || previous.directionVersion !== review.directionVersion) ? (0, import_react18.createElement)(
       "p",
       { role: "alert" },
       t("This result has changed. Review the current report and earlier versions."),
@@ -15868,15 +16171,15 @@ function ResultReview({ detail, onPreview, previous, ...actions6 }) {
       " · ",
       previous.reportId,
       " · ",
-      (0, import_react17.createElement)("code", null, previous.resultVersion),
+      (0, import_react18.createElement)("code", null, previous.resultVersion),
       " → ",
       direction(review.directionVersion),
       " · ",
       review.version?.reportId ?? t("Awaiting report"),
       " ",
-      (0, import_react17.createElement)("code", null, review.version?.resultVersion)
+      (0, import_react18.createElement)("code", null, review.version?.resultVersion)
     ) : null,
-    (0, import_react17.createElement)(ReviewBody, { ...actions6, key: key2, review, onPreview })
+    (0, import_react18.createElement)(ReviewBody, { ...actions6, key: key2, review, onPreview })
   );
 }
 
@@ -16035,7 +16338,7 @@ function workStatusMark(status3) {
 }
 
 // src/client/delegation-card.js
-var import_react18 = require("react");
+var import_react19 = require("react");
 var deliveryLabels = { pending: "Delivery pending", sent: "Delivery sent", dropped: "Delivery dropped", unknown: "Delivery needs reconciliation" };
 var phaseLabels = {
   planned: "Planned",
@@ -16056,12 +16359,12 @@ function phaseLabel(phase) {
   return phaseLabels[phase] ? t(phaseLabels[phase]) : workStatusCopy(phase);
 }
 function Requirements({ intent }) {
-  return (0, import_react18.createElement)(
+  return (0, import_react19.createElement)(
     "div",
     { className: "bt-brief-requirements" },
-    (0, import_react18.createElement)("strong", null, intent.goal),
-    (0, import_react18.createElement)("p", null, (0, import_react18.createElement)("span", null, t("Constraints")), intent.constraints || t("Not recorded")),
-    (0, import_react18.createElement)("p", null, (0, import_react18.createElement)("span", null, t("Acceptance criteria")), intent.acceptanceCriteria || t("Not recorded"))
+    (0, import_react19.createElement)("strong", null, intent.goal),
+    (0, import_react19.createElement)("p", null, (0, import_react19.createElement)("span", null, t("Constraints")), intent.constraints || t("Not recorded")),
+    (0, import_react19.createElement)("p", null, (0, import_react19.createElement)("span", null, t("Acceptance criteria")), intent.acceptanceCriteria || t("Not recorded"))
   );
 }
 function waitingReason(work, phase) {
@@ -16086,8 +16389,8 @@ function Verification({ work, assignment }) {
   const { ticketId } = work.receipt;
   const { id: reportId, directionVersion } = work.progress.report;
   const { id: assignmentId, generation, sessionId } = assignment;
-  const [summary2, setSummary] = (0, import_react18.useState)(null);
-  (0, import_react18.useEffect)(() => {
+  const [summary2, setSummary] = (0, import_react19.useState)(null);
+  (0, import_react19.useEffect)(() => {
     const controller = new AbortController();
     const target = { instanceId, conversationId, mainId, workBriefId, workItemId, ticketId };
     productCall("work-detail", { ...target, resultReview: true }, controller.signal).then((detail) => {
@@ -16098,7 +16401,7 @@ function Verification({ work, assignment }) {
     });
     return () => controller.abort();
   }, [instanceId, conversationId, mainId, workBriefId, workItemId, ticketId, assignmentId, generation, sessionId, reportId, directionVersion]);
-  return summary2 ? (0, import_react18.createElement)(ResultReviewSummary, { summary: summary2 }) : t("Verification needed");
+  return summary2 ? (0, import_react19.createElement)(ResultReviewSummary, { summary: summary2 }) : t("Verification needed");
 }
 function WorkFacts({ work, assignment, phase, expanded }) {
   const { brief, receipt, progress, control } = work;
@@ -16114,7 +16417,7 @@ function WorkFacts({ work, assignment, phase, expanded }) {
     ...brief.workerProfile ? [[t("Worker profile"), brief.workerProfile.profileId + " · v" + brief.workerProfile.revision]] : [],
     [t("Waiting reason"), waitingReason(work, phase)],
     [t("Assignment"), arrangement],
-    [t("Verification"), current && expanded && work.reviewTarget ? (0, import_react18.createElement)(Verification, { key: JSON.stringify([
+    [t("Verification"), current && expanded && work.reviewTarget ? (0, import_react19.createElement)(Verification, { key: JSON.stringify([
       work.reviewTarget,
       brief.id,
       brief.workItemId,
@@ -16130,22 +16433,22 @@ function WorkFacts({ work, assignment, phase, expanded }) {
       ...current && progress.deliveryPending ? [t("Delivery conditions open")] : []
     ].join(" · ") || t("No delivery receipt")]
   ];
-  return (0, import_react18.createElement)("dl", { className: "bt-brief-facts" }, facts2.map(([label2, value]) => (0, import_react18.createElement)(
+  return (0, import_react19.createElement)("dl", { className: "bt-brief-facts" }, facts2.map(([label2, value]) => (0, import_react19.createElement)(
     "div",
     { key: label2 },
-    (0, import_react18.createElement)("dt", null, label2),
-    (0, import_react18.createElement)("dd", null, value)
+    (0, import_react19.createElement)("dt", null, label2),
+    (0, import_react19.createElement)("dd", null, value)
   )));
 }
 function WorkItem({ work, onRole, renderItem, renderDetails }) {
   const { brief, receipt, control } = work;
   const assignment = currentAssignment(work);
-  const [expanded, setExpanded] = (0, import_react18.useState)(false);
+  const [expanded, setExpanded] = (0, import_react19.useState)(false);
   let phase = workPhase(work);
   if (phase === "routing" && !receipt.ticketId) phase = "planned";
   if (phase === "blocked" && work.progress?.reason === "environment-waiting" && !assignment) phase = "environment-waiting";
   if (phase === "reported" && (work.progress.verification === "stale" || work.outcome?.reportId && work.outcome.reportId !== work.progress.report.id)) phase = "unconfirmed";
-  return (0, import_react18.createElement)(
+  return (0, import_react19.createElement)(
     "details",
     {
       className: "bt-brief-item",
@@ -16155,24 +16458,25 @@ function WorkItem({ work, onRole, renderItem, renderDetails }) {
       "data-direction-version": control?.ticketVersion,
       tabIndex: -1
     },
-    (0, import_react18.createElement)(
+    (0, import_react19.createElement)(
       "summary",
       null,
-      (0, import_react18.createElement)("span", { className: "bt-brief-goal" }, brief.goal || t("Work item")),
-      control?.ticketVersion ? (0, import_react18.createElement)("span", null, t("Direction v{version}", { version: control.ticketVersion })) : null,
-      (0, import_react18.createElement)("span", { className: "bt-brief-phase", role: "status", "data-phase": phase }, phaseLabel(phase))
+      (0, import_react19.createElement)(ChevronRightIcon),
+      (0, import_react19.createElement)("span", { className: "bt-brief-goal" }, brief.goal || t("Work item")),
+      control?.ticketVersion ? (0, import_react19.createElement)("span", { className: "bt-brief-version" }, t("Direction v{version}", { version: control.ticketVersion })) : null,
+      (0, import_react19.createElement)("span", { className: "bt-brief-phase", role: "status", "data-phase": phase }, phaseLabel(phase))
     ),
-    (0, import_react18.createElement)(
+    (0, import_react19.createElement)(
       "div",
       { className: "bt-brief-body" },
-      receipt.reason ? (0, import_react18.createElement)("p", { className: "bt-main-error" }, receipt.reason) : null,
-      (0, import_react18.createElement)(WorkFacts, { work, assignment, phase, expanded }),
-      receipt.ticketId && !work.progress ? (0, import_react18.createElement)("p", { className: "bt-main-status" }, t("This record lacks execution and delivery details.")) : null,
-      (0, import_react18.createElement)(
+      receipt.reason ? (0, import_react19.createElement)("p", { className: "bt-main-error" }, receipt.reason) : null,
+      (0, import_react19.createElement)(WorkFacts, { work, assignment, phase, expanded }),
+      receipt.ticketId && !work.progress ? (0, import_react19.createElement)("p", { className: "bt-main-status" }, t("This record lacks execution and delivery details.")) : null,
+      (0, import_react19.createElement)(
         "div",
         { className: "bt-brief-links" },
         renderDetails?.(work),
-        assignment ? (0, import_react18.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onRole({
+        assignment ? (0, import_react19.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onRole({
           role: "worker",
           id: `worker:${receipt.ticketId}`,
           workBriefId: brief.id,
@@ -16185,11 +16489,11 @@ function WorkItem({ work, onRole, renderItem, renderDetails }) {
   );
 }
 function WorkUpdates({ updates, onQuote }) {
-  const disclosure = (0, import_react18.useRef)(null);
-  const [originals, setOriginals] = (0, import_react18.useState)(false);
-  const [hasOriginals, setHasOriginals] = (0, import_react18.useState)(false);
+  const disclosure = (0, import_react19.useRef)(null);
+  const [originals, setOriginals] = (0, import_react19.useState)(false);
+  const [hasOriginals, setHasOriginals] = (0, import_react19.useState)(false);
   const replyIds = JSON.stringify(updates.map((update) => update.id));
-  (0, import_react18.useLayoutEffect)(() => {
+  (0, import_react19.useLayoutEffect)(() => {
     const flow = disclosure.current.closest("[data-chat-flow]");
     if (!flow) return;
     const ids = new Set(JSON.parse(replyIds));
@@ -16225,19 +16529,19 @@ function WorkUpdates({ updates, onQuote }) {
       for (const row2 of folded) row2.removeAttribute("data-bt-folded-reply");
     };
   }, [replyIds, originals]);
-  return (0, import_react18.createElement)(
+  return (0, import_react19.createElement)(
     "details",
     { className: "bt-brief-updates", ref: disclosure, onToggle: (event) => {
       if (!event.currentTarget.open) setOriginals(false);
     } },
-    (0, import_react18.createElement)("summary", null, t("Main updates ({count})", { count: updates.length })),
-    hasOriginals ? (0, import_react18.createElement)("button", {
+    (0, import_react19.createElement)("summary", null, t("Main updates ({count})", { count: updates.length })),
+    hasOriginals ? (0, import_react19.createElement)("button", {
       type: "button",
       className: "bt-soft",
       "aria-pressed": originals,
       onClick: () => setOriginals((value) => !value)
     }, t("Show original turns")) : null,
-    updates.map((message) => (0, import_react18.createElement)(ProductChatRow, { key: message.id, kind: "bot", text: message.text, message, onQuote }))
+    updates.map((message) => (0, import_react19.createElement)(ProductChatRow, { key: message.id, kind: "bot", text: message.text, message, onQuote }))
   );
 }
 function Delegation({ group, updates, receipts, onQuote, onRole, renderItem, renderDetails }) {
@@ -16256,7 +16560,7 @@ function Delegation({ group, updates, receipts, onQuote, onRole, renderItem, ren
     reportId: work.progress?.report?.id,
     deliveries: work.progress?.deliveries
   })) }, null, 2);
-  return (0, import_react18.createElement)(
+  return (0, import_react19.createElement)(
     "article",
     {
       className: "bt-main-work bt-delegation",
@@ -16264,56 +16568,56 @@ function Delegation({ group, updates, receipts, onQuote, onRole, renderItem, ren
       tabIndex: -1,
       "aria-label": t("Delegation for {goal}", { goal: original })
     },
-    (0, import_react18.createElement)(
+    (0, import_react19.createElement)(
       "header",
       null,
-      (0, import_react18.createElement)("strong", null, t("Work brief")),
-      placeholder ? (0, import_react18.createElement)("span", { role: "status" }, phaseLabel(workPhase(rows3[0]))) : (0, import_react18.createElement)("span", null, rows3.length === 1 ? t("1 work item") : t("{count} work items", { count: rows3.length })),
-      (0, import_react18.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onRole({
+      (0, import_react19.createElement)("strong", null, t("Work brief")),
+      placeholder ? (0, import_react19.createElement)("span", { role: "status" }, phaseLabel(workPhase(rows3[0]))) : (0, import_react19.createElement)("span", null, rows3.length === 1 ? t("1 work item") : t("{count} work items", { count: rows3.length })),
+      (0, import_react19.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onRole({
         role: "router",
         id: "router",
         workBriefId: id,
         title: original
       }) }, t("View in Router"))
     ),
-    !brief.mainMessageId ? (0, import_react18.createElement)("p", { className: "bt-main-status" }, t("Original message link unavailable.")) : null,
-    conflict ? (0, import_react18.createElement)("p", { className: "bt-main-error" }, t("Conflicting request. The original plan was kept.")) : null,
-    placeholder ? (0, import_react18.createElement)(
+    !brief.mainMessageId ? (0, import_react19.createElement)("p", { className: "bt-main-status" }, t("Original message link unavailable.")) : null,
+    conflict ? (0, import_react19.createElement)("p", { className: "bt-main-error" }, t("Conflicting request. The original plan was kept.")) : null,
+    placeholder ? (0, import_react19.createElement)(
       "div",
       null,
-      requested.map((intent, index) => (0, import_react18.createElement)(Requirements, { key: index, intent })),
+      requested.map((intent, index) => (0, import_react19.createElement)(Requirements, { key: index, intent })),
       renderDetails?.(rows3[0]),
-      rows3[0].receipt.reason ? (0, import_react18.createElement)("p", { className: "bt-main-error" }, rows3[0].receipt.reason) : null
-    ) : rows3.map((work) => (0, import_react18.createElement)(WorkItem, { key: work.brief.workItemId ?? id, work, onRole, renderItem, renderDetails })),
-    (0, import_react18.createElement)(
+      rows3[0].receipt.reason ? (0, import_react19.createElement)("p", { className: "bt-main-error" }, rows3[0].receipt.reason) : null
+    ) : rows3.map((work) => (0, import_react19.createElement)(WorkItem, { key: work.brief.workItemId ?? id, work, onRole, renderItem, renderDetails })),
+    (0, import_react19.createElement)(
       "footer",
       null,
-      !placeholder && brief.requestedItems?.length ? (0, import_react18.createElement)(
+      !placeholder && brief.requestedItems?.length ? (0, import_react19.createElement)(
         "details",
         null,
-        (0, import_react18.createElement)("summary", null, t("Original requirements")),
-        requested.map((intent, index) => (0, import_react18.createElement)(Requirements, { key: index, intent }))
+        (0, import_react19.createElement)("summary", null, t("Original requirements")),
+        requested.map((intent, index) => (0, import_react19.createElement)(Requirements, { key: index, intent }))
       ) : null,
-      updates?.length ? (0, import_react18.createElement)(WorkUpdates, { updates, onQuote }) : null,
-      (0, import_react18.createElement)(
+      updates?.length ? (0, import_react19.createElement)(WorkUpdates, { updates, onQuote }) : null,
+      (0, import_react19.createElement)(
         "details",
         null,
-        (0, import_react18.createElement)("summary", null, t("Technical details")),
-        (0, import_react18.createElement)("pre", null, ids),
-        (0, import_react18.createElement)(CopyText, { text: ids, label: t("Copy details") }),
-        receipts?.map((detail, index) => (0, import_react18.createElement)(
+        (0, import_react19.createElement)("summary", null, t("Technical details")),
+        (0, import_react19.createElement)("pre", { tabIndex: 0 }, ids),
+        (0, import_react19.createElement)(CopyText, { text: ids, label: t("Copy details") }),
+        receipts?.map((detail, index) => (0, import_react19.createElement)(
           "div",
           { key: index },
-          (0, import_react18.createElement)("strong", null, t("Tool output")),
-          (0, import_react18.createElement)("pre", null, detail.text),
-          detail.truncated ? (0, import_react18.createElement)("p", null, t("Only the first part of this turn is available here.")) : null
+          (0, import_react19.createElement)("strong", null, t("Tool output")),
+          (0, import_react19.createElement)("pre", { tabIndex: 0 }, detail.text),
+          detail.truncated ? (0, import_react19.createElement)("p", null, t("Only the first part of this turn is available here.")) : null
         ))
       )
     )
   );
 }
 function DelegationCards({ works, history, ...props }) {
-  return groupDelegations(works).map((group) => (0, import_react18.createElement)(Delegation, {
+  return groupDelegations(works).map((group) => (0, import_react19.createElement)(Delegation, {
     key: group.id,
     group,
     updates: history.updates.get(group.id),
@@ -16326,35 +16630,75 @@ var DELEGATION_CSS = `
 .bt-native-message-actions{display:flex;gap:4px 20px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--bt-ink-2)}
 .bt-native-message-actions .bt-message-actions+ .bt-message-actions{border-inline-start:1px solid var(--bt-line);padding-inline-start:12px}
 .bt-brief-updates button[aria-pressed=true]{background:var(--bt-active);color:var(--bt-ink)}
-.bt-main-work.bt-delegation{width:100%;margin:12px auto 0;padding:0 16px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);font:14px/20px var(--bt-font);color:var(--bt-ink);overflow-wrap:anywhere;min-width:0}
+.bt-main-work.bt-delegation{
+  width:100%;max-width:100%;min-width:0;margin:8px auto 0;padding:0;border:0;background:transparent;
+  font:400 var(--dsh-content-font-size,var(--bt-font-body))/1.55 var(--bt-font);color:var(--bt-ink);overflow-wrap:anywhere
+}
 .bt-delegation>header,.bt-delegation>footer,.bt-brief-links,.bt-message-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--bt-ink-2);font-size:13px;line-height:20px}
-.bt-delegation>header{padding:8px 0}.bt-delegation>header strong{color:var(--bt-ink);font-size:14px;font-weight:600}.bt-delegation>header button{margin-inline-start:auto}
-.bt-delegation button.bt-soft,.bt-message-actions button.bt-soft{min-height:34px;height:auto;white-space:normal;overflow-wrap:anywhere;max-width:100%;padding:4px 8px;border-radius:8px}
-.bt-delegation :is(button,summary,details):focus-visible,.bt-message-actions button:focus-visible,.bt-message-extra summary:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+.bt-delegation>header{padding:0 8px 4px 12px}
+.bt-delegation>header strong{color:var(--bt-ink);font-size:var(--bt-font-body);font-weight:600}
+.bt-delegation button.bt-soft,.bt-message-actions button.bt-soft{min-height:32px;height:auto;white-space:normal;overflow-wrap:anywhere;max-width:100%;padding:4px 8px;border-radius:var(--bt-radius-input)}
+.bt-delegation>header button.bt-soft{margin-inline-start:auto;border:0;background:transparent;font-size:inherit;color:var(--bt-ink-2)}
+.bt-delegation>header button.bt-soft:hover{background:var(--bt-surface-hover);color:var(--bt-ink)}
+.bt-delegation :is(button,summary,details,pre):focus-visible,.bt-message-actions button:focus-visible,.bt-message-extra summary:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-delegation summary,.bt-message-extra summary{cursor:pointer;min-height:34px;line-height:20px;padding:8px 0;box-sizing:border-box}
 .bt-delegation summary::marker,.bt-message-extra summary::marker{color:var(--bt-ink-2)}.bt-delegation summary:hover{color:var(--bt-accent)}
-.bt-brief-item,.bt-delegation>footer{border-top:1px solid var(--bt-line-2)}
-.bt-brief-item{padding-inline:12px;margin-inline:-12px}
-.bt-brief-item>summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 0;list-style:none}
+.bt-brief-item{padding-inline:12px;background:var(--bt-surface-raised)}
+.bt-brief-item:first-of-type{border-start-start-radius:var(--bt-radius-card);border-start-end-radius:var(--bt-radius-card)}
+.bt-brief-item:last-of-type{border-end-start-radius:var(--bt-radius-card);border-end-end-radius:var(--bt-radius-card)}
+.bt-brief-item+.bt-brief-item>summary{border-block-start:1px solid var(--bt-line)}
+.bt-brief-item:not([open]):hover{background:var(--bt-surface-hover)}
+.bt-brief-item>summary{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:10px 4px;line-height:1.5;list-style:none}
 .bt-brief-item>summary::-webkit-details-marker{display:none}
-.bt-brief-item>summary:before{content:'';width:6px;height:6px;margin:0 4px;transform:rotate(-45deg);border-right:1.5px solid var(--bt-ink-2);border-bottom:1.5px solid var(--bt-ink-2)}
-.bt-brief-item[open]>summary:before{transform:rotate(45deg)}.bt-brief-goal{flex:1 1 160px;min-width:0;white-space:pre-wrap}
-.bt-brief-phase{color:var(--bt-ink-2);font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:8px}
-.bt-brief-phase:before{content:'';background:currentColor;border-radius:50%;width:6px;height:6px;flex:none}
-.bt-brief-phase[data-phase=running]:before{background:var(--bt-accent)}.bt-brief-phase:is([data-phase=waiting],[data-phase=environment-waiting],[data-phase=blocked]):before{border-radius:0;transform:rotate(45deg);background:var(--bt-warn)}
-.bt-brief-phase:is([data-phase=failed],[data-phase=rejected]):before{border-radius:0;background:var(--bt-danger)}
-.bt-brief-body{padding:0 0 16px}.bt-brief-body :is(.bt-main-work-detail,.bt-main-work-id){margin-top:8px;line-height:20px;white-space:pre-wrap}
+.bt-brief-item>summary>svg{flex:none;width:16px;height:16px;color:var(--bt-ink-2)}
+.bt-brief-item[open]>summary>svg{transform:rotate(90deg)}
+.bt-brief-goal{flex:1 1 160px;min-width:0;white-space:pre-wrap;color:var(--bt-ink);font-weight:500}
+.bt-brief-version{font-size:var(--bt-font-small);color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
+.bt-brief-phase{min-width:0;margin-inline-start:auto;color:var(--bt-ink-2);font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:8px}
+.bt-brief-phase:before{content:'';background:currentColor;border-radius:var(--bt-radius-round);width:6px;height:6px;flex:none}
+.bt-brief-phase[data-phase=running]{color:var(--bt-accent-text)}
+.bt-brief-phase[data-phase=reported]{color:var(--bt-green)}
+.bt-brief-phase:is([data-phase=waiting],[data-phase=environment-waiting],[data-phase=blocked]){color:var(--bt-warn)}
+.bt-brief-phase:is([data-phase=waiting],[data-phase=environment-waiting],[data-phase=blocked]):before{border-radius:0;transform:rotate(45deg)}
+.bt-brief-phase:is([data-phase=failed],[data-phase=rejected]){color:var(--bt-danger)}
+.bt-brief-phase:is([data-phase=failed],[data-phase=rejected]):before{border-radius:0}
+.bt-brief-body{padding:0 4px 16px}.bt-brief-body :is(.bt-main-work-detail,.bt-main-work-id){margin-top:8px;line-height:20px;white-space:pre-wrap}
 .bt-brief-body .bt-main-work-handoff-actions label{min-width:0;max-width:100%}.bt-brief-body select{max-width:100%}
-.bt-brief-facts{margin:0 0 8px;padding:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:12px;border-radius:8px;background:var(--bt-main);font-size:13px}
+.bt-brief-facts{margin:0 0 8px;padding:8px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:12px;font-size:13px}
 .bt-brief-facts dt,.bt-brief-requirements span{color:var(--bt-ink-2);font-size:12px}.bt-brief-facts dd{margin:4px 0 0}
-.bt-delegation>footer{gap:0 16px;padding:4px 0}.bt-delegation>footer details[open]{flex-basis:100%;min-width:0;max-width:100%;padding-bottom:8px}
+.bt-delegation>footer{gap:0 16px;padding:0 12px;font-size:var(--bt-font-small)}
+.bt-delegation>footer details{min-width:0;max-width:100%}
+.bt-delegation>footer details[open]{flex-basis:100%;padding-bottom:8px}
 .bt-brief-requirements{margin:8px 0;color:var(--bt-ink);white-space:pre-wrap}.bt-brief-requirements p{margin:4px 0}.bt-brief-requirements span{margin-inline-end:8px}
 .bt-delegation pre,.bt-message-extra pre{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;font-size:12px;line-height:20px;color:var(--bt-ink)}
 .bt-message-extra{font-size:13px;color:var(--bt-ink-2)}.bt-product-message .bt-bubble{min-width:0;overflow-wrap:anywhere}.bt-product-message pre{overflow:auto;max-width:100%}
 .bt-message-actions{gap:4px}.bt-product-message-user+.bt-message-actions{justify-content:flex-end}
 .bt-message-actions button.bt-soft{margin:0;color:var(--bt-ink-2);background:transparent;font-size:13px}
 .bt-message-actions button.bt-soft:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-main-messages:has(>[data-main-message-id]){gap:8px}
 .bt-main-messages .bt-product-message{margin:0 0 4px}.bt-message-extra+.bt-product-message{margin-top:4px}
+:where(body:not([data-bt-layout=flat])) .bt-main-messages .bt-product-message[data-main-chat=bot]>.bt-bubble{
+  padding:8px 16px;background:var(--bt-bubble);border-radius:var(--bt-radius-popover);border-end-start-radius:var(--bt-radius-menu-item)
+}
+.bt-main-messages .bt-product-message .bt-bubble :is(pre,table){max-width:100%;overflow:auto;scrollbar-width:thin}
+.bt-main-messages .bt-product-message .bt-bubble:has(table){overflow-x:auto}
+.bt-main-messages .bt-main-error{white-space:pre-wrap;overflow-wrap:anywhere}
+:is(.bt-main-messages,.bt-native-turn-cards) .bt-main-message-attachments button.bt-soft{
+  min-width:0;height:auto;white-space:normal;text-align:start;overflow-wrap:anywhere;
+  color:var(--bt-ink);font-size:13px;border:0;background:var(--bt-surface-soft)
+}
+:is(.bt-main-messages,.bt-native-turn-cards) .bt-main-message-attachments button.bt-soft:enabled:hover{background:var(--bt-surface-hover)}
+.bt-main-messages .bt-product-message-user~.bt-main-message-attachments{justify-content:flex-end}
+@media(hover:hover) and (pointer:fine){
+  .bt-main-messages .bt-message-actions[data-message-role] button.bt-soft{min-height:28px;font-size:var(--bt-font-small)}
+  .bt-main-messages>[data-main-message-id]:has(+[data-main-message-id])>div:not(:hover,:focus-within)>
+    .bt-message-actions:not(:has(.bt-message-feedback,[aria-expanded=true])){opacity:0}
+}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-main-messages .bt-message-actions{transition:opacity var(--bt-duration-fast) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-brief-item>summary>svg{transition:transform var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-brief-item[open]>.bt-brief-body{animation:bt-main-reveal var(--bt-duration-base) var(--bt-ease-out)}
+}
 `;
 
 // src/client/runtime-monitor.js
@@ -16821,7 +17165,7 @@ function createConversationSearch({ call: call2 = productCall } = {}) {
 }
 
 // src/client/conversation-search.js
-var import_react19 = require("react");
+var import_react20 = require("react");
 var import_react_dom5 = require("react-dom");
 var dateLabel = (time6) => new Date(time6).toLocaleString(void 0, { dateStyle: "medium", timeStyle: "short" });
 var roleLabel = (role) => role === "user" ? t("You") : roleName("main");
@@ -16832,15 +17176,15 @@ function highlight(text, term) {
   const start = text.toLowerCase().indexOf(query.toLowerCase());
   if (start < 0) return text;
   const end = start + query.length;
-  return (0, import_react19.createElement)(import_react19.Fragment, null, text.slice(0, start), (0, import_react19.createElement)("mark", null, text.slice(start, end)), text.slice(end));
+  return (0, import_react20.createElement)(import_react20.Fragment, null, text.slice(0, start), (0, import_react20.createElement)("mark", null, text.slice(start, end)), text.slice(end));
 }
 function SearchForm({ search, state, groups: groups2, input, composing }) {
   const { filters: filters2, busy } = state;
-  const field2 = (name2, label2, options2) => (0, import_react19.createElement)(
+  const field2 = (name2, label2, options2) => (0, import_react20.createElement)(
     "label",
     null,
     label2,
-    (0, import_react19.createElement)(MenuSelect, {
+    (0, import_react20.createElement)(MenuSelect, {
       name: name2,
       label: label2,
       className: "bt-select",
@@ -16849,19 +17193,19 @@ function SearchForm({ search, state, groups: groups2, input, composing }) {
       options: options2.map(([value, text]) => ({ value, label: text }))
     })
   );
-  const date = (name2, label2) => (0, import_react19.createElement)("label", null, label2, (0, import_react19.createElement)("input", {
+  const date = (name2, label2) => (0, import_react20.createElement)("label", null, label2, (0, import_react20.createElement)("input", {
     type: "date",
     name: name2,
     value: filters2[name2],
     onChange: (event) => search.edit({ [name2]: event.target.value })
   }));
-  return (0, import_react19.createElement)(
+  return (0, import_react20.createElement)(
     "form",
     { role: "search", onSubmit: (event) => {
       event.preventDefault();
       if (!busy && !composing.current) void search.load();
     } },
-    (0, import_react19.createElement)("div", { className: "bt-search-query" }, (0, import_react19.createElement)(SearchIcon), (0, import_react19.createElement)("input", {
+    (0, import_react20.createElement)("div", { className: "bt-search-query" }, (0, import_react20.createElement)(SearchIcon), (0, import_react20.createElement)("input", {
       type: "search",
       ref: input,
       name: "query",
@@ -16882,8 +17226,8 @@ function SearchForm({ search, state, groups: groups2, input, composing }) {
         event.preventDefault();
         if (!busy) void search.load();
       }
-    }), (0, import_react19.createElement)("button", { type: "submit", disabled: busy || !filters2.query.trim() }, t("Search"))),
-    (0, import_react19.createElement)(
+    }), (0, import_react20.createElement)("button", { type: "submit", disabled: busy || !filters2.query.trim() }, t("Search"))),
+    (0, import_react20.createElement)(
       "div",
       { className: "bt-search-filters" },
       field2("field", t("Search in"), [["all", t("All fields")], ["title", t("Titles")], ["message", t("Messages")], ["work", t("Work")]]),
@@ -16898,28 +17242,28 @@ function ResultList({ search, state, groups: groups2, results: results2 }) {
   const { items, filters: filters2, busy, pages: pages4, cursor, selected } = state;
   const visit = (hit, work) => search.visit(hit, results2.current.scrollTop, work);
   const names8 = new Map(groups2.map((group) => [group.id, groupName(group)]));
-  return (0, import_react19.createElement)(
-    import_react19.Fragment,
+  return (0, import_react20.createElement)(
+    import_react20.Fragment,
     null,
-    state.notice ? (0, import_react19.createElement)("div", { className: "bt-search-notice", role: "status" }, state.notice) : null,
-    state.error ? (0, import_react19.createElement)(
+    state.notice ? (0, import_react20.createElement)("div", { className: "bt-search-notice", role: "status" }, state.notice) : null,
+    state.error ? (0, import_react20.createElement)(
       "div",
       { className: "bt-search-notice", role: "alert" },
       state.error,
-      !state.unsupported && !state.invalid ? (0, import_react19.createElement)("button", { type: "button", onClick: () => search.load() }, t("Retry")) : null
+      !state.unsupported && !state.invalid ? (0, import_react20.createElement)("button", { type: "button", onClick: () => search.load() }, t("Retry")) : null
     ) : null,
-    busy || pages4 ? (0, import_react19.createElement)("div", { className: "bt-search-count", role: "status" }, busy ? t("Loading…") : items.length ? t("Results shown: {count}", { count: items.length }) : t("No results")) : null,
-    (0, import_react19.createElement)(
+    busy || pages4 ? (0, import_react20.createElement)("div", { className: "bt-search-count", role: "status" }, busy ? t("Loading…") : items.length ? t("Results shown: {count}", { count: items.length }) : t("No results")) : null,
+    (0, import_react20.createElement)(
       "div",
       { ref: results2, className: "bt-search-results", role: "list", "aria-label": t("Results"), "aria-busy": busy },
       items.map((item) => {
         const work = item.kind === "work";
         const kind = work ? t("Work") : item.kind === "title" ? t("Title") : roleLabel(item.role);
         const metadata = [collectionLabel(item.collection), names8.get(item.groupId), kind, dateLabel(item.createdAt)];
-        return (0, import_react19.createElement)(
+        return (0, import_react20.createElement)(
           "div",
           { key: item.key, role: "listitem", className: "bt-search-result" },
-          (0, import_react19.createElement)(
+          (0, import_react20.createElement)(
             "button",
             {
               type: "button",
@@ -16929,14 +17273,14 @@ function ResultList({ search, state, groups: groups2, results: results2 }) {
               "aria-disabled": busy,
               onClick: () => visit(item, work)
             },
-            (0, import_react19.createElement)("span", { className: "bt-search-meta" }, metadata.filter(Boolean).join(" · ")),
-            (0, import_react19.createElement)("strong", null, item.kind === "title" ? highlight(item.title, filters2.query) : item.title),
-            item.kind !== "title" ? (0, import_react19.createElement)("span", null, highlight(item.summary, filters2.query)) : null
+            (0, import_react20.createElement)("span", { className: "bt-search-meta" }, metadata.filter(Boolean).join(" · ")),
+            (0, import_react20.createElement)("strong", null, item.kind === "title" ? highlight(item.title, filters2.query) : item.title),
+            item.kind !== "title" ? (0, import_react20.createElement)("span", null, highlight(item.summary, filters2.query)) : null
           ),
-          work ? (0, import_react19.createElement)("button", { type: "button", disabled: busy, onClick: () => visit(item, false) }, t("Original message")) : null
+          work ? (0, import_react20.createElement)("button", { type: "button", disabled: busy, onClick: () => visit(item, false) }, t("Original message")) : null
         );
       }),
-      cursor ? (0, import_react19.createElement)("button", {
+      cursor ? (0, import_react20.createElement)("button", {
         type: "button",
         className: "bt-search-more",
         disabled: busy,
@@ -16947,47 +17291,47 @@ function ResultList({ search, state, groups: groups2, results: results2 }) {
 }
 function Original({ state, back }) {
   const { hit, messages: messages4, work, filters: filters2 } = state;
-  const target = (0, import_react19.useRef)(null);
-  (0, import_react19.useLayoutEffect)(() => {
+  const target = (0, import_react20.useRef)(null);
+  (0, import_react20.useLayoutEffect)(() => {
     target.current?.focus({ preventScroll: true });
     target.current?.scrollIntoView?.({ block: "center" });
   }, []);
-  return (0, import_react19.createElement)(
-    import_react19.Fragment,
+  return (0, import_react20.createElement)(
+    import_react20.Fragment,
     null,
-    (0, import_react19.createElement)("button", { type: "button", className: "bt-search-back", onClick: back }, (0, import_react19.createElement)(ChevronLeftIcon), backLabel()),
-    (0, import_react19.createElement)(
+    (0, import_react20.createElement)("button", { type: "button", className: "bt-search-back", onClick: back }, (0, import_react20.createElement)(ChevronLeftIcon), backLabel()),
+    (0, import_react20.createElement)(
       "div",
       { className: "bt-search-original" },
-      (0, import_react19.createElement)("h3", null, [collectionLabel(hit.collection), hit.title].filter(Boolean).join(" · ")),
-      work ? (0, import_react19.createElement)(
+      (0, import_react20.createElement)("h3", null, [collectionLabel(hit.collection), hit.title].filter(Boolean).join(" · ")),
+      work ? (0, import_react20.createElement)(
         "article",
         { ref: target, tabIndex: -1 },
-        (0, import_react19.createElement)("strong", null, t("Work")),
-        (0, import_react19.createElement)("p", null, highlight(work.goal, filters2.query)),
-        work.acceptanceCriteria ? (0, import_react19.createElement)("p", null, t("Acceptance criteria"), " · ", work.acceptanceCriteria) : null,
-        work.nextStep ? (0, import_react19.createElement)("p", null, t("Next step"), " · ", work.nextStep) : null
+        (0, import_react20.createElement)("strong", null, t("Work")),
+        (0, import_react20.createElement)("p", null, highlight(work.goal, filters2.query)),
+        work.acceptanceCriteria ? (0, import_react20.createElement)("p", null, t("Acceptance criteria"), " · ", work.acceptanceCriteria) : null,
+        work.nextStep ? (0, import_react20.createElement)("p", null, t("Next step"), " · ", work.nextStep) : null
       ) : null,
       messages4.map((message) => {
         const current = message.id === hit.messageId && message.sequence === hit.sequence;
-        return (0, import_react19.createElement)(
+        return (0, import_react20.createElement)(
           "article",
           { key: message.sequence, tabIndex: -1, ref: current && !work ? target : void 0, "aria-current": current || void 0 },
-          (0, import_react19.createElement)("span", { className: "bt-search-meta" }, roleLabel(message.role), " · ", dateLabel(message.createdAt)),
-          (0, import_react19.createElement)("p", null, message.text ? highlight(message.text, filters2.query) : t("Message text unavailable in this history."))
+          (0, import_react20.createElement)("span", { className: "bt-search-meta" }, roleLabel(message.role), " · ", dateLabel(message.createdAt)),
+          (0, import_react20.createElement)("p", null, message.text ? highlight(message.text, filters2.query) : t("Message text unavailable in this history."))
         );
       })
     )
   );
 }
 function SearchDialog({ search, state, access, groups: groups2 }) {
-  const dialog = (0, import_react19.useRef)(null);
-  const input = (0, import_react19.useRef)(null);
-  const results2 = (0, import_react19.useRef)(null);
-  const composing = (0, import_react19.useRef)(false);
-  const [leaving, setLeaving] = (0, import_react19.useState)(false);
-  const timer = (0, import_react19.useRef)(null);
-  (0, import_react19.useLayoutEffect)(() => {
+  const dialog = (0, import_react20.useRef)(null);
+  const input = (0, import_react20.useRef)(null);
+  const results2 = (0, import_react20.useRef)(null);
+  const composing = (0, import_react20.useRef)(false);
+  const [leaving, setLeaving] = (0, import_react20.useState)(false);
+  const timer = (0, import_react20.useRef)(null);
+  (0, import_react20.useLayoutEffect)(() => {
     const node = dialog.current;
     if (node.showModal) node.showModal();
     else node.open = true;
@@ -16996,7 +17340,7 @@ function SearchDialog({ search, state, access, groups: groups2 }) {
       if (node.open) node.close?.();
     };
   }, []);
-  (0, import_react19.useLayoutEffect)(() => {
+  (0, import_react20.useLayoutEffect)(() => {
     const { mode, focusKey, selected, scrollTop } = state;
     if (mode !== "results") return;
     const list = results2.current;
@@ -17043,7 +17387,7 @@ function SearchDialog({ search, state, access, groups: groups2 }) {
       next.focus();
     }
   };
-  return (0, import_react19.createElement)(
+  return (0, import_react20.createElement)(
     "dialog",
     {
       ref: dialog,
@@ -17058,21 +17402,21 @@ function SearchDialog({ search, state, access, groups: groups2 }) {
         escape();
       }
     },
-    (0, import_react19.createElement)(
+    (0, import_react20.createElement)(
       "header",
       null,
-      (0, import_react19.createElement)("h2", null, t("Search conversations")),
-      (0, import_react19.createElement)("button", { type: "button", onClick: close, "aria-label": t("Close search") }, (0, import_react19.createElement)(CloseIcon))
+      (0, import_react20.createElement)("h2", null, t("Search conversations")),
+      (0, import_react20.createElement)("button", { type: "button", onClick: close, "aria-label": t("Close search") }, (0, import_react20.createElement)(CloseIcon))
     ),
-    !access ? (0, import_react19.createElement)("p", { role: "status" }, t("Conversation search is unavailable on this Host.")) : state.mode === "original" ? (0, import_react19.createElement)(Original, { state, back: search.back }) : (0, import_react19.createElement)(import_react19.Fragment, null, (0, import_react19.createElement)(SearchForm, { search, state, groups: groups2, input, composing }), (0, import_react19.createElement)(ResultList, { search, state, groups: groups2, results: results2 }))
+    !access ? (0, import_react20.createElement)("p", { role: "status" }, t("Conversation search is unavailable on this Host.")) : state.mode === "original" ? (0, import_react20.createElement)(Original, { state, back: search.back }) : (0, import_react20.createElement)(import_react20.Fragment, null, (0, import_react20.createElement)(SearchForm, { search, state, groups: groups2, input, composing }), (0, import_react20.createElement)(ResultList, { search, state, groups: groups2, results: results2 }))
   );
 }
 function ConversationSearch({ search, ...context }) {
-  const state = (0, import_react19.useSyncExternalStore)(search.subscribe, search.getSnapshot);
-  (0, import_react19.useLayoutEffect)(() => {
+  const state = (0, import_react20.useSyncExternalStore)(search.subscribe, search.getSnapshot);
+  (0, import_react20.useLayoutEffect)(() => {
     search.connect(context);
   });
-  (0, import_react19.useLayoutEffect)(() => {
+  (0, import_react20.useLayoutEffect)(() => {
     const unsubscribe = context.view?.subscribe(search.watch);
     return () => {
       unsubscribe?.();
@@ -17080,23 +17424,23 @@ function ConversationSearch({ search, ...context }) {
     };
   }, [search, context.view]);
   if (!state) return null;
-  if (state.mode === "away") return (0, import_react19.createElement)(
+  if (state.mode === "away") return (0, import_react20.createElement)(
     "div",
     { className: "bt-search-return" },
-    (0, import_react19.createElement)("button", { type: "button", onClick: search.back }, (0, import_react19.createElement)(ChevronLeftIcon), backLabel()),
-    (0, import_react19.createElement)("button", { type: "button", "aria-label": t("Dismiss"), onClick: search.reset }, (0, import_react19.createElement)(CloseIcon))
+    (0, import_react20.createElement)("button", { type: "button", onClick: search.back }, (0, import_react20.createElement)(ChevronLeftIcon), backLabel()),
+    (0, import_react20.createElement)("button", { type: "button", "aria-label": t("Dismiss"), onClick: search.reset }, (0, import_react20.createElement)(CloseIcon))
   );
   return (0, import_react_dom5.createPortal)(
-    (0, import_react19.createElement)(SearchDialog, { search, state, access: context.access, groups: context.organization?.groups ?? [] }),
+    (0, import_react20.createElement)(SearchDialog, { search, state, access: context.access, groups: context.organization?.groups ?? [] }),
     state.container?.isConnected ? state.container : document.body
   );
 }
 
 // src/client/folder-menu.js
-var import_react20 = require("react");
+var import_react21 = require("react");
 var import_react_dom6 = require("react-dom");
 var folderName = (path2) => String(path2).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(path2);
-var Tick = ({ on }) => (0, import_react20.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, on ? (0, import_react20.createElement)(CheckIcon) : null);
+var Tick = ({ on }) => (0, import_react21.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, on ? (0, import_react21.createElement)(CheckIcon) : null);
 function FolderMenu({
   value,
   defaultPath,
@@ -17120,15 +17464,15 @@ function FolderMenu({
   choicesLoading = false
 }) {
   const { isOpen, shownPlace, leaving, button: button6, menu, open, close } = useAnchoredMenu({ compact, minWidth, dismiss: dismiss || disabled });
-  const id = (0, import_react20.useId)();
-  const [info, setInfo] = (0, import_react20.useState)(null);
-  const [view, setView] = (0, import_react20.useState)("list");
-  const [draft, setDraft] = (0, import_react20.useState)("");
-  const [listing, setListing] = (0, import_react20.useState)(null);
-  const [problem, setProblem] = (0, import_react20.useState)("");
-  const [loading, setLoading] = (0, import_react20.useState)(false);
-  const browseRequest = (0, import_react20.useRef)(0);
-  const folderRequest = (0, import_react20.useRef)(0);
+  const id = (0, import_react21.useId)();
+  const [info, setInfo] = (0, import_react21.useState)(null);
+  const [view, setView] = (0, import_react21.useState)("list");
+  const [draft, setDraft] = (0, import_react21.useState)("");
+  const [listing, setListing] = (0, import_react21.useState)(null);
+  const [problem, setProblem] = (0, import_react21.useState)("");
+  const [loading, setLoading] = (0, import_react21.useState)(false);
+  const browseRequest = (0, import_react21.useRef)(0);
+  const folderRequest = (0, import_react21.useRef)(0);
   const currentPath = value ?? defaultPath;
   const scope2 = oneTime && value ? t("Next message only") : void 0;
   const fallback = fallbackLabel ?? (group ? t("Each Worker's own folder") : t("SuperAgent workspace"));
@@ -17136,12 +17480,12 @@ function FolderMenu({
   const menuItems = () => [...menu.current?.querySelectorAll('button[role^="menuitem"]:not(:disabled)') ?? []];
   const showProblem = (reason) => setProblem(reason?.message ?? String(reason));
   const waiting = choicesLoading || Boolean(renderChoices && actions6 && loading);
-  (0, import_react20.useLayoutEffect)(() => {
+  (0, import_react21.useLayoutEffect)(() => {
     if (actions6 || !isOpen || view === "list") return;
     browseRequest.current++;
     close();
   }, [Boolean(actions6), isOpen, view]);
-  (0, import_react20.useLayoutEffect)(() => {
+  (0, import_react21.useLayoutEffect)(() => {
     if (!isOpen || !shownPlace || menu.current !== document.activeElement && menu.current?.contains(document.activeElement)) return;
     if (waiting && view === "list") {
       menu.current?.focus();
@@ -17226,10 +17570,10 @@ function FolderMenu({
   };
   const known2 = (info?.folders ?? []).filter((folder) => team || folder.path !== defaultPath || folder.path === value);
   const folders = value && !known2.some((folder) => folder.path === value) ? [{ path: value, title: folderName(value) }, ...known2] : known2;
-  const choices = !shownPlace ? null : renderChoices ? renderChoices({ close, trigger: button6.current, loading }) : (0, import_react20.createElement)(
-    import_react20.Fragment,
+  const choices = !shownPlace ? null : renderChoices ? renderChoices({ close, trigger: button6.current, loading }) : (0, import_react21.createElement)(
+    import_react21.Fragment,
     null,
-    team ? null : (0, import_react20.createElement)(
+    team ? null : (0, import_react21.createElement)(
       "button",
       {
         type: "button",
@@ -17239,44 +17583,44 @@ function FolderMenu({
         title: group ? void 0 : defaultPath ?? info?.team ?? void 0,
         onClick: () => choose("")
       },
-      (0, import_react20.createElement)(
+      (0, import_react21.createElement)(
         "span",
         { className: "bt-folder-copy" },
-        (0, import_react20.createElement)("span", { className: "bt-menu-label" }, fallback),
-        defaultPath ? (0, import_react20.createElement)("span", { className: "bt-folder-path" }, defaultPath) : null
+        (0, import_react21.createElement)("span", { className: "bt-menu-label" }, fallback),
+        defaultPath ? (0, import_react21.createElement)("span", { className: "bt-folder-path" }, defaultPath) : null
       ),
-      (0, import_react20.createElement)(Tick, { on: !value })
+      (0, import_react21.createElement)(Tick, { on: !value })
     ),
-    oneTime || folders.length > 0 ? (0, import_react20.createElement)(
+    oneTime || folders.length > 0 ? (0, import_react21.createElement)(
       "div",
       { className: "bt-model-group", role: "presentation" },
       oneTime ? t("Next message only") : t("Folders")
     ) : null,
-    folders.map((folder) => (0, import_react20.createElement)(
+    folders.map((folder) => (0, import_react21.createElement)(
       "button",
       { key: folder.path, type: "button", role: "menuitemradio", tabIndex: -1, "aria-checked": folder.path === value, title: folder.path, onClick: () => choose(folder.path) },
-      (0, import_react20.createElement)("span", { className: "bt-folder-copy" }, (0, import_react20.createElement)("span", { className: "bt-menu-label" }, folder.title), (0, import_react20.createElement)("span", { className: "bt-folder-path" }, folder.path)),
-      (0, import_react20.createElement)(Tick, { on: folder.path === value })
+      (0, import_react21.createElement)("span", { className: "bt-folder-copy" }, (0, import_react21.createElement)("span", { className: "bt-menu-label" }, folder.title), (0, import_react21.createElement)("span", { className: "bt-folder-path" }, folder.path)),
+      (0, import_react21.createElement)(Tick, { on: folder.path === value })
     )),
-    (0, import_react20.createElement)("div", { className: "bt-menu-sep", role: "separator" })
+    (0, import_react21.createElement)("div", { className: "bt-menu-sep", role: "separator" })
   );
-  const listView = (0, import_react20.createElement)("div", { key: "list", className: "bt-folder-view" }, choices, actions6 ? (0, import_react20.createElement)(
-    import_react20.Fragment,
+  const listView = (0, import_react21.createElement)("div", { key: "list", className: "bt-folder-view" }, choices, actions6 ? (0, import_react21.createElement)(
+    import_react21.Fragment,
     null,
-    loading ? (0, import_react20.createElement)("div", { className: "bt-model-none", role: "status" }, t("Loading…")) : null,
-    info?.picker === "native" ? (0, import_react20.createElement)("button", { type: "button", role: "menuitem", tabIndex: -1, onClick: pickNative }, (0, import_react20.createElement)(FolderIcon), (0, import_react20.createElement)("span", { className: "bt-menu-label" }, t("Choose a folder…"))) : null,
-    info?.picker === "browse" ? (0, import_react20.createElement)("button", { type: "button", role: "menuitem", tabIndex: -1, onClick: () => browse(currentPath) }, (0, import_react20.createElement)(FolderIcon), (0, import_react20.createElement)("span", { className: "bt-menu-label" }, t("Browse folders…"))) : null,
-    (0, import_react20.createElement)("button", { type: "button", role: "menuitem", tabIndex: -1, onClick: () => {
+    loading ? (0, import_react21.createElement)("div", { className: "bt-model-none", role: "status" }, t("Loading…")) : null,
+    info?.picker === "native" ? (0, import_react21.createElement)("button", { type: "button", role: "menuitem", tabIndex: -1, onClick: pickNative }, (0, import_react21.createElement)(FolderIcon), (0, import_react21.createElement)("span", { className: "bt-menu-label" }, t("Choose a folder…"))) : null,
+    info?.picker === "browse" ? (0, import_react21.createElement)("button", { type: "button", role: "menuitem", tabIndex: -1, onClick: () => browse(currentPath) }, (0, import_react21.createElement)(FolderIcon), (0, import_react21.createElement)("span", { className: "bt-menu-label" }, t("Browse folders…"))) : null,
+    (0, import_react21.createElement)("button", { type: "button", role: "menuitem", tabIndex: -1, onClick: () => {
       browseRequest.current++;
       setDraft(currentPath ?? "");
       setView("type");
-    } }, (0, import_react20.createElement)(PencilIcon), (0, import_react20.createElement)("span", { className: "bt-menu-label" }, t("Enter a path…")))
+    } }, (0, import_react21.createElement)(PencilIcon), (0, import_react21.createElement)("span", { className: "bt-menu-label" }, t("Enter a path…")))
   ) : null);
-  const typeView = (0, import_react20.createElement)(
+  const typeView = (0, import_react21.createElement)(
     "div",
     { key: "type", className: "bt-folder-view" },
-    (0, import_react20.createElement)("button", { type: "button", role: "menuitem", className: "bt-folder-back", onClick: () => setView("list") }, (0, import_react20.createElement)(ChevronLeftIcon), (0, import_react20.createElement)("span", { className: "bt-menu-label" }, t("Back"))),
-    (0, import_react20.createElement)("input", {
+    (0, import_react21.createElement)("button", { type: "button", role: "menuitem", className: "bt-folder-back", onClick: () => setView("list") }, (0, import_react21.createElement)(ChevronLeftIcon), (0, import_react21.createElement)("span", { className: "bt-menu-label" }, t("Back"))),
+    (0, import_react21.createElement)("input", {
       className: "bt-folder-input",
       value: draft,
       spellCheck: false,
@@ -17290,30 +17634,30 @@ function FolderMenu({
         typed();
       }
     }),
-    (0, import_react20.createElement)("button", { type: "button", role: "menuitem", className: "bt-folder-use", disabled: draft.trim() === "", onClick: typed }, t("Use this folder"))
+    (0, import_react21.createElement)("button", { type: "button", role: "menuitem", className: "bt-folder-use", disabled: draft.trim() === "", onClick: typed }, t("Use this folder"))
   );
   const parent = listing?.crumbs?.length > 1 ? listing.crumbs.at(-2) : void 0;
   const inside = listing?.entries?.filter((entry) => !entry.hidden) ?? [];
-  const browseView = listing ? (0, import_react20.createElement)(
+  const browseView = listing ? (0, import_react21.createElement)(
     "div",
     { key: `browse:${listing.path}`, className: "bt-folder-view" },
-    (0, import_react20.createElement)("button", { type: "button", role: "menuitem", className: "bt-folder-back", onClick: () => {
+    (0, import_react21.createElement)("button", { type: "button", role: "menuitem", className: "bt-folder-back", onClick: () => {
       browseRequest.current++;
       setView("list");
-    } }, (0, import_react20.createElement)(ChevronLeftIcon), (0, import_react20.createElement)("span", { className: "bt-menu-label" }, t("Back"))),
-    (0, import_react20.createElement)("div", { className: "bt-folder-path bt-folder-here" }, listing.path),
-    parent ? (0, import_react20.createElement)("button", { type: "button", role: "menuitem", title: parent.path, onClick: () => browse(parent.path) }, (0, import_react20.createElement)(FolderIcon), (0, import_react20.createElement)("span", { className: "bt-menu-label" }, t("Up one level"))) : null,
-    inside.map((entry) => (0, import_react20.createElement)(
+    } }, (0, import_react21.createElement)(ChevronLeftIcon), (0, import_react21.createElement)("span", { className: "bt-menu-label" }, t("Back"))),
+    (0, import_react21.createElement)("div", { className: "bt-folder-path bt-folder-here" }, listing.path),
+    parent ? (0, import_react21.createElement)("button", { type: "button", role: "menuitem", title: parent.path, onClick: () => browse(parent.path) }, (0, import_react21.createElement)(FolderIcon), (0, import_react21.createElement)("span", { className: "bt-menu-label" }, t("Up one level"))) : null,
+    inside.map((entry) => (0, import_react21.createElement)(
       "button",
       { key: entry.path, type: "button", role: "menuitem", onClick: () => browse(entry.path) },
-      (0, import_react20.createElement)(FolderIcon),
-      (0, import_react20.createElement)("span", { className: "bt-menu-label" }, entry.name),
-      (0, import_react20.createElement)(ChevronRightIcon)
+      (0, import_react21.createElement)(FolderIcon),
+      (0, import_react21.createElement)("span", { className: "bt-menu-label" }, entry.name),
+      (0, import_react21.createElement)(ChevronRightIcon)
     )),
-    inside.length === 0 ? (0, import_react20.createElement)("div", { className: "bt-model-none" }, t("No folders inside.")) : null,
-    listing.truncated ? (0, import_react20.createElement)("div", { className: "bt-folder-path bt-folder-here" }, t("Some folders are not shown.")) : null,
-    (0, import_react20.createElement)("div", { className: "bt-menu-sep", role: "separator" }),
-    (0, import_react20.createElement)("button", { type: "button", role: "menuitem", className: "bt-folder-use", onClick: () => choose(listing.path) }, t("Use this folder"))
+    inside.length === 0 ? (0, import_react21.createElement)("div", { className: "bt-model-none" }, t("No folders inside.")) : null,
+    listing.truncated ? (0, import_react21.createElement)("div", { className: "bt-folder-path bt-folder-here" }, t("Some folders are not shown.")) : null,
+    (0, import_react21.createElement)("div", { className: "bt-menu-sep", role: "separator" }),
+    (0, import_react21.createElement)("button", { type: "button", role: "menuitem", className: "bt-folder-use", onClick: () => choose(listing.path) }, t("Use this folder"))
   ) : null;
   const shownView = view === "type" ? typeView : view === "browse" && browseView ? browseView : listView;
   const trigger = {
@@ -17331,10 +17675,10 @@ function FolderMenu({
       } else if (isOpen) onKeyDown(event);
     }
   };
-  return (0, import_react20.createElement)(
-    import_react20.Fragment,
+  return (0, import_react21.createElement)(
+    import_react21.Fragment,
     null,
-    renderTrigger ? renderTrigger(trigger) : (0, import_react20.createElement)(
+    renderTrigger ? renderTrigger(trigger) : (0, import_react21.createElement)(
       "button",
       {
         ...trigger,
@@ -17344,14 +17688,14 @@ function FolderMenu({
         "aria-description": scope2,
         title: scope2 ? `${currentPath} · ${scope2}` : currentPath ?? menuLabel
       },
-      compact ? (0, import_react20.createElement)(FolderIcon) : (0, import_react20.createElement)(import_react20.Fragment, null, (0, import_react20.createElement)(
+      compact ? (0, import_react21.createElement)(FolderIcon) : (0, import_react21.createElement)(import_react21.Fragment, null, (0, import_react21.createElement)(
         "span",
         { className: "bt-model-copy" },
-        (0, import_react20.createElement)("span", { className: "bt-model-name" }, currentPath ? folderName(currentPath) : fallback, scope2 ? ` · ${scope2}` : null),
-        currentPath ? (0, import_react20.createElement)("span", { className: "bt-model-provider" }, currentPath) : null
-      ), (0, import_react20.createElement)(ChevronDownIcon, { className: "bt-model-caret" }))
+        (0, import_react21.createElement)("span", { className: "bt-model-name" }, currentPath ? folderName(currentPath) : fallback, scope2 ? ` · ${scope2}` : null),
+        currentPath ? (0, import_react21.createElement)("span", { className: "bt-model-provider" }, currentPath) : null
+      ), (0, import_react21.createElement)(ChevronDownIcon, { className: "bt-model-caret" }))
     ),
-    shownPlace ? (0, import_react_dom6.createPortal)((0, import_react20.createElement)(
+    shownPlace ? (0, import_react_dom6.createPortal)((0, import_react21.createElement)(
       "div",
       {
         ref: menu,
@@ -17367,7 +17711,7 @@ function FolderMenu({
         onKeyDown
       },
       shownView,
-      problem ? (0, import_react20.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem) : null
+      problem ? (0, import_react21.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem) : null
     ), document.body) : null
   );
 }
@@ -17534,7 +17878,7 @@ function mainLocationOptions(options2, registry2, connected, selection) {
 }
 
 // src/client/main-location.js
-var import_react21 = require("react");
+var import_react22 = require("react");
 var permissionLabels = { read: "Read access", write: "Write access", search: "Search access", command: "Command access" };
 function locationName(choice, choices = []) {
   if (choice.target === "auto") return choice.folderless ? t("No folder") : t("Auto");
@@ -17560,7 +17904,7 @@ function locationSelection(compose) {
 }
 var submitted = /* @__PURE__ */ new WeakMap();
 function useLocationReceipt(input) {
-  (0, import_react21.useLayoutEffect)(() => {
+  (0, import_react22.useLayoutEffect)(() => {
     if (!input) return;
     const observe = () => {
       const { pending, nextLocation } = input.getSnapshot();
@@ -17585,12 +17929,12 @@ function acceptMainLocation(input) {
   if (sent.choice === nextLocation) input.update({ nextLocation: null, directoryError: null });
 }
 function useLocationCatalog(input, instanceId, call2, connected, selected) {
-  const [result, setResult] = (0, import_react21.useState)(null);
-  const [refresh, setRefresh] = (0, import_react21.useState)(null);
+  const [result, setResult] = (0, import_react22.useState)(null);
+  const [refresh, setRefresh] = (0, import_react22.useState)(null);
   const reload = () => setRefresh({ key: input?.key });
   const enabled = Boolean(input && instanceId && (refresh?.key === input.key || selected));
-  const source2 = (0, import_react21.useMemo)(() => enabled ? { input, instanceId, connected } : null, [enabled, input, instanceId, connected, call2, refresh]);
-  (0, import_react21.useEffect)(() => {
+  const source2 = (0, import_react22.useMemo)(() => enabled ? { input, instanceId, connected } : null, [enabled, input, instanceId, connected, call2, refresh]);
+  (0, import_react22.useEffect)(() => {
     if (connected || !input) return;
     const changed10 = (event) => {
       if (event.detail === instanceId) reload();
@@ -17598,7 +17942,7 @@ function useLocationCatalog(input, instanceId, call2, connected, selected) {
     window.addEventListener(workspaceChanged, changed10);
     return () => window.removeEventListener(workspaceChanged, changed10);
   }, [connected, instanceId, input]);
-  (0, import_react21.useEffect)(() => {
+  (0, import_react22.useEffect)(() => {
     if (!source2) return;
     let active2 = true;
     void call2(connected ? "execution-options" : "workspace-list", { instanceId }).then((data) => {
@@ -17667,15 +18011,15 @@ function MainLocationDirectory({ state, input, compose, call: call2, loadDirecto
   const options2 = state.directoryOptions;
   const selection = locationSelection(compose);
   const visible = Boolean(state.binding && input && options2?.execution && !state.connection?.connected);
-  const model3 = (0, import_react21.useMemo)(() => visible ? mainLocationOptions(options2, null, false, selection) : null, [visible, options2, selection, language()]);
+  const model3 = (0, import_react22.useMemo)(() => visible ? mainLocationOptions(options2, null, false, selection) : null, [visible, options2, selection, language()]);
   if (!model3) return null;
   const { current, saved } = model3;
   if (current.target !== "local-only" || current.workspaceId || saved.target !== "local-only" || current.blocked) return null;
   const error = compose.directoryError || state.directoryError;
-  return (0, import_react21.createElement)(
+  return (0, import_react22.createElement)(
     "div",
     { className: "bt-sidebar-directory" },
-    (0, import_react21.createElement)(FolderMenu, {
+    (0, import_react22.createElement)(FolderMenu, {
       ...directoryProps({ state, input, call: call2, loadDirectories }),
       key: input.key,
       oneTime: true,
@@ -17687,7 +18031,7 @@ function MainLocationDirectory({ state, input, compose, call: call2, loadDirecto
       dismiss: dismissed(state),
       disabled: locationLocked(state, input)
     }),
-    error ? (0, import_react21.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null
+    error ? (0, import_react22.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null
   );
 }
 function locationRows({ model: model3, selection, registry: registry2, canChange, readOnly, onManage, onChoose, close, trigger, loading }) {
@@ -17706,31 +18050,31 @@ function locationRows({ model: model3, selection, registry: registry2, canChange
     close();
     onChoose(choice);
   };
-  const manage = (page, label2) => (0, import_react21.createElement)("button", { type: "button", role: "menuitem", tabIndex: -1, onClick: () => {
+  const manage = (page, label2) => (0, import_react22.createElement)("button", { type: "button", role: "menuitem", tabIndex: -1, onClick: () => {
     close();
     onManage(page, trigger);
-  } }, (0, import_react21.createElement)(GearIcon), label2);
-  return (0, import_react21.createElement)(
+  } }, (0, import_react22.createElement)(GearIcon), label2);
+  return (0, import_react22.createElement)(
     "div",
     { className: "bt-location-choices" },
-    (0, import_react21.createElement)("div", { className: "bt-model-group" }, t("Next message only")),
-    selection && !choices.some((choice) => locationKey(choice) === savedKey && !choice.blocked) ? (0, import_react21.createElement)("button", {
+    (0, import_react22.createElement)("div", { className: "bt-model-group" }, t("Next message only")),
+    selection && !choices.some((choice) => locationKey(choice) === savedKey && !choice.blocked) ? (0, import_react22.createElement)("button", {
       type: "button",
       role: "menuitem",
       tabIndex: -1,
       disabled: !canChange,
       onClick: () => choose(null)
     }, t("Instance default"), " · ", locationName(saved)) : null,
-    [...groups2].map(([group, { device: device2, rows: rows3 }]) => (0, import_react21.createElement)(
+    [...groups2].map(([group, { device: device2, rows: rows3 }]) => (0, import_react22.createElement)(
       "div",
       { key: group, role: "group", "aria-label": device2 },
-      (0, import_react21.createElement)("div", { className: "bt-model-group" }, device2),
+      (0, import_react22.createElement)("div", { className: "bt-model-group" }, device2),
       rows3.map((choice) => {
         const key2 = locationKey(choice);
         const active2 = key2 === currentKey && !current.blocked;
         const label2 = [locationName(choice, choices), key2 === savedKey && t("Instance default")].filter(Boolean).join(" · ");
         const detail = locationDetails(choice);
-        return (0, import_react21.createElement)(
+        return (0, import_react22.createElement)(
           "button",
           {
             type: "button",
@@ -17743,22 +18087,22 @@ function locationRows({ model: model3, selection, registry: registry2, canChange
             disabled: !readOnly && (!canChange || choice.blocked || loading || registry2.loading),
             onClick: () => choose(key2 === savedKey ? null : choice)
           },
-          (0, import_react21.createElement)(
+          (0, import_react22.createElement)(
             "span",
             { className: "bt-folder-copy" },
-            (0, import_react21.createElement)("span", { className: "bt-location-name" }, label2),
-            detail ? (0, import_react21.createElement)("span", { className: "bt-location-detail" }, detail) : null
+            (0, import_react22.createElement)("span", { className: "bt-location-name" }, label2),
+            detail ? (0, import_react22.createElement)("span", { className: "bt-location-detail" }, detail) : null
           ),
-          active2 ? (0, import_react21.createElement)(CheckIcon) : null
+          active2 ? (0, import_react22.createElement)(CheckIcon) : null
         );
       })
     )),
-    registry2.loading && !loading ? (0, import_react21.createElement)("div", { className: "bt-model-none", role: "status" }, t("Loading…")) : null,
-    registry2.error ? (0, import_react21.createElement)("div", { role: "alert", className: "bt-folder-error" }, registry2.error) : null,
-    onManage ? (0, import_react21.createElement)(
-      import_react21.Fragment,
+    registry2.loading && !loading ? (0, import_react22.createElement)("div", { className: "bt-model-none", role: "status" }, t("Loading…")) : null,
+    registry2.error ? (0, import_react22.createElement)("div", { role: "alert", className: "bt-folder-error" }, registry2.error) : null,
+    onManage ? (0, import_react22.createElement)(
+      import_react22.Fragment,
       null,
-      (0, import_react21.createElement)("div", { className: "bt-menu-sep", role: "separator" }),
+      (0, import_react22.createElement)("div", { className: "bt-menu-sep", role: "separator" }),
       manage("workspaces", t("Workspaces and devices")),
       manage("execution", t("Execution policy"))
     ) : null
@@ -17774,7 +18118,7 @@ function LocationControl({ state, input, compose, call: call2, loadDirectories, 
   const error = compose.directoryError || state.directoryError;
   const label2 = `${t("Execution location")}: ${name2}`;
   const renderTrigger = (props) => {
-    const summary2 = (0, import_react21.createElement)("span", { className: "bt-model-name" }, name2);
+    const summary2 = (0, import_react22.createElement)("span", { className: "bt-model-name" }, name2);
     const button6 = {
       ...props,
       className: "bt-model-trigger bt-location",
@@ -17785,27 +18129,27 @@ function LocationControl({ state, input, compose, call: call2, loadDirectories, 
       "data-info": unique || void 0,
       title: current.root || label2
     };
-    return (0, import_react21.createElement)(
+    return (0, import_react22.createElement)(
       "div",
       { className: "bt-location-picker" },
-      unique ? (0, import_react21.createElement)("span", { className: "bt-location-static", title: current.root }, (0, import_react21.createElement)(FolderIcon), summary2) : null,
-      (0, import_react21.createElement)("button", button6, unique ? (0, import_react21.createElement)(InfoIcon) : (0, import_react21.createElement)(
-        import_react21.Fragment,
+      unique ? (0, import_react22.createElement)("span", { className: "bt-location-static", title: current.root }, (0, import_react22.createElement)(FolderIcon), summary2) : null,
+      (0, import_react22.createElement)("button", button6, unique ? (0, import_react22.createElement)(InfoIcon) : (0, import_react22.createElement)(
+        import_react22.Fragment,
         null,
-        (0, import_react21.createElement)(FolderIcon),
+        (0, import_react22.createElement)(FolderIcon),
         summary2,
-        scope2 ? (0, import_react21.createElement)("span", { className: "bt-location-scope" }, scope2) : null,
-        (0, import_react21.createElement)(ChevronDownIcon, { className: "bt-model-caret" })
+        scope2 ? (0, import_react22.createElement)("span", { className: "bt-location-scope" }, scope2) : null,
+        (0, import_react22.createElement)(ChevronDownIcon, { className: "bt-model-caret" })
       ))
     );
   };
   const onChoose = (choice) => {
     if (canCommand && !locationLocked(state, input)) setLocation(input, choice);
   };
-  return (0, import_react21.createElement)(
+  return (0, import_react22.createElement)(
     "div",
     { className: "bt-main-context bt-main-location" },
-    (0, import_react21.createElement)(FolderMenu, {
+    (0, import_react22.createElement)(FolderMenu, {
       ...connected || !canChange ? {} : directoryProps({ state, input, call: call2, loadDirectories }),
       value: current.target === "local-only" ? current.root : void 0,
       label: t("Execution location"),
@@ -17825,8 +18169,8 @@ function LocationControl({ state, input, compose, call: call2, loadDirectories, 
         onManage: connected ? null : onManage
       })
     }),
-    current.notice ? (0, import_react21.createElement)("span", { role: "status", className: "bt-main-directory-note bt-main-directory-warning" }, current.notice) : null,
-    error ? (0, import_react21.createElement)("span", { role: "alert", className: "bt-main-error" }, error) : null
+    current.notice ? (0, import_react22.createElement)("span", { role: "status", className: "bt-main-directory-note bt-main-directory-warning" }, current.notice) : null,
+    error ? (0, import_react22.createElement)("span", { role: "alert", className: "bt-main-error" }, error) : null
   );
 }
 function useMainLocation({ state, input, compose, canCommand, call: call2, loadDirectories, onManage }) {
@@ -17837,7 +18181,7 @@ function useMainLocation({ state, input, compose, canCommand, call: call2, loadD
   const needsRegistry = Boolean(selection?.workspaceId || selection?.deviceIncarnation);
   const registry2 = useLocationCatalog(input, state.binding?.instanceId, call2, connected, needsRegistry);
   const options2 = state.directoryOptions;
-  const model3 = (0, import_react21.useMemo)(() => {
+  const model3 = (0, import_react22.useMemo)(() => {
     const catalog2 = connected && registry2.data ? { execution: registry2.data } : options2;
     if (!catalog2?.execution) return null;
     const result = mainLocationOptions(catalog2, registry2.data, connected, selection);
@@ -17858,7 +18202,7 @@ function useMainLocation({ state, input, compose, canCommand, call: call2, loadD
     if (current.blocked) throw new Error(current.notice);
     return locationRequest(current);
   };
-  const directoryControl = model3 && state.binding ? (0, import_react21.createElement)(LocationControl, {
+  const directoryControl = model3 && state.binding ? (0, import_react22.createElement)(LocationControl, {
     key: input?.key,
     state,
     input,
@@ -17870,7 +18214,7 @@ function useMainLocation({ state, input, compose, canCommand, call: call2, loadD
     registry: registry2,
     model: model3,
     selection
-  }) : state.directoryError ? (0, import_react21.createElement)("span", { className: "bt-main-error", role: "alert" }, state.directoryError) : null;
+  }) : state.directoryError ? (0, import_react22.createElement)("span", { className: "bt-main-error", role: "alert" }, state.directoryError) : null;
   return { current, directoryControl, request, environmentId, uploadEnvironmentId, ready: Boolean(input && (pending || current && !current.blocked)) };
 }
 var MAIN_LOCATION_CSS = `
@@ -18082,86 +18426,6 @@ function turnDetector({ loud = 0.12, quiet = 0.06, quietMs = 1200 } = {}) {
     if (level < quiet) quietSince ||= now;
     return quietSince && now - quietSince >= quietMs ? "done" : "speech";
   };
-}
-
-// src/client/mark.js
-var import_react22 = require("react");
-var STATES = ["idle", "thinking", "searching", "working", "sending", "orbit", "waiting", "alert", "done"];
-function useGaze(ref, enabled) {
-  (0, import_react22.useEffect)(() => {
-    if (!enabled) return void 0;
-    let frame = 0;
-    let point = null;
-    const place = () => {
-      frame = 0;
-      const node = ref.current;
-      if (!node || !point || !mascotInteraction()) return;
-      const box = node.getBoundingClientRect();
-      const clamp2 = (value) => Math.max(-1, Math.min(1, value));
-      node.style.setProperty("--bt-gx", clamp2((point.x - box.left - box.width / 2) / 160).toFixed(2));
-      node.style.setProperty("--bt-gy", clamp2((point.y - box.top - box.height / 2) / 160).toFixed(2));
-    };
-    const onMove = (event) => {
-      if (!mascotInteraction()) return;
-      point = { x: event.clientX, y: event.clientY };
-      if (!frame) frame = requestAnimationFrame(place);
-    };
-    const onLeave = () => {
-      point = null;
-      ref.current?.style.setProperty("--bt-gx", "0");
-      ref.current?.style.setProperty("--bt-gy", "0");
-    };
-    window.addEventListener("pointermove", onMove, { passive: true });
-    document.documentElement.addEventListener("pointerleave", onLeave);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("pointermove", onMove);
-      document.documentElement.removeEventListener("pointerleave", onLeave);
-    };
-  }, [enabled]);
-}
-var FIDGETS = ["hop", "sway", "stretch", "look"];
-function BotMark({ bot, look: given, size = 36, state = "idle", live = false, gaze = false, pokeable = false, label: label2 }) {
-  const look = given ?? lookOf(bot);
-  const ref = (0, import_react22.useRef)(null);
-  const maskId = (0, import_react22.useRef)("");
-  if (maskId.current === "") maskId.current = `bt-mark-${nextMarkSerial()}`;
-  const [poked, setPoked] = (0, import_react22.useState)(false);
-  (0, import_react22.useEffect)(() => {
-    if (!poked) return void 0;
-    const node = ref.current;
-    const reset = (event) => {
-      if (event.animationName.startsWith("bt-poke")) setPoked(false);
-    };
-    node?.addEventListener("animationcancel", reset);
-    return () => node?.removeEventListener("animationcancel", reset);
-  }, [poked]);
-  const [broken, setBroken] = (0, import_react22.useState)("");
-  const image = look.image && look.image !== broken ? look.image : void 0;
-  useGaze(ref, gaze);
-  const common = {
-    ref,
-    className: poked ? "bt-mark bt-mark-poke" : "bt-mark",
-    "data-shape": image ? "image" : shapeId(look.shape),
-    "data-state": STATES.includes(state) ? state : "idle",
-    "data-live": live ? "" : void 0,
-    "data-fidget": live ? FIDGETS[fnv1a(`${bot?.id ?? ""}:fidget`) % FIDGETS.length] : void 0,
-    "data-gaze": gaze ? "" : void 0,
-    "data-poke": pokeable ? "" : void 0,
-    style: { width: size, height: size, ...live ? { "--bt-delay": `${-(fnv1a(String(bot?.id ?? "")) % 5e3) / 1e3}s`, "--bt-fidget-delay": `${-(fnv1a(`${bot?.id ?? ""}:when`) % 9e3) / 1e3}s` } : {} },
-    role: label2 ? "img" : void 0,
-    "aria-label": label2,
-    "aria-hidden": label2 ? void 0 : true,
-    onClick: pokeable ? () => {
-      if (mascotInteraction()) setPoked(true);
-    } : void 0,
-    onAnimationEnd: poked ? (event) => {
-      if (event.animationName.startsWith("bt-poke")) setPoked(false);
-    } : void 0
-  };
-  if (image) return (0, import_react22.createElement)("span", common, (0, import_react22.createElement)("img", { className: "bt-mark-img", src: image, alt: "", draggable: false, onError: () => setBroken(image) }));
-  const box = shapeOf(look.shape).size;
-  return (0, import_react22.createElement)("span", common, (0, import_react22.createElement)("svg", { viewBox: `0 0 ${box} ${box}`, dangerouslySetInnerHTML: { __html: characterMarkup(look.shape, look.color).replaceAll(MASK_ID, maskId.current) } }));
 }
 
 // src/client/text.js
@@ -19366,7 +19630,7 @@ function MainComposer({
     error || errorAction ? (0, import_react24.createElement)(
       "div",
       { className: `bt-main-error${errorAction ? " bt-main-error-action" : ""}`, role: "alert" },
-      (0, import_react24.createElement)("p", null, error, pending && pending.request.text !== text ? (0, import_react24.createElement)("span", { className: "bt-main-pending-text", title: pending.request.text }, pending.request.text) : null),
+      (0, import_react24.createElement)("p", null, error, pending && pending.request.text !== text ? (0, import_react24.createElement)("span", { className: "bt-main-pending-text", tabIndex: 0 }, pending.request.text) : null),
       errorAction ? (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
         if (!composing.current) errorAction();
       } }, t("Send again")) : null
@@ -19422,15 +19686,6 @@ function MainComposer({
         "div",
         { className: "bt-main-tools" },
         workerProfiles,
-        (0, import_react24.createElement)("button", {
-          type: "button",
-          className: "bt-soft bt-main-icon-btn",
-          disabled: !canDictate || busy || voiceState === "preparing" || voiceState === "transcribing",
-          "aria-pressed": voiceState === "recording" || dictation.listening,
-          "aria-label": t(voiceState === "recording" || dictation.listening ? "Stop dictation" : "Start dictation"),
-          title: t(voiceState === "recording" || dictation.listening ? "Stop dictation" : "Start dictation"),
-          onClick: () => void toggleVoice()
-        }, (0, import_react24.createElement)(MicIcon)),
         onFiles ? (0, import_react24.createElement)("input", {
           type: "file",
           ref: fileInput,
@@ -19450,6 +19705,15 @@ function MainComposer({
           title: t("Add files"),
           onClick: () => fileInput.current?.click()
         }, (0, import_react24.createElement)(PaperclipIcon)) : null,
+        (0, import_react24.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-main-icon-btn",
+          disabled: !canDictate || busy || voiceState === "preparing" || voiceState === "transcribing",
+          "aria-pressed": voiceState === "recording" || dictation.listening,
+          "aria-label": t(voiceState === "recording" || dictation.listening ? "Stop dictation" : "Start dictation"),
+          title: t(voiceState === "recording" || dictation.listening ? "Stop dictation" : "Start dictation"),
+          onClick: () => void toggleVoice()
+        }, (0, import_react24.createElement)(MicIcon)),
         showVoiceStart ? (0, import_react24.createElement)("button", {
           className: "bt-soft bt-main-icon-btn bt-main-voice-toggle",
           type: "button",
@@ -19569,20 +19833,20 @@ var MAIN_INPUT_CSS = `
 .bt-native-main-input{display:flex;flex-direction:column;min-width:0;max-height:calc(100vh - 160px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .bt-main-composer.bt-main-composer-form,.bt-superagent-model-dock{width:min(880px,100% - 32px)}
 .bt-main-composer.bt-main-composer-form{
-  container:bt-input/inline-size;box-sizing:border-box;flex:none;gap:8px;margin:8px auto 16px;padding:12px;
+  container:bt-input/inline-size;box-sizing:border-box;flex:none;gap:4px;margin:8px auto 16px;padding:8px 12px;
   max-height:min(50vh,448px);overflow:auto;scrollbar-width:thin;scroll-padding:8px;
-  border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-popover);background:var(--bt-surface-raised,var(--bt-card));
-  color:var(--bt-ink);box-shadow:var(--bt-shadow-sm,var(--bt-card-shadow))
+  border:1px solid var(--bt-line);border-radius:var(--bt-radius-composer);background:var(--bt-surface-raised);
+  color:var(--bt-ink);box-shadow:var(--bt-shadow-md)
 }
 .bt-main-composer-form:focus-within{outline:none}
-.bt-main-composer-form:has(>textarea:focus){border-color:var(--bt-focus);box-shadow:0 0 0 3px var(--bt-accent-soft),var(--bt-shadow-sm,var(--bt-card-shadow))}
+.bt-main-composer-form:has(>textarea:focus){border-color:var(--bt-focus);box-shadow:0 0 0 3px var(--bt-accent-soft),var(--bt-shadow-md)}
 .bt-main-composer-form>textarea{
   flex:none;field-sizing:content;min-width:0;min-height:32px;max-height:144px;overflow-y:auto;scrollbar-width:thin;
-  padding:4px;font:400 var(--dsh-content-font-size,15px)/24px var(--bt-font);caret-color:var(--bt-accent-text);overflow-wrap:anywhere
+  padding:4px 8px;font:400 var(--dsh-content-font-size,var(--bt-font-heading))/1.6 var(--bt-font);caret-color:var(--bt-accent-text);overflow-wrap:anywhere
 }
 .bt-main-composer-form>textarea::placeholder{color:var(--bt-ink-3);opacity:1}
 .bt-main-composer-form>textarea:disabled{color:var(--bt-ink-2);cursor:default}
-.bt-main-composer-form>.bt-main-error{flex:none;margin:0 4px;line-height:20px;overflow-wrap:anywhere}
+.bt-main-composer-form>.bt-main-error{flex:none;margin:4px 8px;line-height:20px;overflow-wrap:anywhere;white-space:pre-wrap}
 .bt-main-composer-form>.bt-main-error p{min-width:0;max-width:100%;margin:0}
 .bt-main-composer-form>.bt-main-error-action p{flex:1 1 200px}
 .bt-main-composer-form>.bt-main-send{flex:none;flex-wrap:wrap;gap:8px;margin:0;align-items:center}
@@ -19590,7 +19854,9 @@ var MAIN_INPUT_CSS = `
 .bt-main-send>.bt-main-tools,.bt-main-submit-group{display:flex;flex:0 0 auto;align-items:center;gap:4px;max-width:100%;margin-inline-start:auto}
 .bt-main-submit-group{gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .bt-main-tools+.bt-main-submit-group{margin-inline-start:0}
-.bt-main-composer-form .bt-main-send :is(.bt-main-icon-btn,.bt-main-submit){flex:none;border-radius:var(--bt-radius-row);box-sizing:border-box}
+.bt-main-tools>button[aria-haspopup=dialog]{height:auto;min-height:36px;background:var(--bt-surface-soft);border:0;border-radius:var(--bt-radius-pill);padding-inline:12px}
+.bt-main-tools>button[aria-haspopup=dialog]:enabled:hover{background:var(--bt-surface-hover)}
+.bt-main-composer-form .bt-main-send :is(.bt-main-icon-btn,.bt-main-submit){flex:none;border-radius:var(--bt-radius-round);corner-shape:round;box-sizing:border-box}
 .bt-main-composer-form .bt-main-icon-btn svg,.bt-main-submit svg{width:18px;height:18px}
 .bt-main-composer-form .bt-main-send .bt-main-icon-btn{background:transparent;color:var(--bt-ink-2)}
 .bt-main-composer-form .bt-main-icon-btn:hover:not(:disabled){background:var(--bt-surface-hover);color:var(--bt-ink)}
@@ -19598,30 +19864,32 @@ var MAIN_INPUT_CSS = `
 .bt-main-composer-form .bt-main-send .bt-main-voice-toggle:enabled{color:var(--bt-accent-text)}
 .bt-main-composer-form .bt-main-submit:enabled{box-shadow:var(--bt-shadow-sm)}
 .bt-main-composer-form .bt-main-submit:disabled{background:var(--bt-surface-soft);color:var(--bt-ink-3);opacity:1}
-.bt-main-submit-group [data-action=stop-main]{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;height:auto;padding:4px 12px;color:var(--bt-ink);font-size:13px;background:var(--bt-surface-soft)}
+.bt-main-submit-group [data-action=stop-main]{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;height:auto;padding:4px 12px;color:var(--bt-ink);font-size:13px;background:var(--bt-surface-soft);border:0;border-radius:var(--bt-radius-pill)}
 .bt-main-submit-group [data-action=stop-main]::before{content:'';width:10px;height:10px;flex:none;background:currentColor;border-radius:var(--bt-radius-hairline)}
 .bt-main-submit-group [data-action=stop-main]:enabled:hover{background:var(--bt-surface-hover)}
-.bt-main-composer-form :is(button,summary):focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
+.bt-main-composer-form :is(button,summary,.bt-main-pending-text):focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
 
-.bt-main-composer-form .bt-main-attachments{gap:8px;min-height:36px;max-height:min(18vh,136px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:0 4px}
-.bt-main-composer-form .bt-main-attachment{box-sizing:border-box;flex-wrap:wrap;min-width:0;padding:4px 4px 4px 8px;gap:4px 8px;border:0;background:var(--bt-surface-soft);border-radius:var(--bt-radius-input);line-height:18px;font-variant-numeric:tabular-nums}
+.bt-main-composer-form .bt-main-attachments{gap:8px;min-height:36px;max-height:min(18vh,136px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:4px 8px}
+.bt-main-composer-form .bt-main-attachment{box-sizing:border-box;flex-wrap:wrap;min-width:0;padding:4px 4px 4px 8px;gap:4px 8px;border:0;background:var(--bt-surface-soft);border-radius:var(--bt-radius-row);line-height:18px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.bt-main-composer-form .bt-main-attachment>svg{flex:none;color:var(--bt-ink-2)}
 .bt-main-file-name{min-width:0;max-width:min(40ch,100%);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;color:var(--bt-ink)}
 .bt-main-composer-form .bt-main-attachment progress{width:52px;accent-color:var(--bt-accent)}
 .bt-main-composer-form .bt-main-attachment button{min-width:28px;min-height:28px;display:inline-grid;place-items:center;border-radius:var(--bt-radius-menu-item);color:var(--bt-ink-2)}
 .bt-main-attachment button:enabled:hover{background:var(--bt-surface-hover);color:var(--bt-ink)}
-.bt-main-composer-form .bt-main-attachment[data-error] [role=status]{color:var(--bt-danger)}
+.bt-main-composer-form .bt-main-attachment[data-error]{background:var(--bt-danger-soft)}
+.bt-main-composer-form .bt-main-attachment[data-error] [role=status]{min-width:0;white-space:pre-wrap;color:var(--bt-danger)}
 
 .bt-main-input-status,.bt-main-progress{font-size:12px;line-height:18px;color:var(--bt-ink-2)}
 .bt-main-input-status{display:block;text-align:end;margin:0 4px}
 .bt-main-progress{display:flex;align-items:baseline;justify-content:flex-end;gap:4px 8px;flex-wrap:wrap;min-width:0;min-height:28px;max-height:min(24vh,184px);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
-.bt-main-progress-line{display:flex;gap:4px 8px;padding:4px;align-items:baseline;flex:1 1 144px;min-width:0;flex-wrap:wrap}
+.bt-main-progress-line{display:flex;gap:4px 8px;padding:4px 8px;align-items:baseline;flex:1 1 144px;min-width:0;flex-wrap:wrap}
 .bt-main-progress-line:empty{display:none}
 .bt-main-progress:has(>.bt-main-progress-line:only-child){min-height:18px}
 .bt-main-progress-line:only-child{padding-block:0}
 .bt-main-current{display:flex;gap:8px;align-items:baseline;flex:1 1 144px;min-width:0;color:var(--bt-ink);font-weight:500;overflow-wrap:anywhere}
 .bt-main-current::before{content:'';width:6px;height:6px;align-self:center;flex:none;border-radius:var(--bt-radius-round);corner-shape:round;background:var(--bt-accent)}
-.bt-main-current>span,.bt-main-pending-text{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-weight:400}
-.bt-main-current>span{flex:1}
+.bt-main-current>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-weight:400}
+.bt-main-pending-text{display:block;margin-top:4px;max-height:6lh;overflow:auto;scrollbar-width:thin;white-space:pre-wrap;color:var(--bt-ink-2)}
 .bt-main-progress details{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .bt-main-progress details[open]{flex-basis:100%}
 .bt-main-progress summary{display:flex;align-items:center;gap:4px;min-height:28px;box-sizing:border-box;cursor:pointer;color:var(--bt-ink-2);padding:4px 8px;width:fit-content;max-width:100%;list-style:none;border-radius:var(--bt-radius-menu-item)}
@@ -19652,6 +19920,8 @@ var MAIN_INPUT_CSS = `
 @media(prefers-reduced-motion:no-preference){
   body:not([data-bt-motion=quiet]) .bt-main-composer-form{transition:border-color var(--bt-duration-fast) var(--bt-ease-out),box-shadow var(--bt-duration-base) var(--bt-ease-out)}
   body:not([data-bt-motion=quiet]) :is(.bt-main-progress summary svg,.bt-main-submit svg){transition:transform var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) .bt-main-submit{transition:scale var(--bt-duration-base) var(--bt-ease-spring),background-color var(--bt-duration-fast) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-main-submit:enabled:active{scale:.96}
   body:not([data-bt-motion=quiet]) .bt-main-submit:enabled:hover svg{transform:translateY(-2px)}
   body:not([data-bt-motion=quiet]) :is(.bt-main-progress details[open]>ol,.bt-main-attachments>.bt-main-attachment){animation:bt-main-reveal var(--bt-duration-enter) var(--bt-ease-out)}
 }
@@ -23125,6 +23395,7 @@ function profileQuestion(attention) {
   };
 }
 function AnswerForm({ attention, draft, change: change2, submit, busy }) {
+  const composing = (0, import_react35.useRef)(false);
   const answer = plainAnswer(draft);
   const canSubmit = !busy && answer && (attention.freeText !== false || attention.options.includes(answer));
   return (0, import_react35.createElement)(
@@ -23162,8 +23433,21 @@ function AnswerForm({ attention, draft, change: change2, submit, busy }) {
       "aria-label": t("Answer this work question"),
       placeholder: t(draft.choice ? "Add details (optional)" : "Type an answer…"),
       onChange: (event) => change2({ text: event.target.value }),
+      onCompositionStart: () => {
+        composing.current = true;
+      },
+      onCompositionEnd: () => {
+        composing.current = false;
+      },
+      onBlur: () => {
+        composing.current = false;
+      },
       onKeyDown(event) {
-        if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+        if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
+        if (event.key !== "Enter" || event.shiftKey) return;
         event.preventDefault();
         if (canSubmit) event.currentTarget.form?.requestSubmit();
       }
@@ -23316,7 +23600,7 @@ function MainQuestion({ control, goal, state, edits, expanded, call: call2, onSe
       "aria-labelledby": titleId,
       "data-state": reason ?? "waiting",
       onKeyDown: (event) => {
-        if (open && event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented) {
+        if (open && event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !event.defaultPrevented) {
           event.stopPropagation();
           setOpen(false);
           header.current.focus();
@@ -23421,16 +23705,18 @@ var MAIN_QUESTION_CSS = `
   box-sizing:border-box;width:min(100%,880px);margin:8px auto;background:var(--bt-surface-raised);
   border:1px solid var(--bt-line);border-radius:var(--bt-radius-card)
 }
+.bt-main-questions:has(>.bt-question){background:transparent;border:0;row-gap:8px}
 .bt-native-main-input .bt-main-questions{
   width:min(880px,100% - 32px);margin:8px auto 4px;min-height:72px;max-height:min(46vh,max(152px,100vh - 320px));
   overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding:8px
 }
 .bt-question{
   container:bt-question/inline-size;min-width:0;box-sizing:border-box;overflow-wrap:anywhere;text-align:start;
-  background:var(--bt-surface-raised);color:var(--bt-ink);border-radius:var(--bt-radius-card);font:400 14px/1.55 var(--bt-font)
+  background:var(--bt-surface-raised);color:var(--bt-ink);border-radius:var(--bt-radius-card);
+  font:400 var(--dsh-content-font-size,var(--bt-font-body))/1.55 var(--bt-font)
 }
-.bt-main-questions>.bt-question{background:transparent;border-radius:0}
-.bt-main-questions>.bt-question+.bt-question{border-block-start:1px solid var(--bt-line)}
+.bt-main-questions>.bt-question[data-state=waiting]{border:1px solid var(--bt-line);box-shadow:var(--bt-shadow-sm)}
+.bt-main-questions>.bt-question:not([data-state=waiting]):has(>.bt-question-header[aria-expanded=false]){background:transparent}
 .bt-question :is(p,pre){margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-question strong{font-weight:600}
 .bt-question pre{font:400 13px/1.55 ui-monospace,Consolas,monospace;max-height:16em;overflow:auto;scrollbar-width:thin;margin-block:4px 8px;padding:12px;border-radius:var(--bt-radius-input);background:var(--bt-surface-soft);color:var(--bt-ink)}
@@ -23444,22 +23730,28 @@ var MAIN_QUESTION_CSS = `
 }
 .bt-question .bt-question-header:focus-visible{outline-offset:-3px}
 .bt-question .bt-question-header:hover{background:var(--bt-surface-hover)}
-.bt-question-title{grid-area:1/1;min-width:0;font-weight:600;white-space:pre-wrap;line-height:1.45;font-size:var(--dsh-content-font-size,15px)}
+.bt-question-title{grid-area:1/1;min-width:0;font-weight:600;white-space:pre-wrap;line-height:1.45;font-size:var(--dsh-content-font-size,var(--bt-font-heading))}
+.bt-question[data-state=answered] .bt-question-title{font-weight:500}
 .bt-question-header .bt-question-source{grid-area:2/1;min-width:0;font-size:12px;line-height:18px;color:var(--bt-ink-2)}
 .bt-question-header[aria-expanded=false] :is(.bt-question-title,.bt-question-source){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-question-state,.bt-question-check{display:flex;align-items:center;gap:8px;min-width:0}
 .bt-question-state{grid-area:1/2;justify-self:end;color:var(--bt-ink-2);font-size:12px;line-height:18px;font-weight:500}
 .bt-question[data-state=waiting] .bt-question-state{color:var(--bt-accent-text)}
+.bt-main-questions>.bt-question[data-state=waiting] .bt-question-state{background:var(--bt-accent-soft);padding:4px 8px;border-radius:var(--bt-radius-row)}
+.bt-question[data-state=answered] .bt-question-state{color:var(--bt-green)}
 .bt-question-state svg,.bt-question-option svg,.bt-question-caret{flex:none;width:16px;height:16px}
 .bt-question-caret{grid-area:1/3;color:var(--bt-ink-2)}
 .bt-question-source~:is(.bt-question-state,.bt-question-caret){grid-row:1 / span 2}
 .bt-question-header[aria-expanded=true] .bt-question-caret{transform:rotate(180deg)}
-.bt-question-unread{flex:none;width:8px;height:8px;background:var(--bt-accent);border-radius:var(--bt-radius-round);corner-shape:round}
+.bt-question-unread{flex:none;width:6px;height:6px;background:var(--bt-accent);border-radius:var(--bt-radius-round);corner-shape:round}
 .bt-question-panel:not([hidden]),.bt-question-stack,.bt-question-fields,.bt-question-field{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:8px}
 .bt-question-panel:not([hidden]){padding:0 16px 8px}
-.bt-question-panel>[role=alert]{color:var(--bt-danger);font-size:13px}
+.bt-question-panel>[role=alert]{color:var(--bt-danger);font-size:13px;line-height:1.55}
 .bt-question .bt-question-note{font-size:13px;line-height:20px;color:var(--bt-ink-2)}
-.bt-question .bt-question-answer{padding:8px 12px;border-radius:var(--bt-radius-input);background:var(--bt-surface-soft)}
+.bt-question .bt-question-answer{
+  justify-self:end;max-width:min(86%,680px);box-sizing:border-box;padding:8px 16px;
+  border-radius:var(--bt-radius-popover);border-end-end-radius:var(--bt-radius-menu-item);background:var(--bt-user);color:var(--bt-user-ink)
+}
 .bt-question-row,.bt-question-context{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .bt-question-context{gap:4px 16px;color:var(--bt-ink-2);font-size:12px;line-height:18px}
 .bt-question-context>*{min-width:0;max-width:100%}
@@ -23477,25 +23769,30 @@ var MAIN_QUESTION_CSS = `
 .bt-question-field{font-size:13px;flex:1 1 160px;gap:4px}
 .bt-question-check{min-height:36px;accent-color:var(--bt-accent)}
 .bt-question :is(.bt-input,.bt-select),.bt-question .bt-question-option{
-  width:100%;box-sizing:border-box;background:var(--bt-surface-raised);color:var(--bt-ink);font:400 14px/22px var(--bt-font);
+  width:100%;box-sizing:border-box;background:var(--bt-surface-raised);color:var(--bt-ink);font:400 var(--dsh-content-font-size,var(--bt-font-body))/1.55 var(--bt-font);
   min-height:36px;height:auto;min-width:0;border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-input);padding:8px 12px
 }
 .bt-question :is(.bt-input,.bt-select):hover{border-color:var(--bt-control-edge)}
 .bt-question :is(.bt-input,.bt-select):focus{border-color:var(--bt-focus);box-shadow:0 0 0 3px var(--bt-accent-soft)}
 .bt-question :is(.bt-input,.bt-select):focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-question textarea.bt-input{resize:vertical;field-sizing:content;min-height:40px;max-height:160px;scrollbar-width:thin;overflow-wrap:anywhere}
+.bt-question-compose textarea.bt-input:not(:focus,:hover){background:var(--bt-surface-soft);border-color:transparent}
 .bt-question textarea.bt-input::placeholder{color:var(--bt-ink-3);opacity:1}
 .bt-question .bt-question-option{display:flex;align-items:center;gap:4px 8px;text-align:start;flex-wrap:wrap;width:auto;justify-content:flex-start;padding-block:6px;background:var(--bt-surface-soft);border-color:transparent}
 .bt-question .bt-question-option:enabled:hover{background:var(--bt-surface-hover);border-color:var(--bt-line-2)}
 .bt-question-option>.bt-question-note{flex-basis:100%}
 .bt-question .bt-question-option[aria-pressed]{position:relative;padding-inline-start:36px}
-.bt-question-option[aria-pressed]::before,.bt-question-option[aria-pressed]>svg{position:absolute;inset-inline-start:12px;top:10px;width:16px;height:16px;box-sizing:border-box}
+.bt-question-compose .bt-question-option{border-radius:var(--bt-radius-popover);padding-inline-end:16px}
+.bt-question-option[aria-pressed]::before,.bt-question-option[aria-pressed]>svg{position:absolute;inset-inline-start:12px;top:calc(.5lh - 2px);width:16px;height:16px;box-sizing:border-box}
 .bt-question-option[aria-pressed]::before{content:'';border:1px solid var(--bt-control-edge);border-radius:var(--bt-radius-tag);background:var(--bt-surface-raised)}
 .bt-question-compose .bt-question-option[aria-pressed]::before{border-radius:var(--bt-radius-round);corner-shape:round}
 .bt-question .bt-question-option[aria-pressed=true],.bt-question .bt-question-option[aria-pressed=true]:enabled:hover{border-color:var(--bt-focus);background:var(--bt-accent-soft)}
 .bt-question-option[aria-pressed=true]::before{background:var(--bt-accent);border-color:transparent}
 .bt-question-option[aria-pressed=true]>svg{color:var(--bt-accent-ink)}
-.bt-question .bt-question-send{justify-self:end;align-self:end;padding:8px 16px;min-height:40px;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-accent-ink);background:var(--bt-accent);position:relative;isolation:isolate}
+.bt-question .bt-question-send{
+  justify-self:end;align-self:end;padding:8px 16px;min-height:40px;border-radius:var(--bt-radius-popover);
+  font-size:var(--bt-font-body);line-height:20px;font-weight:500;color:var(--bt-accent-ink);background:var(--bt-accent);position:relative;isolation:isolate
+}
 .bt-question .bt-question-send:disabled{opacity:1;background:var(--bt-surface-soft);color:var(--bt-ink-3)}
 .bt-question .bt-question-send:enabled::before{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;background:var(--bt-accent-ink);filter:invert(1);opacity:.08}
 .bt-question .bt-question-send:enabled:hover::before{opacity:.16}
@@ -25471,7 +25768,7 @@ function MailForm({ mail, actions: actions6, onClose, custom, disabled }) {
       google ? (0, import_react43.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: disabled || busy, onClick: signInWithGoogle }, t("Sign in with Google")) : null,
       (0, import_react43.createElement)("span", { className: "bt-set-hint" }),
       (0, import_react43.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: disabled || busy && !pending.current, onClick: () => busy ? actions6.cancel(pending.current) : onClose() }, t("Cancel")),
-      (0, import_react43.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: disabled || busy || !fields9.address.includes("@"), onClick: add }, busy ? t("Verifying…") : t("Add"))
+      (0, import_react43.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-send", disabled: disabled || busy || !fields9.address.includes("@"), onClick: add }, busy ? t("Verifying…") : t("Add"))
     )
   );
 }
@@ -25782,11 +26079,19 @@ function MailConfirmations({ works, instanceId, call: call2, openConnectors }) {
   ) : null;
 }
 var MAIL_CSS = `
-.bt-mail-form{gap:10px}
-.bt-mail-seg{align-self:flex-start}
-.bt-mail-guide{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--bt-hover);font-size:12px;line-height:18px;color:var(--bt-ink-2)}
+.bt-mail-form{gap:12px;padding-inline-start:0;min-width:0;container-type:inline-size}
+.bt-mail-form .bt-secret-row-actions,.bt-mail-rule{flex-wrap:wrap}
+.bt-mail-form .bt-secret-field{min-width:0;max-width:100%}
+.bt-mail-seg{align-self:flex-start;max-width:100%;box-sizing:border-box}
+.bt-mail-seg button{padding-inline:10px;min-width:0}
+.bt-mail-guide{display:flex;flex-direction:column;gap:8px;font-size:var(--bt-ps-small);line-height:20px;color:var(--bt-ink-2)}
 .bt-mail-guide ol{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px}
-.bt-mail-links{display:flex;gap:16px}
+.bt-mail-links{display:flex;flex-wrap:wrap;gap:8px 16px}
+@container (width < 420px){
+  .bt-mail-form .bt-mail-seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+  .bt-mail-form .bt-mail-seg .bt-thumb{display:none}
+  .bt-mail-form .bt-mail-seg button[aria-pressed=true]{background:var(--bt-card);box-shadow:var(--bt-shadow-sm)}
+}
 .bt-mail-error{font-size:12px;line-height:16px;color:var(--bt-danger)}
 .bt-q-fields{display:flex;flex-direction:column;gap:8px;min-width:0}
 .bt-q-fields-dense{gap:6px}
@@ -25799,7 +26104,6 @@ var MAIL_CSS = `
 .bt-q-field-textarea{width:100%;min-height:66px;max-height:240px;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13.5px;line-height:20px;resize:vertical;box-sizing:border-box;outline:none}
 .bt-q-field-textarea:focus{border-color:var(--bt-accent)}
 .bt-q-field-err{font-size:12px;line-height:16px;color:var(--bt-danger)}
-.bt-mail-seg{max-width:100%;flex-wrap:wrap}
 .bt-mail-card .bt-mail-attachments{display:grid;gap:4px}
 .bt-mail-card .bt-q-foot-split,.bt-mail-card .bt-q-foot-end{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .bt-mail-card .bt-q-foot-start{margin-inline-end:auto}
@@ -29014,6 +29318,7 @@ function RoleEditor({
         (0, import_react52.createElement)(MenuSelect, {
           className: "bt-main-settings-select",
           label: t("{role} model", { role: label2 }),
+          "data-settings-target": role + "-model",
           value: follows ? "main" : ref,
           options: [...options2, ...modelOptions],
           ref: main ? mainModelField : void 0,
@@ -29070,11 +29375,147 @@ function RoleEditor({
     )
   );
 }
-function RoleEditors({ snapshot, draft, problem, ...controls }) {
-  return (0, import_react52.createElement)("div", { className: "bt-role-editors" }, (0, import_react52.createElement)(
+function ModelImpact({ base, draft }) {
+  const before = resolveRoleModels(base);
+  const after = resolveRoleModels(draft);
+  const changed10 = (role) => before[role]?.modelSource !== after[role]?.modelSource || before[role]?.model?.provider !== after[role]?.model?.provider || before[role]?.model?.model !== after[role]?.model?.model;
+  if (!ROLE_IDS.some(changed10)) return null;
+  const route2 = (role, profile) => (0, import_react52.createElement)(
+    "td",
+    null,
+    modelLabel(profile?.model),
+    role !== "main" && profile && (0, import_react52.createElement)("span", { className: "bt-ps-hint" }, sourceLabel(profile))
+  );
+  return (0, import_react52.createElement)(
+    "table",
+    { className: "bt-role-table bt-model-impact", "aria-label": t("Model changes") },
+    (0, import_react52.createElement)("thead", null, (0, import_react52.createElement)(
+      "tr",
+      null,
+      (0, import_react52.createElement)("th", { scope: "col" }, t("Model changes")),
+      (0, import_react52.createElement)("th", { scope: "col" }, t("Saved configuration")),
+      (0, import_react52.createElement)("th", { scope: "col" }, t("Current draft"))
+    )),
+    (0, import_react52.createElement)("tbody", null, ROLE_IDS.map((role) => {
+      const affected2 = changed10(role);
+      return (0, import_react52.createElement)(
+        "tr",
+        { key: role, "data-changed": affected2 || void 0 },
+        (0, import_react52.createElement)("th", { scope: "row" }, roleName(role), !affected2 && (0, import_react52.createElement)("span", { className: "bt-ps-hint" }, t("Unchanged"))),
+        route2(role, before[role]),
+        route2(role, after[role])
+      );
+    }))
+  );
+}
+var engineNames = { dsh: "DSH", "dsh-sdk": "DSH SDK", "claude-code": "Claude Code", codex: "Codex", pi: "Pi" };
+var engineBlockers = {
+  PACKAGE_UNAVAILABLE: "Package information unavailable",
+  PROVIDER_UNAVAILABLE: "Execution service unavailable",
+  DELEGATION_DISABLED: "Delegation disabled",
+  UNVERIFIED_PLATFORM: "Unverified platform",
+  UNVERIFIED_API_VERSION: "Unverified package or API version",
+  AGENT_RUNTIME_UNAVAILABLE: "Agent runtime unavailable",
+  TOOL_SCOPE_UNAVAILABLE: "Tool and path limits unavailable",
+  USAGE_UNAVAILABLE: "Usage and budget tracking unavailable",
+  DEPTH_SCOPE_UNAVAILABLE: "Delegation depth limit unavailable",
+  WORKER_LIFECYCLE_UNAVAILABLE: "Worker lifecycle unsupported"
+};
+function Admission({ value }) {
+  if (value?.status === "available") return (0, import_react52.createElement)(StatusChip, { tone: "success" }, t("Available"));
+  if (value?.status !== "blocked") return t("Unknown");
+  const reasons9 = Array.isArray(value.blockers) ? value.blockers.filter((item) => typeof item?.code === "string") : [];
+  if (!reasons9.length) return t("Blocked");
+  return (0, import_react52.createElement)(
+    "details",
+    null,
+    (0, import_react52.createElement)("summary", null, t("Blocked")),
+    (0, import_react52.createElement)("ul", { className: "bt-ps-hint" }, reasons9.map(({ code }) => (0, import_react52.createElement)("li", { key: code }, Object.hasOwn(engineBlockers, code) ? t(engineBlockers[code]) : code)))
+  );
+}
+function EngineList({ instanceId, call: call2 }) {
+  const [engines, setEngines] = (0, import_react52.useState)(null);
+  const [attempt, setAttempt] = (0, import_react52.useState)(0);
+  (0, import_react52.useEffect)(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const result = await call2("worker-engine-status", { instanceId }, controller.signal);
+        if (controller.signal.aborted) return;
+        const valid = Array.isArray(result?.engines) && result.engines.every((item) => typeof item?.engine === "string");
+        setEngines(valid ? result.engines : void 0);
+      } catch (error) {
+        if (!controller.signal.aborted) setEngines(error?.code === "SOURCE_NOT_AUTHORIZED" ? "denied" : void 0);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [instanceId, call2, attempt]);
+  if (engines === null) return (0, import_react52.createElement)("span", { role: "status" }, t("Loading…"));
+  if (engines === "denied") return (0, import_react52.createElement)("span", { role: "alert" }, t("Access denied."));
+  if (!engines) return (0, import_react52.createElement)(
     "div",
-    { className: "bt-role-grid" },
-    ROLE_IDS.map((role) => draft[role] && (0, import_react52.createElement)(RoleEditor, {
+    { className: "bt-ps-actions" },
+    (0, import_react52.createElement)("span", { role: "alert" }, t("Capability status unavailable")),
+    (0, import_react52.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      onClick: () => {
+        setEngines(null);
+        setAttempt(attempt + 1);
+      }
+    }, t("Retry"))
+  );
+  if (!engines.length) return (0, import_react52.createElement)("span", { role: "status" }, t("No engines reported by this Host."));
+  return (0, import_react52.createElement)(
+    "table",
+    { className: "bt-role-table bt-engine-status", "aria-label": t("Agent engine status") },
+    (0, import_react52.createElement)("thead", null, (0, import_react52.createElement)(
+      "tr",
+      null,
+      (0, import_react52.createElement)("th", { scope: "col" }, t("Agent engine")),
+      (0, import_react52.createElement)("th", { scope: "col" }, t("Delegation")),
+      (0, import_react52.createElement)("th", { scope: "col" }, t("Independent Worker"))
+    )),
+    (0, import_react52.createElement)("tbody", null, engines.map(({ engine, version: version2, registered, delegation, worker }) => (0, import_react52.createElement)(
+      "tr",
+      { key: engine },
+      (0, import_react52.createElement)(
+        "th",
+        { scope: "row" },
+        Object.hasOwn(engineNames, engine) ? engineNames[engine] : engine,
+        (0, import_react52.createElement)("span", { className: "bt-ps-hint" }, [
+          registered === true ? t("Registered") : registered === false ? t("Not registered") : t("Unknown"),
+          version2
+        ].filter(Boolean).join(" · "))
+      ),
+      (0, import_react52.createElement)("td", null, (0, import_react52.createElement)(Admission, { value: delegation })),
+      (0, import_react52.createElement)("td", null, (0, import_react52.createElement)(Admission, { value: worker }))
+    )))
+  );
+}
+function AgentEngines({ instanceId, call: call2 }) {
+  const [open, setOpen] = (0, import_react52.useState)(false);
+  const id = (0, import_react52.useId)();
+  return (0, import_react52.createElement)(
+    "div",
+    { className: "bt-agent-engines" },
+    (0, import_react52.createElement)("button", {
+      type: "button",
+      className: "bt-set-row",
+      "data-settings-target": "agent-engines",
+      "aria-expanded": open,
+      "aria-controls": id,
+      onClick: () => setOpen(!open)
+    }, t("Agent engine status"), (0, import_react52.createElement)(ChevronDownIcon)),
+    (0, import_react52.createElement)("div", { id, hidden: !open }, open && (0, import_react52.createElement)(EngineList, { instanceId, call: call2 }))
+  );
+}
+function RoleEditors({ snapshot, base = snapshot.roles, draft, problem, instanceId, call: call2, remote, ...controls }) {
+  return (0, import_react52.createElement)(
+    "div",
+    { className: "bt-role-editors" },
+    (0, import_react52.createElement)("div", { className: "bt-role-grid" }, ROLE_IDS.map((role) => draft[role] && (0, import_react52.createElement)(RoleEditor, {
       key: role,
       role,
       snapshot,
@@ -29082,8 +29523,10 @@ function RoleEditors({ snapshot, draft, problem, ...controls }) {
       mainModel: draft.main?.model,
       problem: problem?.role === role ? problem : null,
       ...controls
-    }))
-  ));
+    }))),
+    base && (0, import_react52.createElement)(ModelImpact, { base, draft }),
+    !remote && instanceId && call2 && (0, import_react52.createElement)(AgentEngines, { key: instanceId, instanceId, call: call2 })
+  );
 }
 var fields = [
   ["Name", (profile) => profile.name],
@@ -29167,12 +29610,14 @@ function RoleChangeReview({ snapshot, review, instanceId, call: call2, blocked: 
   );
 }
 var ROLE_SETTINGS_CSS = `
-.bt-role-editors{container:role-editors / inline-size;min-width:0}
+.bt-role-editors{container:role-editors / inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--bt-ps-gap);min-width:0}
 .bt-role-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:16px}
 @container role-editors (width < 744px){.bt-role-grid{grid-template-columns:minmax(0,1fr)}}
-.bt-role-editor{min-width:0;overflow-wrap:anywhere}
+.bt-role-editor{min-width:0;overflow-wrap:anywhere;--bt-ps-inset:12px}
+.bt-role-editor .bt-ps-card{box-shadow:none}
+.bt-role-editor .bt-ps-card:focus-within{border-color:var(--bt-control-edge)}
 .bt-role-editor-title{display:flex;align-items:center;gap:8px}
-.bt-role-editor .bt-ps-card>.bt-role-route{padding:0 16px 12px;margin-top:-6px;border-top:0;min-width:0;overflow-wrap:anywhere}
+.bt-role-editor .bt-ps-card>.bt-role-route{padding:0 var(--bt-ps-inset) 12px;margin-top:-4px;border-top:0;min-width:0;overflow-wrap:anywhere}
 .bt-role-route .bt-ps-chip{justify-content:center;text-align:center}
 /* Share row heights across the three cards when a provider name or route wraps. */
 @container role-editors (width >= 744px){
@@ -29189,7 +29634,7 @@ var ROLE_SETTINGS_CSS = `
   .bt-role-editor .bt-role-expand{grid-row:6/-1}
 }
 .bt-role-editor .bt-role-expand{border-top:1px solid var(--bt-line);font-size:var(--bt-font-body)}
-.bt-role-editor .bt-ps-card>.bt-role-expand{padding:0 16px}
+.bt-role-editor .bt-ps-card>.bt-role-expand{padding:0 var(--bt-ps-inset)}
 .bt-role-editor summary{cursor:pointer;line-height:20px;padding:10px 0;font-weight:500}
 .bt-role-expand>.bt-role-instructions{padding-bottom:12px}
 .bt-role-editor .bt-main-error{padding-top:0}
@@ -29197,6 +29642,22 @@ var ROLE_SETTINGS_CSS = `
 .bt-role-table :is(th,td){padding:10px 12px;vertical-align:top;overflow-wrap:anywhere;border-bottom:1px solid var(--bt-line)}
 .bt-role-table th:first-child{width:18%;color:var(--bt-ink-2)}
 .bt-role-table thead{background:var(--bt-sidebar)}
+.bt-role-editors .bt-role-table thead{background:none;color:var(--bt-ink-2);font-size:var(--bt-ps-small)}
+.bt-role-editors .bt-role-table :is(th,td){padding:8px 8px 8px 0;vertical-align:middle}
+.bt-role-editors .bt-role-table th{font-weight:500}
+.bt-role-editors .bt-role-table .bt-ps-hint{display:block;font-weight:400;font-size:var(--bt-ps-caption)}
+.bt-role-editors .bt-role-table tbody th,.bt-role-editors .bt-model-impact thead th:first-child{color:var(--bt-ink);font-weight:600}
+.bt-model-impact tr[data-changed] td:last-child,.bt-model-impact tr[data-changed] td:last-child .bt-ps-hint{color:var(--bt-accent-text)}
+.bt-model-impact tr[data-changed] td:last-child{font-weight:500}
+.bt-agent-engines .bt-set-row{justify-content:space-between;font-weight:500;cursor:pointer;--bt-ps-inset:0px}
+.bt-agent-engines .bt-set-row:hover,.bt-engine-status summary:hover{color:var(--bt-accent-text)}
+.bt-agent-engines button[aria-expanded=true] svg{transform:rotate(180deg)}
+.bt-agent-engines .bt-engine-status th:first-child{width:36%}
+.bt-engine-status ul{margin:4px 0 0;padding-inline-start:16px}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-agent-engines button svg{transition:transform var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) :is(.bt-model-impact,.bt-engine-status){animation:bt-settings-enter var(--bt-duration-enter) var(--bt-ease-out)}
+}
 .bt-role-values,.bt-role-review{display:grid;gap:6px;min-width:0;overflow-wrap:anywhere}
 .bt-role-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-role-values details>div,.bt-role-use>.bt-role-values{padding:6px 0;color:var(--bt-ink-2)}
@@ -35639,9 +36100,24 @@ var searchTerms = {
 var normalizeSearch = (text) => text.normalize("NFKC").toLowerCase().replace(/[\s_-]+/gu, " ").trim();
 var searchLabels = (label2) => [label2, t(label2), DICTIONARY.zh[label2], DICTIONARY["zh-TW"][label2]].filter(Boolean);
 var availableOrOverview = (entry, available) => entry.id === "overview" || available(entry);
+function searchControl(phrase) {
+  if (["claude", "claude code", "codex", "agent engine", "agent engine status", "引擎状态", "引擎狀態", "agent 引擎状态", "agent 引擎狀態"].includes(phrase)) {
+    return { section: "roles", control: "agent-engines", label: t("Agent engine status") };
+  }
+  if (["mail", "mailbox", "mailboxes", "邮箱", "信箱", "郵箱"].includes(phrase)) {
+    return { section: "connectors", control: "mailbox", label: t("Mailbox") };
+  }
+  if (["motion", "animation", "animations", "动效", "动画", "動效", "動畫"].includes(phrase)) {
+    return { section: "appearance", control: "animation", label: t("Animation") };
+  }
+  const match = /^(main|router|worker)(?: ?(?:models?|模型))?$/u.exec(phrase);
+  if (match) return { section: "roles", control: match[1] + "-model", label: t("{role} model", { role: roleName(match[1]) }) };
+  return null;
+}
 function searchSettings(query, available = () => true) {
   const phrase = normalizeSearch(query);
   if (!phrase) return [];
+  const focus = searchControl(phrase);
   const words = phrase.split(" ");
   const exact = [];
   const aliases = [];
@@ -35649,6 +36125,11 @@ function searchSettings(query, available = () => true) {
   for (const group of SETTINGS_GROUPS) {
     for (const entry of settingsParts(group, available)) {
       const path2 = [.../* @__PURE__ */ new Set([group.label, entry.page.label, entry.label])];
+      const label2 = path2.map((label3) => t(label3)).join(" › ");
+      if (entry.id === focus?.section) {
+        exact.push({ id: entry.id, group: group.id, label: label2 + " › " + focus.label, control: focus.control });
+        continue;
+      }
       const names8 = [entry.id, ...searchLabels(entry.label)].map(normalizeSearch);
       const terms = [
         group.id,
@@ -35660,7 +36141,7 @@ function searchSettings(query, available = () => true) {
       const text = [...parents, ...names8, ...terms].join(" ");
       if (!words.every((word) => text.includes(word))) continue;
       const hits = names8.includes(phrase) ? exact : terms.includes(phrase) ? aliases : partial;
-      hits.push({ id: entry.id, group: group.id, label: path2.map((label2) => t(label2)).join(" › ") });
+      hits.push({ id: entry.id, group: group.id, label: label2 });
     }
   }
   return [...exact, ...aliases, ...partial];
@@ -35697,6 +36178,22 @@ function settingsParts(group, available = () => true) {
 // src/client/account-settings.js
 var import_react67 = require("react");
 var action = (label2, onClick) => onClick && (0, import_react67.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick }, t(label2));
+function RoleCard({ id, appearance: appearance2, model: model3, title: title2, unavailable: unavailable12, onOpen }) {
+  const bot = { id, avatar: appearance2, color: appearance2?.color ?? (id === "router" ? "cyan" : void 0) };
+  return (0, import_react67.createElement)(
+    "button",
+    { type: "button", className: "bt-ov-bot", onClick: onOpen, title: title2 },
+    (0, import_react67.createElement)(BotMark, { bot, look: id === "main" && !appearance2 ? MAIN_LOOK : void 0, size: 36 }),
+    (0, import_react67.createElement)("span", { className: "bt-ov-bot-name" }, roleName(id)),
+    (0, import_react67.createElement)("span", { className: "bt-ov-bot-model", "data-unavailable": unavailable12 || void 0 }, model3)
+  );
+}
+function roleModelName(item, snapshot) {
+  if (!item.ready) return t(item.ref ? "Model unavailable" : "No model selected");
+  const model3 = snapshot.roles[item.role].model;
+  const provider = snapshot.providers.find((row2) => row2.id === model3.provider);
+  return selectableModels(provider).find((row2) => (row2.model ?? row2.id) === model3.model)?.name || model3.model;
+}
 function AccountModelOverview({ overview, onNavigate, canEdit = () => false }) {
   const { snapshot, loading, signIn, openClassic, retryModels } = overview;
   const providers = canEdit("providers");
@@ -35704,19 +36201,21 @@ function AccountModelOverview({ overview, onNavigate, canEdit = () => false }) {
   if (!providers && !roles) return null;
   const state = modelReadiness(snapshot, { loading, failed: overview.modelSettingsError });
   const main = state.roles.find((item) => item.role === "main");
-  const others = roles ? state.roles.filter((item) => item.role !== "main") : [];
   const openProviders = providers && (() => onNavigate("providers"));
   const openRoles = roles && (() => onNavigate("roles"));
   const loaded = state.catalog === "available" || state.catalog === "empty";
-  const details = others.map((item) => ({ label: roleName(item.role), value: modelStatus(item) }));
+  const details = roles ? state.roles.map((item) => ({
+    label: item.role === "main" ? t("Main model") : roleName(item.role),
+    value: modelStatus(item)
+  })) : [];
   if (providers) details.unshift({
     label: t("Model catalog"),
     value: t("{providers} configured providers · {models} selectable models", { providers: state.providerCount, models: state.modelCount })
   });
   return (0, import_react67.createElement)(
-    SectionCard,
+    import_react67.Fragment,
     null,
-    providers && (0, import_react67.createElement)(FieldRow, {
+    providers && (0, import_react67.createElement)(SectionCard, null, (0, import_react67.createElement)(FieldRow, {
       label: t(state.signedIn ? "Signed in to DeepSeek" : "DeepSeek account"),
       hint: !loading && (state.expired ? t("DeepSeek sign-in expired.") : state.emptyAccount ? t("No account models are available.") : !state.signedIn && t("Account status unavailable")),
       control: (0, import_react67.createElement)(
@@ -35726,47 +36225,53 @@ function AccountModelOverview({ overview, onNavigate, canEdit = () => false }) {
         !loading && !state.signedIn && action("Sign in to DeepSeek", signIn),
         action("Classic Agent mode", openClassic)
       )
-    }),
+    })),
     state.catalog === "loading" && (0, import_react67.createElement)("p", { role: "status", className: "bt-set-row" }, t("Loading model catalog…")),
     state.catalog === "failed" && (0, import_react67.createElement)(
       InlineNotice,
       { tone: "danger", action: action("Retry", retryModels) },
       t("Could not check which models are available.")
     ),
-    loaded && roles && (0, import_react67.createElement)(FieldRow, {
-      label: t("Main model"),
-      hint: modelStatus(main),
-      control: state.catalog === "empty" ? action("Set up a model", openProviders) : !main.ready ? action("Choose a model for Main", openRoles) : action("Models and providers", openProviders)
-    }),
-    loaded && !roles && action(state.catalog === "empty" ? "Set up a model" : "Models and providers", openProviders),
     state.catalog === "available" && state.incomplete && providers && (0, import_react67.createElement)(
       InlineNotice,
       { tone: "warn", action: action("Retry", retryModels) },
       t("Some provider catalogs could not be loaded.")
     ),
-    loaded && (0, import_react67.createElement)(
-      "div",
-      { className: "bt-set-effective" },
+    (0, import_react67.createElement)(
+      "section",
+      { className: "bt-ov-section" },
       (0, import_react67.createElement)(
-        "details",
-        null,
+        "div",
+        { className: "bt-ov-head" },
+        (0, import_react67.createElement)("h3", null, t(roles ? "Roles" : "Models")),
         (0, import_react67.createElement)(
-          "summary",
+          "div",
+          { className: "bt-ps-actions" },
+          loaded && (state.catalog === "empty" ? action("Set up a model", openProviders) : roles && !main.ready ? action("Choose a model for Main", openRoles) : action("Models and providers", openProviders)),
+          canEdit("auxiliary-models") && action("Review auxiliary models", () => onNavigate("auxiliary-models"))
+        )
+      ),
+      loaded && roles && (0, import_react67.createElement)("div", { className: "bt-ov-roles" }, state.roles.map((item) => (0, import_react67.createElement)(RoleCard, {
+        key: item.role,
+        id: item.role,
+        appearance: snapshot.roles?.[item.role]?.appearance,
+        model: roleModelName(item, snapshot),
+        unavailable: !item.ready,
+        title: modelStatus(item),
+        onOpen: openRoles
+      }))),
+      loaded && (0, import_react67.createElement)(
+        "div",
+        { className: "bt-set-effective" },
+        (0, import_react67.createElement)(
+          "details",
           null,
-          t("Model details"),
-          main.ready && others.filter((item) => !item.ready).map((item) => (0, import_react67.createElement)(
-            StatusChip,
-            { key: item.role, tone: "warn" },
-            roleName(item.role),
-            " · ",
-            t(item.ref ? "Model unavailable" : "No model selected")
-          ))
-        ),
-        (0, import_react67.createElement)(DetailList, { items: details }),
-        action("Open role settings", openRoles)
+          (0, import_react67.createElement)("summary", null, t("Model details")),
+          (0, import_react67.createElement)(DetailList, { items: details }),
+          action("Open role settings", openRoles)
+        )
       )
-    ),
-    canEdit("auxiliary-models") && action("Review auxiliary models", () => onNavigate("auxiliary-models"))
+    )
   );
 }
 function modelStatus(item) {
@@ -35776,14 +36281,6 @@ function modelStatus(item) {
 
 // src/client/settings-overview.js
 var import_react68 = require("react");
-function RoleCard({ role, loading, onOpen }) {
-  return (0, import_react68.createElement)(
-    "button",
-    { type: "button", className: "bt-ov-bot", onClick: onOpen },
-    (0, import_react68.createElement)("span", { className: "bt-ov-bot-name" }, roleName(role.id)),
-    (0, import_react68.createElement)("span", { className: "bt-ov-bot-model", title: role.model }, role.model || (loading ? t("Loading…") : t("No model selected")))
-  );
-}
 function Tile({ icon: Icon, title: title2, onOpen, value }) {
   return (0, import_react68.createElement)(
     "button",
@@ -35831,7 +36328,13 @@ function SettingsOverview({ overview = {}, onNavigate, available = () => true, i
     (0, import_react68.createElement)(
       "div",
       { className: "bt-ov-roles" },
-      roles.map((role) => (0, import_react68.createElement)(RoleCard, { key: role.id, role, loading: overview.loading, onOpen: () => onNavigate("roles") })),
+      roles.map((role) => (0, import_react68.createElement)(RoleCard, {
+        key: role.id,
+        id: role.id,
+        title: role.model,
+        model: role.model || (overview.loading ? t("Loading…") : t("No model selected")),
+        onOpen: () => onNavigate("roles")
+      })),
       !roles.length ? (0, import_react68.createElement)(
         "button",
         { type: "button", className: "bt-ov-bot", onClick: () => onNavigate("roles") },
@@ -35886,26 +36389,27 @@ function SettingsOverview({ overview = {}, onNavigate, available = () => true, i
     { className: "bt-settings-page bt-ov-page", "data-page": "overview" },
     attention,
     rolesSection,
-    tiles.length ? (0, import_react68.createElement)("section", {
-      className: "bt-ov-tiles",
-      "aria-label": t("Overview"),
-      style: { "--bt-ov-columns": tiles.length }
-    }, tiles) : null,
-    links.length ? (0, import_react68.createElement)(
-      "nav",
-      { className: "bt-ov-links", "aria-label": t("Settings pages") },
-      links.map(([id, Icon, label2]) => (0, import_react68.createElement)(
-        "button",
-        {
-          key: id,
-          type: "button",
-          className: "bt-settings-item",
-          onClick: () => onNavigate(id)
-        },
-        (0, import_react68.createElement)(Icon),
-        (0, import_react68.createElement)("span", { className: "bt-settings-label" }, t(label2)),
-        (0, import_react68.createElement)(ChevronRightIcon)
-      ))
+    tiles.length || links.length ? (0, import_react68.createElement)(
+      "section",
+      { className: "bt-ov-section" },
+      (0, import_react68.createElement)("h3", null, t("Quick access")),
+      tiles.length ? (0, import_react68.createElement)("div", { className: "bt-ov-tiles", style: { "--bt-ov-columns": tiles.length } }, tiles) : null,
+      links.length ? (0, import_react68.createElement)(
+        "nav",
+        { className: "bt-ov-links", "aria-label": t("Settings pages") },
+        links.map(([id, Icon, label2]) => (0, import_react68.createElement)(
+          "button",
+          {
+            key: id,
+            type: "button",
+            className: "bt-settings-item",
+            onClick: () => onNavigate(id)
+          },
+          (0, import_react68.createElement)(Icon),
+          (0, import_react68.createElement)("span", { className: "bt-settings-label" }, t(label2)),
+          (0, import_react68.createElement)(ChevronRightIcon)
+        ))
+      ) : null
     ) : null
   );
 }
@@ -36054,7 +36558,7 @@ function canFocus(node) {
   return true;
 }
 function keepFocusInDialog(event) {
-  const dialog = event.target.closest("[role=alertdialog], [role=dialog]") ?? event.currentTarget;
+  const dialog = event.target.closest("dialog, [role=alertdialog], [role=dialog]") ?? event.currentTarget;
   const candidates = [...dialog.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]")].filter((node) => node.tabIndex >= 0);
   if (event.shiftKey) candidates.reverse();
   const current = candidates.indexOf(dialog.ownerDocument.activeElement);
@@ -36064,7 +36568,7 @@ function keepFocusInDialog(event) {
   next?.focus();
 }
 function moveFocus(event, previous, next) {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const buttons = [...event.currentTarget.querySelectorAll("button")].filter(canFocus);
   const current = buttons.indexOf(event.target);
   if (current < 0) return;
@@ -36076,6 +36580,37 @@ function moveFocus(event, previous, next) {
   else return;
   event.preventDefault();
   buttons[index].focus();
+}
+function GlidingNav({ axis, active: active2, children, ...props }) {
+  const positions2 = [language(), active2, ...children.map((button6) => button6.key)].join(":");
+  const glide = useGlide(positions2, { axis, selector: "[aria-current]" });
+  return (0, import_react70.createElement)("nav", { ...props, ref: glide.box }, (0, import_react70.createElement)("span", { ref: glide.thumb, className: "bt-thumb", "aria-hidden": true }), children);
+}
+function SettingsNav({ axis, active: active2, ...props }) {
+  return typeof requestAnimationFrame === "function" && typeof cancelAnimationFrame === "function" ? (0, import_react70.createElement)(GlidingNav, { ...props, axis, active: active2 }) : (0, import_react70.createElement)("nav", props);
+}
+function focusSearchControl(part, control) {
+  const locate = () => {
+    if (!part.isConnected || part.ownerDocument.activeElement !== part) return true;
+    const target = part.querySelector(`[data-settings-target="${control}"]`);
+    if (!canFocus(target)) return false;
+    target.focus({ preventScroll: true });
+    if (control === "mailbox" && target.getAttribute("aria-pressed") !== "true") target.click();
+    if (control === "agent-engines" && target.getAttribute("aria-expanded") === "false") target.click();
+    target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    return true;
+  };
+  if (locate()) return;
+  const observer = new window.MutationObserver(() => {
+    if (locate()) observer.disconnect();
+  });
+  observer.observe(part, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "hidden", "inert"] });
+  const stop = () => observer.disconnect();
+  part.addEventListener("blur", stop, { once: true });
+  return () => {
+    stop();
+    part.removeEventListener("blur", stop);
+  };
 }
 function SettingsWorkspace({
   sections: sections4,
@@ -36103,12 +36638,14 @@ function SettingsWorkspace({
   const [saveFailed, setSaveFailed] = (0, import_react70.useState)(false);
   const savingRequest = (0, import_react70.useRef)(null);
   const [palette, setPalette] = (0, import_react70.useState)(false);
-  const [keptPalette, paletteLeaving] = useLinger(palette, 120);
+  const [landing, setLanding] = (0, import_react70.useState)(null);
+  const [direction4, setDirection] = (0, import_react70.useState)(null);
   const [query, setQuery] = (0, import_react70.useState)("");
   const [hitAt, setHitAt] = (0, import_react70.useState)(0);
   const [pendingLeave, setConfirmation] = (0, import_react70.useState)(null);
   const id = (0, import_react70.useId)();
   const dialog = (0, import_react70.useRef)(null);
+  const partRef = (0, import_react70.useRef)(null);
   const scroll = (0, import_react70.useRef)(null);
   const selectedGroup = (0, import_react70.useRef)(null);
   const searchButton = (0, import_react70.useRef)(null);
@@ -36186,13 +36723,15 @@ function SettingsWorkspace({
   });
   (0, import_react70.useLayoutEffect)(() => {
     if (!palette || confirmation2) return;
-    if (!paletteInput.current?.closest(".bt-set-palette")?.contains(document.activeElement)) {
+    const owner2 = paletteInput.current?.closest(".bt-set-palette");
+    if (document.activeElement === searchButton.current || !owner2?.contains(document.activeElement)) {
       paletteInput.current?.focus({ preventScroll: true });
     }
     if (hitId) document.getElementById(hitId)?.scrollIntoView?.({ block: "nearest" });
   }, [hitId, palette, confirmation2]);
   (0, import_react70.useLayoutEffect)(() => {
     const box = scroll.current;
+    dialog.current.querySelector(".bt-anchor[aria-current=location]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     const desired = positions2.current.get(activePart) ?? 0;
     box.scrollTop = desired;
     if (desired <= box.scrollTop || !window.ResizeObserver) return;
@@ -36212,6 +36751,10 @@ function SettingsWorkspace({
       box.removeEventListener("keydown", stop);
     };
   }, [activePart]);
+  (0, import_react70.useLayoutEffect)(() => {
+    if (landing?.id !== activePart || palette || confirmation2 || !requested) return;
+    return focusSearchControl(partRef.current, landing.control);
+  }, [landing, activePart, palette, confirmation2, editable]);
   (0, import_react70.useLayoutEffect)(() => {
     if (!leaveRequest) return;
     leaveRequest.current = (action2, trigger, targetId) => typeof action2 === "string" ? navigateTo(action2, { trigger, fromRail: true, fromPalette: palette }) : requestLeave(action2, trigger, targetId);
@@ -36285,13 +36828,19 @@ function SettingsWorkspace({
     setPalette(false);
   };
   const openPalette = (event) => {
+    if (confirmation2) return;
+    if (palette) {
+      paletteInput.current?.focus();
+      return;
+    }
     const trigger = event?.currentTarget ?? dialog.current.ownerDocument.activeElement;
     paletteTrigger.current = dialog.current.contains(trigger) && trigger !== dialog.current ? trigger : searchButton.current;
     setPalette(true);
+    setLanding(null);
     setQuery("");
     setHitAt(0);
   };
-  const navigateTo = (targetId, { fromPalette = false, fromRail = false, trigger, onArrive } = {}) => {
+  const navigateTo = (targetId, { fromPalette = false, fromRail = false, trigger, onArrive, control } = {}) => {
     if (confirmation2) return;
     const next = resolveTarget(targetId);
     setUnavailable(!next);
@@ -36299,10 +36848,16 @@ function SettingsWorkspace({
     const part = next.section.id;
     const move = () => {
       setSaveFailed(false);
+      setLanding(control ? { id: part, control } : null);
       focusPart.current = fromPalette && "page";
       focusNav.current = !fromPalette && (next.group !== group || fromRail);
       if (fromPalette) setPalette(false);
       if (part !== activePart) {
+        if (next.group === group) {
+          const order = parts.map((item) => item.id);
+          setDirection(order.indexOf(part) > order.indexOf(activePart) ? "right" : "left");
+        } else setDirection(groups2.indexOf(next.group) > groups2.indexOf(group) ? "down" : "up");
+        if (control) positions2.current.delete(part);
         positions2.current.set(activePart, scroll.current.scrollTop);
         onNavigate?.(activePart, part);
         setDestination(part);
@@ -36314,7 +36869,7 @@ function SettingsWorkspace({
   };
   const pickHit = (hit) => {
     if (!hit) return;
-    navigateTo(hit.id, { fromPalette: true });
+    navigateTo(hit.id, { fromPalette: true, control: hit.control });
   };
   const onSearchKeyDown = (event) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -36329,8 +36884,8 @@ function SettingsWorkspace({
   };
   const onKeyDown = (event) => {
     if (event.defaultPrevented || confirmation2 || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    const owner2 = event.target.closest("[role=alertdialog], [role=dialog]");
-    if (event.key === "Tab" && owner2) return keepFocusInDialog(event);
+    const owner2 = event.target.closest("dialog, [role=alertdialog], [role=dialog]");
+    if (event.key === "Tab") return keepFocusInDialog(event);
     if (owner2 && owner2 !== event.currentTarget && !palette) return;
     const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     if (modifier && !event.altKey && !event.shiftKey && String(event.key).toLowerCase() === "k") {
@@ -36350,8 +36905,10 @@ function SettingsWorkspace({
     "section",
     {
       key: activePart,
+      ref: partRef,
       className: "bt-set-part",
       "data-part": activePart,
+      "data-move": direction4,
       tabIndex: -1,
       "aria-label": t(target.section.label)
     },
@@ -36375,8 +36932,10 @@ function SettingsWorkspace({
     )
   );
   const anchors = parts.length > 1 ? (0, import_react70.createElement)(
-    "nav",
+    SettingsNav,
     {
+      axis: "x",
+      active: activePart,
       className: "bt-settings-anchors",
       "aria-label": t("On this page"),
       onKeyDown: (event) => moveFocus(event, "ArrowLeft", "ArrowRight")
@@ -36412,159 +36971,179 @@ function SettingsWorkspace({
     (0, import_react70.createElement)("span", { className: "bt-settings-label" }, t(nextGroup.label)),
     nextGroup.id === "models" && overview?.needsModel && available({ id: "providers" }) && !isReadOnly("providers") ? (0, import_react70.createElement)("span", { className: "bt-settings-dot", "data-tone": "warn" }) : null
   ));
+  const closeLabel = backLabel2 ?? t("Back to workbench");
+  const toolbar = (0, import_react70.createElement)(
+    "div",
+    {
+      className: palette ? "bt-settings-top bt-set-palette" : "bt-settings-top",
+      role: palette ? "dialog" : void 0,
+      "aria-modal": palette ? !confirmation2 : void 0,
+      "aria-label": palette ? t("Search settings") : void 0
+    },
+    (0, import_react70.createElement)(
+      "div",
+      { className: "bt-set-palette-head" },
+      (0, import_react70.createElement)("button", {
+        ref: searchButton,
+        type: "button",
+        className: "bt-set-search",
+        "aria-label": t("Search"),
+        tabIndex: -1,
+        onClick: openPalette
+      }, (0, import_react70.createElement)(SearchIcon)),
+      (0, import_react70.createElement)("input", {
+        ref: paletteInput,
+        className: "bt-set-search-input",
+        type: "search",
+        value: palette ? query : "",
+        role: "combobox",
+        placeholder: t("Search settings"),
+        "aria-label": t("Search settings"),
+        "aria-expanded": Boolean(hits.length),
+        "aria-keyshortcuts": mac ? "Meta+K" : "Control+K",
+        "aria-controls": `${id}-results`,
+        "aria-autocomplete": "list",
+        "aria-activedescendant": hitId,
+        onClick: openPalette,
+        onInput: (event) => {
+          if (!palette) openPalette(event);
+          setQuery(event.currentTarget.value);
+          setHitAt(0);
+        },
+        onKeyDown: onSearchKeyDown
+      }),
+      !palette ? (0, import_react70.createElement)("kbd", { className: "bt-set-kbd" }, searchShortcut) : null,
+      palette && query ? (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+        setQuery("");
+        setHitAt(0);
+        paletteInput.current?.focus();
+      } }, t("Clear search")) : null,
+      palette ? (0, import_react70.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Close search"), onClick: closePalette }, (0, import_react70.createElement)(CloseIcon)) : (0, import_react70.createElement)("button", {
+        className: "bt-settings-back bt-settings-close",
+        type: "button",
+        "aria-label": closeLabel,
+        title: closeLabel,
+        onClick: (event) => requestLeave(onClose, event.currentTarget)
+      }, (0, import_react70.createElement)(CloseIcon))
+    ),
+    (0, import_react70.createElement)(
+      "div",
+      { className: "bt-set-search-list", role: "listbox", id: `${id}-results`, "aria-label": t("Search settings"), hidden: !hits.length },
+      hits.map((hit, index) => (0, import_react70.createElement)(
+        "button",
+        {
+          key: `${hit.group}:${hit.id}`,
+          type: "button",
+          role: "option",
+          id: `${id}-hit-${hit.id}`,
+          tabIndex: -1,
+          "aria-selected": index === selectedHit,
+          className: "bt-set-search-hit",
+          "data-active": index === selectedHit || void 0,
+          onMouseMove: () => setHitAt(index),
+          onClick: () => pickHit(hit)
+        },
+        (0, import_react70.createElement)("span", { className: "bt-set-hit-icon" }, (0, import_react70.createElement)(sectionIcons[hit.id] ?? pageIcons[hit.group] ?? GearIcon)),
+        (0, import_react70.createElement)("span", { className: "bt-set-search-title" }, (0, import_react70.createElement)(SearchTitle, { label: hit.label }))
+      ))
+    ),
+    palette && !hits.length && query.trim() ? (0, import_react70.createElement)("p", { className: "bt-set-search-empty", role: "status" }, t("No matching settings")) : null
+  );
   return (0, import_react70.createElement)(
     SettingsSectionContext.Provider,
-    { value: { sections: sections4, readOnly, navigate: navigateTo } },
+    { value: { sections: sections4, readOnly, navigate: navigateTo, requestLeave } },
     (0, import_react70.createElement)(
-      "section",
-      {
-        ref: dialog,
-        className: "bt-superagent-settings",
-        tabIndex: -1,
-        "aria-label": t("Settings"),
-        onKeyDown
-      },
+      "div",
+      { className: "bt-settings-layer bt-superagent-settings-layer" },
+      (0, import_react70.createElement)("div", {
+        className: "bt-scrim",
+        "aria-hidden": true,
+        onMouseDown: (event) => event.preventDefault(),
+        onClick: () => {
+          if (confirmation2) return;
+          if (palette) closePalette();
+          else requestLeave(onClose);
+        }
+      }),
       (0, import_react70.createElement)(
-        "div",
-        { className: "bt-settings-rail", inert: palette || !!confirmation2 },
-        (0, import_react70.createElement)("button", {
-          className: "bt-settings-back bt-settings-close",
-          type: "button",
-          onClick: (event) => requestLeave(onClose, event.currentTarget)
-        }, (0, import_react70.createElement)(ChevronLeftIcon), backLabel2 ?? t("Back to workbench")),
-        (0, import_react70.createElement)(
-          "button",
-          {
-            ref: searchButton,
-            type: "button",
-            className: "bt-set-search",
-            "aria-label": t("Search"),
-            "aria-haspopup": "dialog",
-            "aria-keyshortcuts": mac ? "Meta+K" : "Control+K",
-            onClick: openPalette
-          },
-          (0, import_react70.createElement)(SearchIcon),
-          (0, import_react70.createElement)("span", { className: "bt-set-search-label" }, t("Search")),
-          (0, import_react70.createElement)("kbd", { className: "bt-set-kbd" }, searchShortcut)
-        ),
-        (0, import_react70.createElement)("nav", {
-          id: `${id}-navigation`,
-          className: "bt-settings-nav",
-          "aria-label": t("Settings pages"),
-          onKeyDown: (event) => moveFocus(event, "ArrowUp", "ArrowDown")
-        }, groupButtons)
-      ),
-      (0, import_react70.createElement)("div", { className: "bt-settings-main-wrap", inert: palette || !!confirmation2 }, (0, import_react70.createElement)(SettingsPage, {
-        title: (0, import_react70.createElement)("span", { key: group.id, className: "bt-settings-title" }, t(group.label)),
-        actions: readOnly ? (0, import_react70.createElement)(StatusChip, null, t("Read-only")) : null,
-        scrollRef: scroll,
-        tabs: anchors
-      }, unavailable12 || !requested || groups2.length === 1 && parts.length === 1 ? (0, import_react70.createElement)(SettingsSectionState) : null, pageBody)),
-      keptPalette && !(paletteLeaving && (reducedMotion() || document.body?.dataset.btMotion === "quiet")) ? (0, import_react70.createElement)(
-        "div",
+        "section",
         {
-          className: "bt-set-palette-layer",
-          inert: paletteLeaving || !!confirmation2,
-          "data-leaving": paletteLeaving || void 0
+          ref: dialog,
+          className: "bt-settings bt-superagent-settings",
+          role: "dialog",
+          "aria-modal": !confirmation2 && !palette,
+          tabIndex: -1,
+          "aria-label": t("Settings"),
+          onKeyDown
         },
-        (0, import_react70.createElement)("div", { className: "bt-set-palette-scrim", onMouseDown: (event) => event.preventDefault(), onClick: closePalette }),
         (0, import_react70.createElement)(
           "div",
-          { className: "bt-set-palette", role: "dialog", "aria-modal": !confirmation2, "aria-label": t("Search settings") },
+          { className: "bt-settings-rail", inert: !!confirmation2 },
+          toolbar,
+          (0, import_react70.createElement)(SettingsNav, {
+            axis: "y",
+            active: group.id,
+            id: `${id}-navigation`,
+            className: "bt-settings-nav",
+            inert: palette,
+            "aria-label": t("Settings pages"),
+            onKeyDown: (event) => moveFocus(event, "ArrowUp", "ArrowDown")
+          }, groupButtons)
+        ),
+        (0, import_react70.createElement)("div", { className: "bt-settings-main-wrap", inert: palette || !!confirmation2 }, (0, import_react70.createElement)(SettingsPage, {
+          title: (0, import_react70.createElement)("span", { key: group.id, className: "bt-settings-title" }, t(group.label)),
+          actions: readOnly ? (0, import_react70.createElement)(StatusChip, null, t("Read-only")) : null,
+          scrollRef: scroll,
+          tabs: anchors
+        }, unavailable12 || !requested || groups2.length === 1 && parts.length === 1 ? (0, import_react70.createElement)(SettingsSectionState) : null, pageBody)),
+        palette ? (0, import_react70.createElement)("div", {
+          className: "bt-set-palette-scrim",
+          "aria-hidden": true,
+          onMouseDown: (event) => event.preventDefault(),
+          onClick: closePalette
+        }) : null,
+        confirmation2 ? (0, import_react70.createElement)(
+          "div",
+          { className: "bt-settings-confirm-layer" },
+          (0, import_react70.createElement)("div", { className: "bt-scrim", onClick: keep }),
           (0, import_react70.createElement)(
             "div",
-            { className: "bt-set-palette-head" },
-            (0, import_react70.createElement)(SearchIcon),
-            (0, import_react70.createElement)("input", {
-              ref: paletteInput,
-              className: "bt-set-search-input",
-              type: "search",
-              value: query,
-              role: "combobox",
-              placeholder: t("Search settings"),
-              "aria-label": t("Search settings"),
-              "aria-expanded": Boolean(hits.length),
-              "aria-controls": `${id}-results`,
-              "aria-autocomplete": "list",
-              "aria-activedescendant": hitId,
-              onInput: (event) => {
-                setQuery(event.currentTarget.value);
-                setHitAt(0);
-              },
-              onKeyDown: onSearchKeyDown
-            }),
-            query ? (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
-              setQuery("");
-              setHitAt(0);
-              paletteInput.current?.focus();
-            } }, t("Clear search")) : null,
-            (0, import_react70.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Close search"), onClick: closePalette }, (0, import_react70.createElement)(CloseIcon))
-          ),
-          (0, import_react70.createElement)(
-            "div",
-            { className: "bt-set-search-list", role: "listbox", id: `${id}-results`, "aria-label": t("Search settings"), hidden: !hits.length },
-            hits.map((hit, index) => (0, import_react70.createElement)(
-              "button",
-              {
-                key: `${hit.group}:${hit.id}`,
+            {
+              ref: confirmDialog,
+              tabIndex: -1,
+              className: "bt-settings-confirm",
+              role: "alertdialog",
+              "aria-modal": true,
+              "aria-busy": savingLeave,
+              "aria-labelledby": `${id}-unsaved`,
+              "aria-describedby": `${id}-discard`,
+              onKeyDown: (event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "Tab") keepFocusInDialog(event);
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                keep();
+              }
+            },
+            (0, import_react70.createElement)("h2", { id: `${id}-unsaved` }, t("Unsaved changes")),
+            (0, import_react70.createElement)("p", { id: `${id}-discard` }, t("Save your changes before leaving this page?")),
+            (0, import_react70.createElement)(
+              "div",
+              { className: "bt-actions" },
+              (0, import_react70.createElement)("button", { ref: keepEditing, type: "button", className: "bt-soft", disabled: savingLeave, onClick: keep }, t("Keep editing")),
+              (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-danger", disabled: savingLeave, onClick: discard }, t("Discard changes")),
+              confirmation2.dirty.every((ref) => ref.current?.save) ? (0, import_react70.createElement)("button", {
                 type: "button",
-                role: "option",
-                id: `${id}-hit-${hit.id}`,
-                tabIndex: -1,
-                "aria-selected": index === selectedHit,
-                className: "bt-set-search-hit",
-                "data-active": index === selectedHit || void 0,
-                onMouseMove: () => setHitAt(index),
-                onClick: () => pickHit(hit)
-              },
-              (0, import_react70.createElement)("span", { className: "bt-set-hit-icon" }, (0, import_react70.createElement)(sectionIcons[hit.id] ?? pageIcons[hit.group] ?? GearIcon)),
-              (0, import_react70.createElement)("span", { className: "bt-set-search-title" }, (0, import_react70.createElement)(SearchTitle, { label: hit.label }))
-            ))
-          ),
-          !hits.length && query.trim() ? (0, import_react70.createElement)("p", { className: "bt-set-search-empty", role: "status" }, t("No matching settings")) : null
-        )
-      ) : null,
-      confirmation2 ? (0, import_react70.createElement)(
-        "div",
-        { className: "bt-settings-confirm-layer" },
-        (0, import_react70.createElement)("div", { className: "bt-scrim", onClick: keep }),
-        (0, import_react70.createElement)(
-          "div",
-          {
-            ref: confirmDialog,
-            tabIndex: -1,
-            className: "bt-settings-confirm",
-            role: "alertdialog",
-            "aria-modal": true,
-            "aria-busy": savingLeave,
-            "aria-labelledby": `${id}-unsaved`,
-            "aria-describedby": `${id}-discard`,
-            onKeyDown: (event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === "Tab") keepFocusInDialog(event);
-              if (event.key !== "Escape") return;
-              event.preventDefault();
-              event.stopPropagation();
-              keep();
-            }
-          },
-          (0, import_react70.createElement)("h2", { id: `${id}-unsaved` }, t("Unsaved changes")),
-          (0, import_react70.createElement)("p", { id: `${id}-discard` }, t("Save your changes before leaving this page?")),
-          (0, import_react70.createElement)(
-            "div",
-            { className: "bt-actions" },
-            (0, import_react70.createElement)("button", { ref: keepEditing, type: "button", className: "bt-soft", disabled: savingLeave, onClick: keep }, t("Keep editing")),
-            (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-danger", disabled: savingLeave, onClick: discard }, t("Discard changes")),
-            confirmation2.dirty.every((ref) => ref.current?.save) ? (0, import_react70.createElement)("button", {
-              type: "button",
-              className: "bt-send bt-soft",
-              disabled: savingLeave,
-              "aria-busy": savingLeave || void 0,
-              onClick: saveAndLeave
-            }, t(savingLeave ? "Saving…" : "Save and continue")) : null
+                className: "bt-send bt-soft",
+                disabled: savingLeave,
+                "aria-busy": savingLeave || void 0,
+                onClick: saveAndLeave
+              }, t(savingLeave ? "Saving…" : "Save and continue")) : null
+            )
           )
-        )
-      ) : null
+        ) : null
+      )
     )
   );
 }
@@ -36572,74 +37151,84 @@ function SettingsShell({ open = true, sections: sections4, readOnly = false, ...
   return open ? (0, import_react70.createElement)(SettingsWorkspace, { ...props, sections: { about: ABOUT_SETTINGS_SECTION, ...sections4 }, readOnly }) : null;
 }
 var SETTINGS_SHELL_CSS = `
-.bt-superagent-settings {
+.bt-superagent-settings-layer {
+  inset: 0; align-items: center; justify-content: center; pointer-events: auto;
+  padding: max(24px, var(--dsh-frame-overlay-top, 0px)) 24px; box-sizing: border-box;
+  overscroll-behavior: contain; -webkit-app-region: no-drag;
+}
+.bt-superagent-settings-layer > .bt-scrim { background: color-mix(in srgb, var(--bt-scrim) 65%, transparent); }
+body[data-ds-dark-theme] .bt-superagent-settings { color-scheme: dark; }
+.bt-settings.bt-superagent-settings {
+  --bt-set-top: 60px;
   container: bt-settings-workspace / inline-size;
-  position: relative; display: flex; min-width: 0; min-height: 0; width: 100%; height: 100%;
-  overflow: hidden; box-sizing: border-box; font: var(--bt-font-body)/var(--bt-line-body) var(--bt-font);
-  color: var(--bt-ink); background: var(--bt-main);
+  position: relative; display: flex; min-width: 0; min-height: 0; width: min(1100px, 100%); height: min(780px, 100%);
+  padding: var(--bt-set-top) 10px 10px 0; overflow: hidden; box-sizing: border-box;
+  border-radius: var(--bt-radius-dialog); border: 1px solid var(--bt-line); box-shadow: var(--bt-shadow-lg);
+  font: var(--bt-font-body)/var(--bt-line-body) var(--bt-font); color: var(--bt-ink); background: var(--bt-sidebar);
 }
 .bt-settings-rail {
   --bt-rail-inset: 12px;
-  flex: none; width: clamp(200px, 22%, 240px); min-height: 0; display: flex; flex-direction: column;
-  box-sizing: border-box; border-inline-end: 1px solid var(--bt-line);
-  background: var(--bt-main);
+  flex: none; width: 204px; min-height: 0; display: flex; flex-direction: column; box-sizing: border-box;
 }
-.bt-superagent-settings .bt-settings-back, .bt-set-search {
-  position: static; flex: none; display: flex; gap: 8px; align-items: center; justify-content: flex-start;
-  width: auto; height: auto; min-height: 36px; margin-inline: var(--bt-rail-inset); padding: 8px 12px;
-  border-radius: var(--bt-radius-input); color: var(--bt-ink-2); background: transparent;
-  font: 500 13px/20px var(--bt-font); text-align: start; overflow-wrap: anywhere; cursor: pointer;
+.bt-settings-top {
+  position: absolute; inset: 0 0 auto; z-index: 20; display: flex; flex-direction: column;
+  max-height: calc(100% - 10px); color: var(--bt-ink);
 }
-.bt-superagent-settings .bt-settings-back { margin-block: 16px 8px; }
-.bt-superagent-settings .bt-settings-back:hover { background: var(--bt-surface-hover); color: var(--bt-ink); }
-.bt-set-search {
-  margin-bottom: 16px; padding: 6px 8px 6px 12px; border: 1px solid var(--bt-line);
-  background: var(--bt-surface-raised); box-shadow: var(--bt-shadow-sm); font-weight: 400;
+.bt-set-palette-head {
+  flex: none; height: var(--bt-set-top); display: flex; align-items: center; gap: 8px; box-sizing: border-box;
+  padding: 0 14px 0 18px; color: var(--bt-ink-2);
 }
-.bt-set-search:hover { border-color: var(--bt-control-edge); color: var(--bt-ink); }
-.bt-set-search-label, .bt-settings-label { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.bt-set-kbd { flex: none; padding: 0 4px; background: var(--bt-surface-soft); border-radius: var(--bt-radius-tag); font: 500 var(--bt-font-small)/20px var(--bt-font); }
+.bt-settings-top :is(.bt-settings-close, .bt-icon-btn, .bt-set-search) {
+  display: inline-flex; flex: none; position: static; align-items: center; justify-content: center;
+  width: 32px; height: 32px; padding: 0; color: var(--bt-ink-2); border: 0; cursor: pointer;
+  border-radius: var(--bt-radius-input); background: transparent;
+}
+.bt-settings-top :is(.bt-settings-close, .bt-icon-btn, .bt-set-search):hover { color: var(--bt-ink); background: var(--bt-surface-hover); }
+.bt-superagent-settings .bt-set-search { width: 24px; }
+.bt-settings-label { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.bt-set-kbd { flex: none; padding: 0 6px; background: var(--bt-surface-hover); border-radius: var(--bt-radius-tag); font: 500 var(--bt-font-small)/20px var(--bt-font); }
 .bt-superagent-settings .bt-settings-nav {
-  display: flex; flex: 1; flex-direction: column; align-items: stretch; gap: 4px; min-height: 0; width: 100%;
-  padding: 4px var(--bt-rail-inset) 24px; box-sizing: border-box; background: none; border: 0;
+  display: flex; flex: 1; flex-direction: column; align-items: stretch; gap: 2px; min-height: 0; width: 100%;
+  padding: 4px var(--bt-rail-inset) 16px; box-sizing: border-box; background: none; border: 0;
   overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 8px; scrollbar-width: thin;
 }
 .bt-superagent-settings .bt-settings-nav[hidden] { display: none; }
 .bt-superagent-settings .bt-settings-item {
-  flex: none; gap: 12px; padding: 8px 12px; min-height: 36px; min-width: 0; box-sizing: border-box;
+  flex: none; gap: 10px; padding: 7px 10px; min-height: 34px; min-width: 0; box-sizing: border-box;
   text-align: start; border-radius: var(--bt-radius-input); font-size: var(--bt-font-body); line-height: 20px;
   color: var(--bt-ink-2); background: transparent; box-shadow: none; transition: none;
 }
 .bt-settings-nav .bt-settings-item[data-divider] { margin-block-start: 16px; }
-.bt-settings-nav .bt-settings-item[data-divider]::before {
-  content: ''; position: absolute; inset: -10px 12px auto; height: 1px; background: var(--bt-line);
-}
 .bt-superagent-settings .bt-settings-item:hover { color: var(--bt-ink); background: var(--bt-surface-hover); }
-.bt-settings-nav .bt-settings-item[aria-current=page] { background: var(--bt-active); color: var(--bt-accent-text); font-weight: 600; }
-.bt-settings-nav .bt-settings-item[aria-current=page] > svg { color: var(--bt-accent-text); }
-.bt-settings-nav .bt-settings-item::after {
-  content: ''; position: absolute; inset-inline-start: 0; top: calc(50% - 8px); width: 3px; height: 16px;
-  border-radius: var(--bt-radius-tag); opacity: 0; transform: scaleY(.4); background: var(--bt-accent-text);
+.bt-superagent-settings .bt-settings-nav .bt-settings-item[aria-current=page] {
+  background: var(--bt-surface-pressed); color: var(--bt-ink); font-weight: 600;
 }
-.bt-settings-nav .bt-settings-item[aria-current=page]::after { opacity: 1; transform: scaleY(1); }
+.bt-superagent-settings .bt-settings-nav[data-glide] .bt-settings-item[aria-current=page] { background: transparent; }
+.bt-superagent-settings .bt-settings-nav > .bt-thumb {
+  inset-inline: var(--bt-rail-inset); background: var(--bt-surface-pressed); box-shadow: none;
+}
+.bt-settings-nav .bt-settings-item[aria-current=page] > svg { color: var(--bt-accent-text); }
 .bt-superagent-settings :is(.bt-settings-item, .bt-settings-back, .bt-set-search, .bt-ov-tile) > svg,
 .bt-set-hit-icon > svg { flex: none; width: 16px; height: 16px; }
 .bt-settings-dot { flex: none; width: 6px; height: 6px; border-radius: var(--bt-radius-round); background: var(--bt-warn); }
 
-.bt-settings-main-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.bt-settings-main-wrap {
+  flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; box-sizing: border-box;
+  border-radius: var(--bt-radius-card); background: var(--bt-main); box-shadow: 0 0 0 1px var(--bt-line);
+}
 .bt-superagent-settings .bt-settings-main {
-  --bt-set-gutter: 24px;
+  --bt-set-gutter: 32px;
   --bt-set-inset: max(var(--bt-set-gutter), (100% - 960px) / 2);
   display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; min-width: 0;
 }
 .bt-superagent-settings .bt-ps-page > .bt-settings-head {
-  flex: none; padding: 20px var(--bt-set-inset) 8px; background: var(--bt-main);
+  flex: none; padding: 22px var(--bt-set-inset) 8px; background: var(--bt-main);
 }
 .bt-superagent-settings .bt-settings-head:not(:has(+ .bt-settings-anchors)) { padding-bottom: 16px; border-bottom: 1px solid var(--bt-line); }
 .bt-superagent-settings .bt-settings-head h2 { font-size: var(--bt-font-page); line-height: 28px; font-weight: 600; letter-spacing: -.02em; animation: none; }
 .bt-settings-title { display: block; }
 .bt-settings-anchors {
-  display: flex; align-items: stretch; flex: none; flex-wrap: wrap; gap: 0 24px; max-height: 30%;
+  position: relative; display: flex; align-items: stretch; flex: none; gap: 24px; max-height: 30%;
   padding-inline: var(--bt-set-inset); overflow: auto; scrollbar-width: thin; overscroll-behavior: contain;
   background: var(--bt-main); border-bottom: 1px solid var(--bt-line);
 }
@@ -36654,34 +37243,32 @@ var SETTINGS_SHELL_CSS = `
   background: currentColor; opacity: 0; transform: scaleX(.5);
 }
 .bt-anchor[aria-current=location]::after { opacity: 1; transform: scaleX(1); }
+.bt-settings-anchors[data-glide] .bt-anchor::after { display: none; }
+.bt-settings-anchors > .bt-thumb { top: auto; bottom: 0; height: 2px; border-radius: var(--bt-radius-tag); background: var(--bt-accent-text); }
 .bt-superagent-settings .bt-settings-anchors .bt-anchor:focus-visible { outline: 2px solid var(--bt-focus); outline-offset: -2px; border-radius: var(--bt-radius-tag); }
 .bt-superagent-settings .bt-ps-page > .bt-settings-scroll {
-  padding: 24px var(--bt-set-inset) 40px; gap: 16px; min-width: 0; overflow-wrap: anywhere;
-  overscroll-behavior: contain; scrollbar-gutter: stable; scroll-padding-block: 12px 24px;
+  padding: 20px var(--bt-set-inset) 32px; gap: 16px; min-width: 0; overflow-wrap: anywhere;
+  overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-color: var(--bt-line-2) transparent; scroll-padding-block: 12px 24px;
 }
 .bt-set-part { flex: none; min-width: 0; width: 100%; max-width: 960px; margin-inline: auto; box-sizing: border-box; }
-@container bt-settings-workspace (width < 900px) {
-  .bt-settings-rail { --bt-rail-inset: 8px; width: 192px; }
-  .bt-settings-rail :is(.bt-settings-item, .bt-settings-back, .bt-set-search) { gap: 8px; padding-inline: 8px; font-size: 13px; }
-  .bt-superagent-settings .bt-settings-main { --bt-set-gutter: 16px; }
+@container bt-settings-workspace (width < 960px) {
+  .bt-settings-rail { --bt-rail-inset: 8px; width: 184px; }
+  .bt-settings-rail .bt-settings-item { gap: 8px; padding-inline: 8px; font-size: 13px; }
+  .bt-superagent-settings .bt-settings-main { --bt-set-gutter: 20px; }
   .bt-settings-anchors { column-gap: 16px; }
 }
 
-.bt-set-palette-layer, .bt-settings-confirm-layer {
-  position: absolute; inset: 0; z-index: 20; display: grid; grid-template-columns: minmax(0, 1fr);
+.bt-settings-confirm-layer {
+  position: absolute; inset: 0; z-index: 30; display: grid; grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr); padding: 16px; place-items: center;
 }
-.bt-set-palette-layer { padding-top: clamp(24px, 10vh, 96px); align-items: start; }
-.bt-set-palette-layer[data-leaving] { pointer-events: none; opacity: 0; }
-.bt-set-palette-scrim { position: absolute; inset: 0; background: var(--bt-scrim); }
-.bt-set-palette, .bt-settings-confirm {
+.bt-set-palette-scrim { position: absolute; inset: var(--bt-set-top) 0 0; z-index: 10; }
+.bt-set-search-list:not([hidden]), .bt-set-search-empty, .bt-settings-confirm {
   position: relative; display: flex; flex-direction: column; box-sizing: border-box;
-  border-radius: var(--bt-radius-popover); border: 1px solid var(--bt-line);
+  border-radius: var(--bt-radius-card); border: 1px solid var(--bt-line);
   background: var(--bt-surface-raised); box-shadow: var(--bt-shadow-lg); color: var(--bt-ink);
 }
-.bt-set-palette { width: min(100%, 600px); max-height: min(100%, 520px); overflow: hidden; }
-.bt-set-palette-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 12px 16px; color: var(--bt-ink-2); }
-.bt-set-palette-head > svg { flex: none; width: 18px; height: 18px; }
+.bt-settings-top :is(.bt-set-search-list, .bt-set-search-empty) { margin-inline: 12px; }
 .bt-set-search-input {
   flex: 1; min-width: 0; min-height: 32px; padding: 0; border: 0; border-radius: var(--bt-radius-tag);
   color: var(--bt-ink); background: none; font: inherit; font-size: var(--bt-font-heading);
@@ -36689,8 +37276,8 @@ var SETTINGS_SHELL_CSS = `
 .bt-set-search-input::placeholder { color: var(--bt-ink-3); }
 .bt-set-search-input::-webkit-search-cancel-button { display: none; }
 .bt-set-search-list:not([hidden]) {
-  display: flex; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; padding: 8px;
-  border-top: 1px solid var(--bt-line); scroll-padding-block: 8px; overscroll-behavior: contain; scrollbar-width: thin;
+  gap: 4px; min-height: 0; max-height: 460px; overflow-y: auto; padding: 8px;
+  scroll-padding-block: 8px; overscroll-behavior: contain; scrollbar-width: thin;
 }
 .bt-set-search-hit {
   flex: none; display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 8px 12px;
@@ -36702,9 +37289,8 @@ var SETTINGS_SHELL_CSS = `
 .bt-set-search-hit[data-active] .bt-set-hit-icon { color: var(--bt-accent-text); }
 .bt-set-search-title { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .bt-set-search-path { color: var(--bt-ink-2); font-size: 13px; font-weight: 400; }
-.bt-set-search-empty { margin: 0; padding: 16px 16px 24px; text-align: center; color: var(--bt-ink-2); }
-.bt-settings-confirm-layer { z-index: 30; }
-.bt-settings-confirm { width: min(100%, 480px); max-height: 100%; overflow: auto; padding: 24px; }
+.bt-set-search-empty { margin-block: 0; padding: 16px; text-align: center; color: var(--bt-ink-2); }
+.bt-settings-confirm { width: min(100%, 480px); max-height: 100%; overflow: auto; padding: 24px; border-radius: var(--bt-radius-popover); }
 .bt-settings-confirm h2 { margin: 0; font-size: var(--bt-font-title); line-height: 24px; }
 .bt-settings-confirm p { margin: 8px 0 24px; color: var(--bt-ink-2); }
 .bt-settings-confirm .bt-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
@@ -36747,35 +37333,35 @@ var SETTINGS_SHELL_CSS = `
 }
 
 @keyframes bt-settings-enter {
-  from { opacity: 0; translate: 0 4px; }
+  from { opacity: 0; translate: var(--bt-set-from, 0 4px); }
   to { opacity: 1; translate: 0 0; }
 }
 @keyframes bt-settings-open {
-  from { opacity: 0; translate: 0 -4px; scale: .985; }
+  from { opacity: 0; translate: 0 8px; scale: .985; }
   to { opacity: 1; translate: 0 0; scale: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .bt-set-part[data-move=up] { --bt-set-from: 0 -8px; }
+  .bt-set-part[data-move=down] { --bt-set-from: 0 8px; }
+  .bt-set-part[data-move=left] { --bt-set-from: -12px 0; }
+  .bt-set-part[data-move=right] { --bt-set-from: 12px 0; }
   body:not([data-bt-motion=quiet]) .bt-superagent-settings :is(.bt-settings-item, .bt-set-search, .bt-anchor, .bt-ov-bot, .bt-ov-tile, .bt-set-search-hit) {
     transition: color var(--bt-duration-fast), background-color var(--bt-duration-fast), border-color var(--bt-duration-fast), scale var(--bt-duration-base) var(--bt-ease-spring);
   }
-  body:not([data-bt-motion=quiet]) :is(.bt-settings-nav .bt-settings-item, .bt-anchor)::after {
-    transition: opacity var(--bt-duration-fast), transform var(--bt-duration-base) var(--bt-ease-spring);
-  }
-  body:not([data-bt-motion=quiet]) :is(.bt-settings-back > svg, .bt-ov-tile > svg:last-child, .bt-ov-links button > svg:last-child) {
+  body:not([data-bt-motion=quiet]) :is(.bt-ov-tile > svg:last-child, .bt-ov-links button > svg:last-child) {
     transition: translate var(--bt-duration-base) var(--bt-ease-out), color var(--bt-duration-fast);
   }
-  body:not([data-bt-motion=quiet]) .bt-settings-back:hover > svg { translate: -2px 0; }
   body:not([data-bt-motion=quiet]) .bt-ov-page :is(.bt-ov-tile, .bt-settings-item):hover > svg:last-child { translate: 2px 0; }
   body:not([data-bt-motion=quiet]) :is(.bt-settings-title, .bt-settings-scroll > .bt-set-part) {
     animation: bt-settings-enter var(--bt-duration-enter) var(--bt-ease-out);
   }
-  body:not([data-bt-motion=quiet]) :is(.bt-set-palette, .bt-settings-confirm) { animation: bt-settings-open var(--bt-duration-enter) var(--bt-ease-out); }
-  body:not([data-bt-motion=quiet]) .bt-set-palette-scrim { animation: bt-fade var(--bt-duration-fast) var(--bt-ease-out); }
-  body:not([data-bt-motion=quiet]) .bt-set-palette-layer[data-leaving] { transition: opacity var(--bt-duration-fast) ease-in; }
+  body:not([data-bt-motion=quiet]) :is(.bt-superagent-settings, .bt-settings-confirm) { animation: bt-settings-open var(--bt-duration-enter) var(--bt-ease-out); }
+  body:not([data-bt-motion=quiet]) .bt-set-palette :is(.bt-set-search-list, .bt-set-search-empty) { animation: bt-settings-enter var(--bt-duration-base) var(--bt-ease-out); }
+  body:not([data-bt-motion=quiet]) .bt-superagent-settings-layer .bt-scrim { animation: bt-fade var(--bt-duration-fast) var(--bt-ease-out); }
 }
-body[data-bt-motion=quiet] .bt-settings-confirm-layer .bt-scrim { animation: none; }
+body[data-bt-motion=quiet] .bt-superagent-settings-layer :is(.bt-superagent-settings, .bt-scrim) { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  .bt-superagent-settings .bt-settings-page > *, .bt-settings-confirm-layer .bt-scrim { animation: none !important; }
+  .bt-superagent-settings-layer :is(.bt-superagent-settings, .bt-settings-page > *, .bt-scrim) { animation: none !important; }
 }
 `;
 
@@ -37323,24 +37909,27 @@ var ROLE_CARDS_CSS = `
 ${CONTEXT_OBSERVER_CSS}
 .bt-role-cards{display:flex;flex-direction:column;gap:4px;min-width:0;padding:4px 0}
 .bt-role-cards .bt-context-observer>button{display:flex;align-items:center;gap:8px;padding:4px 8px;border:0;background:transparent;font:500 12px/16px var(--bt-font);color:var(--bt-ink-2)}
-.bt-role-cards .bt-context-observer>button:hover{background:var(--bt-surface-hover,var(--bt-hover));color:var(--bt-ink)}
-.bt-role-cards .bt-context-observer>button[aria-current]{background:var(--bt-accent-soft,var(--bt-active));color:var(--bt-accent-text)}
+.bt-role-cards .bt-context-observer>button:is(:hover,:focus-visible){background:var(--bt-surface-hover);color:var(--bt-ink)}
+.bt-role-cards .bt-context-observer>button[aria-current]{background:var(--bt-active);color:var(--bt-accent-text)}
 .bt-role-cards .bt-context-shortcut>button{width:32px;height:32px;justify-content:center}
 .bt-context-shortcut>button>span{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .bt-context-shortcut svg{width:16px;height:16px;flex:none}
-.bt-role-card,.bt-role-cards-head{position:relative;display:flex;align-items:center;gap:8px;min-width:0;box-sizing:border-box;padding:8px 12px;color:var(--bt-ink);text-align:start}
+.bt-role-card,.bt-role-cards-head{position:relative;display:flex;align-items:center;gap:10px;min-width:0;box-sizing:border-box;padding:6px 12px;color:var(--bt-ink);text-align:start}
 .bt-role-card{width:100%;min-height:48px;border:0;border-radius:var(--bt-radius-row);background:transparent;font:inherit;cursor:pointer}
-.bt-role-card:is(:hover,:focus-visible),.bt-role-card-history-summary:is(:hover,:focus-visible){background:var(--bt-surface-hover,var(--bt-hover));color:var(--bt-ink)}
-.bt-role-card[aria-current=page]{background:var(--bt-accent-soft,var(--bt-active))}
+.bt-role-card:is(:hover,:focus-visible),.bt-role-card-history-summary:is(:hover,:focus-visible){background:var(--bt-surface-hover);color:var(--bt-ink)}
+.bt-role-card[aria-current=page]{background:var(--bt-active)}
 .bt-role-card[aria-current=page] :is(.bt-role-card-role,.bt-role-card-title){font-weight:600;color:var(--bt-accent-text)}
 .bt-product-side :is(.bt-role-card,.bt-role-card-history-summary):focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:-2px}
-.bt-role-card-mark{flex:none;display:grid;place-items:center}
+.bt-role-card-mark{position:relative;flex:none;display:grid;place-items:center}
+.bt-rail .bt-role-card[data-state=alert] .bt-role-card-mark::after{content:'';position:absolute;inset-inline-end:0;bottom:0;width:7px;height:7px;border-radius:var(--bt-radius-round);box-shadow:0 0 0 2px var(--bt-sidebar);background:var(--bt-warn)}
 .bt-role-card-copy{min-width:0;flex:1;display:flex;flex-direction:column;align-items:stretch;gap:2px}
-.bt-role-card-head{min-width:0;display:flex;flex-direction:column;align-items:stretch}
-.bt-role-card-role,.bt-role-worker-label{font:600 14px/20px var(--bt-font)}
-.bt-role-card-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 14px/20px var(--bt-font)}
+.bt-role-card-head{min-width:0;display:flex;align-items:baseline;gap:8px}
+.bt-role-card-role,.bt-role-worker-label{font:600 var(--bt-font-body)/var(--bt-line-heading) var(--bt-font)}
+.bt-role-card-role{flex:none}
+.bt-role-card-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 var(--bt-font-body)/var(--bt-line-heading) var(--bt-font)}
+.bt-role-card[data-role-card=router] .bt-role-card-title{color:var(--bt-ink-2);font-size:var(--bt-font-small);font-weight:400}
 .bt-role-card[data-role-card=worker] .bt-role-card-role:has(+.bt-role-card-title){display:none}
-.bt-role-card-status,.bt-role-remaining,.bt-role-worker-label span{overflow-wrap:anywhere;color:var(--bt-ink-2);font:400 12px/16px var(--bt-font)}
+.bt-role-card-status,.bt-role-remaining,.bt-role-worker-label span{overflow-wrap:anywhere;color:var(--bt-ink-2);font:400 var(--bt-font-small)/var(--bt-line-caption) var(--bt-font)}
 .bt-role-card[data-state=alert] .bt-role-card-status{color:var(--bt-warn);font-weight:500}
 .bt-role-remaining,.bt-role-worker-label{font-variant-numeric:tabular-nums}
 .bt-role-cards-head{min-height:44px}
@@ -37348,22 +37937,23 @@ ${CONTEXT_OBSERVER_CSS}
 .bt-role-cards-head:not(:has(+.bt-role-branch)) .bt-role-worker-label>span:last-child{display:block}
 .bt-role-cards-head:has(+.bt-role-branch){min-height:32px;padding-block:4px}
 .bt-role-cards-head .bt-role-card-mark{width:28px}
-.bt-role-cards-head .bt-role-card-mark>svg{width:16px;height:16px;color:var(--bt-ink-2)}
+.bt-role-cards-head .bt-role-card-mark>svg{width:18px;height:18px;color:var(--bt-ink-2)}
 .bt-role-branch{position:relative;min-width:0}
 .bt-role-brief-title{padding:4px 8px 4px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font:500 12px/16px var(--bt-font)}
 /* Each elbow meets its parent's avatar axis. Only continued branches draw past the row's midpoint. */
 .bt-sidebar-roles[data-layout=wide] .bt-role-cards{padding-inline-start:var(--bt-main-axis)}
 .bt-sidebar-roles[data-layout=wide] :is(.bt-role-cards-head,.bt-role-branch){margin-inline-start:28px}
 .bt-sidebar-roles[data-layout=wide] :is(.bt-role-cards>.bt-role-card,.bt-role-cards-head,.bt-role-branch>.bt-role-card)::before{content:'';position:absolute;inset-inline-start:0;top:-4px;bottom:50%;width:10px;border-inline-start:1px solid var(--bt-tree-line);border-bottom:1px solid var(--bt-tree-line);border-end-start-radius:var(--bt-radius-input);pointer-events:none}
-.bt-sidebar-roles[data-layout=wide] .bt-role-cards>.bt-role-card::after{content:'';position:absolute;inset-inline-start:28px;top:calc(50% + 20px);bottom:0;border-inline-start:1px solid var(--bt-tree-line);pointer-events:none}
+.bt-sidebar-roles[data-layout=wide] .bt-role-cards>.bt-role-card::after{content:'';position:absolute;inset-inline-start:28px;top:calc(50% + 16px);bottom:0;border-inline-start:1px solid var(--bt-tree-line);pointer-events:none}
 .bt-sidebar-roles[data-layout=wide] :is(.bt-role-cards-head:has(+.bt-role-branch),.bt-role-branch:has(+.bt-role-branch)>.bt-role-card,.bt-role-branch>.bt-role-card:not(:last-child))::after{content:'';position:absolute;inset-inline-start:0;top:calc(50% - 8px);bottom:0;border-inline-start:1px solid var(--bt-tree-line);pointer-events:none}
 .bt-sidebar-roles[data-layout=wide] .bt-role-brief-title{margin-top:-4px;padding-top:8px;border-inline-start:1px solid var(--bt-tree-line)}
 .bt-sidebar-roles[data-layout=wide] .bt-role-branch>.bt-role-card:not(:first-child)::before{top:0}
 .bt-sidebar-roles[data-layout=wide] .bt-role-card:is([aria-current],:hover,:focus-visible)::before{border-color:var(--bt-accent)}
+.bt-sidebar-roles[data-layout=wide] .bt-role-card[data-state=alert]:not([aria-current],:hover,:focus-visible)::before{border-color:var(--bt-warn)}
 .bt-role-card-unread,.bt-role-card-history-unread{flex:none;width:6px;height:6px;border-radius:var(--bt-radius-round);corner-shape:round;background:var(--bt-accent)}
 .bt-role-card-unread{position:absolute;inset-block-start:8px;inset-inline-end:4px}
 .bt-role-card-history{margin-top:4px;min-width:0}
-.bt-role-card-history-summary{display:flex;align-items:center;gap:8px;min-height:32px;box-sizing:border-box;padding:4px 8px;border-radius:var(--bt-radius-row);color:var(--bt-ink-2);font:500 13px/18px var(--bt-font);font-variant-numeric:tabular-nums;cursor:pointer;list-style:none}
+.bt-role-card-history-summary{display:flex;align-items:center;gap:8px;min-height:36px;box-sizing:border-box;padding:4px 8px;border-radius:var(--bt-radius-row);color:var(--bt-ink-2);font:500 13px/18px var(--bt-font);font-variant-numeric:tabular-nums;cursor:pointer;list-style:none}
 .bt-role-card-history-summary::-webkit-details-marker{display:none}
 .bt-role-card-history-summary svg{width:16px;height:16px;flex:none}
 .bt-role-card-history[open] .bt-role-card-history-summary svg{rotate:90deg}
@@ -37591,11 +38181,13 @@ function useHeaderSpace(bar, title2, location, children, total) {
       frame.style.setProperty("--bt-caption-inset", Math.max(0, inset - trailing) + "px");
       const width = node.clientWidth;
       if (!width) return;
-      const label2 = Math.min(168, [...heading.children].reduce((sum, item) => sum + item.scrollWidth, 0));
+      const label2 = [...heading.children].reduce((sum, item) => sum + item.scrollWidth, 0);
       const utilities = [...tools.children].reduce((sum, item) => sum + Math.min(96, item.scrollWidth) + 4, 0);
-      const side = Math.max(72, label2, utilities) + 12;
-      const fits = (count4) => width >= count4 * step + 2 * (side + (total > count4 ? scrollEdge : edge));
-      setSlots(fits(5) ? 5 : fits(3) ? 3 : 2);
+      const fits = (count4, titleWidth) => {
+        const side = Math.max(72, Math.min(titleWidth, label2), utilities) + 12;
+        return width >= count4 * step + 2 * (side + (total > count4 ? scrollEdge : edge));
+      };
+      setSlots(fits(5, 168) ? 5 : fits(3, 128) ? 3 : 2);
     };
     measure();
     const observer = window.ResizeObserver && new window.ResizeObserver(measure);
@@ -37640,7 +38232,8 @@ function PageHint({ button: button6, page, expanded }) {
   (0, import_react76.useLayoutEffect)(() => {
     const place = () => {
       const rect = button6.getBoundingClientRect();
-      hint.current.style.left = rect.left + rect.width / 2 + "px";
+      const inset = hint.current.offsetWidth / 2 + 8;
+      hint.current.style.left = Math.max(inset, Math.min(rect.left + rect.width / 2, window.innerWidth - inset)) + "px";
       hint.current.style.top = rect.bottom + 8 + "px";
     };
     place();
@@ -37650,7 +38243,7 @@ function PageHint({ button: button6, page, expanded }) {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [button6, expanded]);
+  }, [button6, expanded, page.name, page.status]);
   return (0, import_react_dom9.createPortal)((0, import_react76.createElement)(
     "div",
     { ref: hint, className: "bt-island-hint", role: "tooltip" },
@@ -37724,6 +38317,8 @@ function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger
   const size = expanded ? count4 : compact.length;
   const expandedPages = wings ? entries : [...compact, ...entries.filter((page) => !compact.includes(page))];
   const pages4 = expanded ? expandedPages : compact;
+  const current = pages4.indexOf(selected);
+  const offset = (current - (size - 1) / 2) * step;
   const hinted = !held && pages4.find((page) => page.id === tip?.dataset.page);
   const overflow = expanded && entries.length > count4;
   const fullWidth = count4 * step + 2 * (entries.length > count4 ? scrollEdge : edge);
@@ -37780,7 +38375,7 @@ function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger
     (0, import_react76.createElement)("div", {
       className: "bt-island-track",
       ref: track,
-      style: { width: size * step },
+      style: { width: size * step, "--bt-current-offset": current >= 0 ? offset + "px" : void 0 },
       onKeyDown: navigateByKey,
       onScroll: () => {
         setInteraction((previous) => previous.tip === previous.focus ? previous : { ...previous, tip: previous.focus });
@@ -37812,7 +38407,11 @@ function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger
               showMenu(page, event.currentTarget);
             }
           }
-        }, (0, import_react76.createElement)(page.icon), page.status && !badge && (0, import_react76.createElement)("span", { className: "bt-island-dot", "aria-hidden": true })),
+        }, (0, import_react76.createElement)(page.icon), page.status && !badge && (0, import_react76.createElement)(
+          "span",
+          { className: "bt-island-dot", "aria-hidden": true },
+          page.count ? page.count > 99 ? "99+" : page.count : null
+        )),
         badge ? (0, import_react76.createElement)(NotificationList, { ...notices, onExpandedChange: setNoticesOpen }) : null
       );
     })),
@@ -37827,6 +38426,7 @@ function PageBar({
   unread,
   pending,
   workPending,
+  decisionCount,
   healthLabel,
   conversationCreating,
   modalOpen,
@@ -37863,7 +38463,8 @@ function PageBar({
       icon: FolderIcon,
       open: actions6.openWork,
       compact: true,
-      status: workPending && t("Needs attention")
+      count: decisionCount,
+      status: decisionCount ? t("Pending decisions · {count}", { count: decisionCount }) : workPending && t("Needs attention")
     },
     { id: "health", name: t("Dashboard"), icon: GaugeIcon, open: actions6.openHealth, compact: true, status: healthLabel },
     {
@@ -38025,7 +38626,6 @@ var WORKBENCH_CSS = `
 .bt-workbench-nav :is(button,input,.bt-conversation-edit,.bt-island){-webkit-app-region:no-drag}
 .bt-workbench-nav>.bt-pages{margin-inline:var(--bt-leading-inset,0px) var(--bt-caption-inset,0px)}
 .bt-workbench-panel>.bt-workbench-nav{min-height:54px;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--bt-line);background:var(--bt-main)}
-.bt-workbench-panel>:not(.bt-workbench-nav,.bt-collab-nav){animation:bt-surface-enter var(--bt-duration-enter) var(--bt-ease-out)}
 .bt-pages{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:12px;min-width:0;flex:1;width:100%}
 .bt-pages button,.bt-pages-menu button{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:7px;min-height:35px;min-width:34px;max-width:100%;padding:6px 11px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:inherit;font-weight:500;cursor:pointer;-webkit-app-region:no-drag;transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-spring)}
 .bt-pages button>svg,.bt-pages-menu button>svg{width:17px;height:17px;flex:none}
@@ -38039,7 +38639,7 @@ var WORKBENCH_CSS = `
 .bt-page-location+.bt-page-title{font-weight:400;color:var(--bt-ink-2)}
 .bt-page-heading>.bt-conversation-edit{flex:1;min-width:0}
 .bt-island{position:relative;isolation:isolate;display:flex;align-items:center;padding:2px var(--bt-island-edge);-webkit-app-region:no-drag}
-.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:0 auto 0 50%;width:var(--bt-island-width);translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
+.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:2px auto 2px 50%;width:var(--bt-island-width);translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:var(--bt-radius-pill);corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-md)}
 .bt-island[data-overflow=true]::before{
   --bt-fade-low:color-mix(in srgb,var(--bt-ink) 18%,transparent);
   --bt-fade-high:color-mix(in srgb,var(--bt-ink) 65%,transparent);
@@ -38050,25 +38650,32 @@ var WORKBENCH_CSS = `
 .bt-island .bt-island-scroll:first-child{left:0}
 .bt-island .bt-island-scroll:last-child{right:0}
 .bt-island .bt-island-scroll>svg{width:18px;height:18px;pointer-events:none}
-.bt-island-track{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-snap-type:x mandatory}
+.bt-island-track{position:relative;display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-snap-type:x mandatory}
+.bt-island-track:has([data-page][aria-current])::before{content:'';position:absolute;pointer-events:none;inset-block:4px;left:50%;width:calc(var(--bt-island-step) - 6px);transform:translateX(calc(var(--bt-current-offset) - 50%));border-radius:var(--bt-radius-pill);corner-shape:round;background:var(--bt-active)}
 .bt-island-item{position:relative;flex:none;width:var(--bt-island-step);height:44px;scroll-snap-align:start}
-.bt-pages .bt-island button[data-page]{position:relative;box-sizing:border-box;width:100%;height:100%;padding:0;border-radius:999px;corner-shape:round}
-.bt-island button[data-page]>svg{width:24px;height:24px;pointer-events:none}
+.bt-pages .bt-island button[data-page]{position:relative;box-sizing:border-box;width:100%;height:100%;padding:0;border-radius:var(--bt-radius-pill);corner-shape:round;background:transparent}
+.bt-island button[data-page]:enabled:is(:hover,:focus-visible,[aria-expanded=true]):not([aria-current])::before{content:'';position:absolute;inset:4px 3px;background:var(--bt-surface-hover);border-radius:inherit;corner-shape:round}
+.bt-island button[data-page]>svg{position:relative;width:20px;height:20px;pointer-events:none}
 .bt-island button:disabled{cursor:default;color:var(--bt-ink-3)}
 .bt-island button[aria-busy=true]{cursor:progress}
-.bt-island-dot{position:absolute;top:4px;right:6px;width:8px;height:8px;border-radius:999px;corner-shape:round;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-surface-raised);pointer-events:none}
+.bt-island-dot{position:absolute;top:4px;right:6px;width:8px;height:8px;border-radius:var(--bt-radius-pill);corner-shape:round;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-surface-raised);pointer-events:none}
 .bt-island :is([data-page=collaboration],[data-page=work]) .bt-island-dot{background:var(--bt-warn)}
+.bt-island [data-page=work] .bt-island-dot:not(:empty){display:grid;place-items:center;box-sizing:border-box;top:1px;right:0;width:auto;min-width:16px;height:16px;padding-inline:4px;font:600 var(--bt-font-caption)/1 var(--bt-font);font-variant-numeric:tabular-nums;color:var(--bt-card)}
 .bt-island [data-page=health] .bt-island-dot{background:var(--bt-danger)}
-.bt-island-hint{position:fixed;z-index:1000;translate:-50% 0;pointer-events:none;max-width:240px;padding:5px 10px;border-radius:var(--bt-radius-input);background:var(--bt-ink);color:var(--bt-main);box-shadow:var(--bt-shadow-md);font:500 var(--bt-font-small)/1.5 var(--bt-font);text-align:center;overflow-wrap:anywhere}
-.bt-island-hint span{display:block;font-weight:400}
+.bt-island-hint{position:fixed;z-index:1000;translate:-50% 0;pointer-events:none;width:max-content;max-width:min(240px,calc(100vw - 40px));padding:6px 10px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-surface-raised);color:var(--bt-ink);box-shadow:var(--bt-shadow-md);font:500 var(--bt-font-small)/1.5 var(--bt-font);text-align:center;overflow-wrap:anywhere}
+.bt-island-hint span{display:block;color:var(--bt-ink-2);font-weight:400}
 @media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-workbench-panel>:not(.bt-workbench-nav,.bt-collab-nav){animation:bt-surface-enter var(--bt-duration-enter) var(--bt-ease-out)}
   body:not([data-bt-motion=quiet]) .bt-island::before{transition:${spring(SPRING_SHAPE, "scale")}}
+  body:not([data-bt-motion=quiet]) .bt-island-track::before{transition:${spring(SPRING_TAP, "transform")}}
+  body:not([data-bt-motion=quiet]) .bt-island-hint{animation:bt-island-hint-in var(--bt-duration-fast) var(--bt-ease-out)}
   .bt-island[data-wings=true] .bt-island-item:first-child{--bt-enter-from:20px}
   .bt-island[data-wings=true] .bt-island-item:nth-child(5){--bt-enter-from:-20px}
   body:not([data-bt-motion=quiet]) .bt-island[data-wings=true] .bt-island-item:is(:first-child,:nth-child(5)) button>:is(svg,.bt-island-dot),
   body:not([data-bt-motion=quiet]) .bt-island-scroll>svg{animation:bt-island-enter ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 }
 @keyframes bt-island-enter{from{opacity:0;transform:translateX(var(--bt-enter-from,0px))}to{opacity:1;transform:none}}
+@keyframes bt-island-hint-in{from{opacity:0;transform:translateY(-4px)}}
 .bt-workbench-tools{grid-column:3;grid-row:1;justify-content:flex-end;gap:4px}
 @container (max-width:360px){
   .bt-pages .bt-workbench-tools:not(:empty){grid-row:2;grid-column:1/-1;justify-content:flex-start;margin-right:0}
@@ -38076,13 +38683,17 @@ var WORKBENCH_CSS = `
   .bt-pages:has(.bt-conversation-edit) .bt-island{grid-column:2;grid-row:1}
   .bt-pages:has(.bt-conversation-edit) .bt-workbench-tools:not(:empty){grid-row:3}
 }
-.bt-pages-menu{position:fixed;z-index:1000;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-lg);font:var(--bt-font-body)/1.4 var(--bt-font);transform-origin:top center;animation:bt-menu-enter var(--bt-duration-base) var(--bt-ease-spring)}
+.bt-pages-menu{position:fixed;z-index:1000;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-lg);font:var(--bt-font-body)/1.4 var(--bt-font);transform-origin:top center}
 .bt-pages-menu-group{display:flex;flex-direction:column;gap:2px;min-width:0}
 .bt-pages-menu [role=menuitem]{flex:1;min-width:0;justify-content:flex-start;gap:10px;overflow-wrap:anywhere;color:var(--bt-ink)}
 .bt-pages-menu [role=menuitem] span{min-width:0;overflow-wrap:anywhere;text-align:start}
 .bt-pages-menu [role=menuitemcheckbox]{min-width:34px;padding-inline:8px}
 .bt-pages-menu [data-separator-before]{margin-top:4px;border-top:1px solid var(--bt-line)}
-.bt-pages-menu[data-leaving]{opacity:0;scale:.985;transition:opacity var(--bt-duration-fast),scale var(--bt-duration-fast);pointer-events:none}
+.bt-pages-menu[data-leaving]{opacity:0;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-pages-menu{animation:bt-menu-enter var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) .bt-pages-menu[data-leaving]{scale:.985;transition:opacity var(--bt-duration-fast),scale var(--bt-duration-fast)}
+}
 /* Use the same leading seat at every Session width. The native utilities and corner retain their own controls. */
 [data-slot="conversation.header"] header:has(.bt-pages){display:flex;align-items:center;gap:8px;min-height:54px;box-sizing:border-box;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));background:var(--bt-main);border-bottom:1px solid var(--bt-line)}
 [data-slot="conversation.header"] header:has(.bt-pages)>:has(>[data-slot="conversation.header.leading"]){flex:1;min-width:0;display:flex}
@@ -38094,8 +38705,8 @@ var WORKBENCH_CSS = `
 [data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"] :has(>nav){flex:0 1 auto;min-width:0}
 /* An empty Environment section still leaves a docked panel frame in the host. */
 [data-slot="conversation.chat.aside"] [data-session-panel]:has(>[data-session-panel-section]:only-child [data-slot="conversation.session.panel.environment.row"]):not(:has([data-slot="conversation.session.panel.environment.row"]>[data-slot-item]>*)){display:none}
-body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}
-@media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}}
+body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu button,.bt-soft){transition:none}
+@media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu button,.bt-soft){transition:none}}
 @media(max-width:1151px){.bt-workbench-nav{gap:8px}.bt-pages{gap:8px}.bt-pages button{padding-inline:8px}}
 `;
 
@@ -39101,7 +39712,7 @@ function SidebarSections({ wide, scope: scope2, positions: positions2, unread, c
     expandedRef.current = !value;
     return !value;
   });
-  const rows3 = hasConversations && expanded ? `minmax(min(40px, 42%), ${share}fr) 12px minmax(min(34px, 36%), ${100 - share}fr)` : hasConversations ? "minmax(0,1fr) auto" : void 0;
+  const rows3 = hasConversations && expanded ? `minmax(min(40px, 42%), ${share}fr) 12px minmax(min(36px, 36%), ${100 - share}fr)` : hasConversations ? "minmax(0,1fr) auto" : void 0;
   return (0, import_react81.createElement)(
     "div",
     { className: "bt-sidebar-sections", style: conversations ? {
@@ -39161,12 +39772,12 @@ var SIDEBAR_CSS = `
 [data-slot="sidebar"]:has(.bt-product-side) nav:has([data-slot="sidebar.panellist"]){display:none}
 [data-sidebar-scrollport]:has(.bt-product-side){display:flex;flex-direction:column;margin-inline:0}
 [data-sidebar-scrollport]>:has(>[data-slot="sidebar.workspaces"]>.bt-product-side){flex:1;min-height:0}
-.bt-side.bt-product-side{height:100%;width:100%;box-sizing:border-box;min-width:0;padding:0 var(--dsh-sidebar-inline-padding,8px);gap:4px}
-.bt-sidebar-tools{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:4px;min-width:0;padding-block:4px}
+.bt-side.bt-product-side{height:100%;width:100%;box-sizing:border-box;min-width:0;padding:0 var(--dsh-sidebar-inline-padding,8px);gap:8px;background:var(--bt-sidebar)}
+.bt-sidebar-tools{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:4px;min-width:0;padding-block:4px 0}
 .bt-sidebar-directory{position:relative;min-width:0;flex:1}
 .bt-product-side:not(.bt-rail) .bt-sidebar-tools{flex-wrap:wrap}
-.bt-product-side:not(.bt-rail) .bt-sidebar-new{order:1;flex-basis:100%;justify-content:flex-start;color:var(--bt-accent-text);background:var(--bt-accent-soft,var(--bt-active))}
-.bt-product-side:not(.bt-rail) .bt-sidebar-new:hover{background:var(--bt-hover)}
+.bt-product-side:not(.bt-rail) .bt-sidebar-new{order:1;flex-basis:100%;justify-content:flex-start;gap:10px;height:36px;padding-inline:12px;font-size:var(--bt-font-body);color:var(--bt-ink)}
+.bt-sidebar-new svg{color:var(--bt-accent-text)}
 .bt-sidebar-tools .bt-host-connection{flex:0 1 auto;margin-inline-end:auto;justify-content:flex-start}
 .bt-host-connection span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-sidebar-directory~.bt-host-connection span{display:none}
@@ -39179,57 +39790,58 @@ var SIDEBAR_CSS = `
 .bt-sidebar-directory .bt-model-trigger{width:100%;justify-content:space-between;background:transparent}
 .bt-sidebar-directory .bt-model-trigger:hover,.bt-sidebar-directory .bt-model-trigger[aria-expanded=true]{background:var(--bt-hover)}
 .bt-sidebar-directory>.bt-main-error{position:absolute;top:100%;left:0;z-index:59;width:max-content;max-width:min(240px,calc(100vw - 24px));margin:4px 0 0;padding:6px 8px;border-radius:var(--bt-radius-input);background:var(--bt-card);box-shadow:var(--bt-glass-shadow);overflow-wrap:anywhere}
-.bt-sidebar-action{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:none;gap:8px;min-width:32px;height:32px;padding:0 8px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:500 13px/18px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color var(--bt-duration-fast) var(--bt-ease-out),color var(--bt-duration-fast) var(--bt-ease-out)}
+.bt-sidebar-action{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:none;gap:8px;min-width:32px;height:32px;padding:0 8px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:500 13px/18px var(--bt-font);cursor:pointer;touch-action:manipulation}
 .bt-sidebar-action svg{width:16px;height:16px;flex:none}
-.bt-sidebar-action:hover,.bt-sidebar-action[aria-expanded=true]{background:var(--bt-surface-hover,var(--bt-hover));color:var(--bt-ink)}
-.bt-sidebar-action:active{background:var(--bt-accent-soft,var(--bt-active))}
+.bt-sidebar-action:is(:hover:enabled,:focus-visible,[aria-expanded=true]){background:var(--bt-surface-hover);color:var(--bt-ink)}
+.bt-sidebar-action:enabled:active{background:var(--bt-surface-pressed)}
 .bt-sidebar-action:disabled{opacity:.5;cursor:progress}
 .bt-sidebar-sections{display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr);min-height:0;min-width:0;flex:1;align-self:stretch}
 .bt-sidebar-roles,.bt-sidebar-conversations{min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;padding-block:4px;scroll-padding-block:8px;box-sizing:border-box}
 .bt-sidebar-conversation-drawer{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
-.bt-sidebar-conversation-toggle{width:100%;justify-content:flex-start;text-align:start}
+.bt-sidebar-conversation-toggle{width:100%;height:36px;justify-content:flex-start;gap:10px;padding-inline:12px;text-align:start;color:var(--bt-ink);font-size:var(--bt-font-body)}
 .bt-sidebar-conversation-toggle .bt-sidebar-conversation-label{min-width:0;margin-inline-end:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-sidebar-conversation-toggle>svg:last-child{rotate:180deg}
 .bt-sidebar-conversation-toggle[aria-expanded=true]>svg:last-child{rotate:0deg}
 .bt-sidebar-conversation-toggle .bt-sidebar-conversation-unread{flex:none;width:7px;height:7px;margin-inline:8px 4px;border-radius:var(--bt-radius-round);background:var(--bt-accent)}
 .bt-sidebar-conversation-toggle .bt-sidebar-conversation-unread[role=img]{font-size:0}
 .bt-sidebar-conversation-drawer[data-open] .bt-sidebar-conversations{flex:1}
-.bt-sidebar-roles{--bt-main-axis:32px;--bt-tree-line:color-mix(in srgb,var(--bt-ink-3) 36%,transparent);position:relative}
+.bt-sidebar-roles{--bt-main-axis:28px;--bt-main-indent:52px;--bt-tree-line:var(--bt-line-2);position:relative}
 .bt-sidebar-roles .bt-main-role{position:relative}
-.bt-sidebar-roles[data-layout=wide] .bt-main-role:has(+.bt-role-cards)>.bt-tile::after{content:'';pointer-events:none;position:absolute;inset-inline-start:var(--bt-main-axis);top:calc(50% + 24px);bottom:0;border-inline-start:1px solid var(--bt-tree-line)}
+.bt-sidebar-roles[data-layout=wide] .bt-main-role:has(+.bt-role-cards)>.bt-tile::after{content:'';pointer-events:none;position:absolute;inset-inline-start:var(--bt-main-axis);top:calc(50% + 20px);bottom:0;border-inline-start:1px solid var(--bt-tree-line)}
 .bt-sidebar-roles[data-layout=wide] .bt-main-role:has(+.bt-role-cards)>.bt-main-decisions{position:relative}
-.bt-sidebar-roles[data-layout=wide] .bt-main-role:has(+.bt-role-cards)>.bt-main-decisions::before{content:'';pointer-events:none;position:absolute;inset-inline-start:calc(var(--bt-main-axis) - 60px);inset-block:0;border-inline-start:1px solid var(--bt-tree-line)}
-.bt-product-side .bt-sidebar-roles .bt-main-role .bt-tile{box-sizing:border-box;min-height:64px;gap:12px;padding:8px;border-radius:var(--bt-radius-row);text-align:start}
-.bt-main-role .bt-tile>.bt-mark{max-width:48px;max-height:48px}
-.bt-sidebar-roles .bt-main-role .bt-tile-name{font:600 16px/22px var(--bt-font);max-width:100%}
-.bt-sidebar-roles .bt-main-role-action{font:400 12px/16px var(--bt-font);overflow-wrap:anywhere}
-.bt-main-role:has(.bt-mark:is([data-state=idle],[data-state=alert])) .bt-main-role-action{display:none}
-.bt-sidebar-roles .bt-main-role [data-role-card]:hover{background:var(--bt-surface-hover,var(--bt-hover))}
-.bt-sidebar-roles .bt-main-role [aria-current=page]{background:var(--bt-accent-soft,var(--bt-active))}
+.bt-sidebar-roles[data-layout=wide] .bt-main-role:has(+.bt-role-cards)>.bt-main-decisions::before{content:'';pointer-events:none;position:absolute;inset-inline-start:calc(var(--bt-main-axis) - var(--bt-main-indent));inset-block:0;border-inline-start:1px solid var(--bt-tree-line)}
+.bt-product-side .bt-main-role .bt-tile{box-sizing:border-box;width:100%;min-height:56px;flex-direction:row;gap:12px;padding:8px;border-radius:var(--bt-radius-row);text-align:start}
+.bt-sidebar-roles .bt-main-role .bt-tile-name{font:600 var(--bt-font-heading)/var(--bt-line-heading) var(--bt-font);max-width:100%}
+.bt-sidebar-roles .bt-main-role-action{font:400 var(--bt-font-small)/var(--bt-line-caption) var(--bt-font);color:var(--bt-ink-2);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.bt-sidebar-roles .bt-main-role [data-role-card]:is(:hover,:focus-visible){background:var(--bt-surface-hover)}
+.bt-sidebar-roles .bt-main-role [data-role-card][aria-current=page]{background:var(--bt-active)}
 .bt-main-role [aria-current=page] .bt-tile-name{color:var(--bt-accent-text)}
-.bt-sidebar-roles .bt-main-role .bt-dot{inset:8px auto auto 48px;width:6px;height:6px}
+.bt-sidebar-roles .bt-main-role .bt-dot{inset:8px auto auto 44px;width:6px;height:6px}
 .bt-sidebar-roles[data-layout=wide] .bt-main-role:has(+.bt-role-cards>.bt-context-shortcut) .bt-tile{padding-inline-end:48px}
-.bt-sidebar-roles[data-layout=wide] .bt-main-role+.bt-role-cards>.bt-context-shortcut{position:absolute;inset-block-start:20px;inset-inline-end:8px;z-index:1}
-.bt-sidebar-roles[data-layout=wide] :is(.bt-main-decisions,.bt-role-activity){display:block;max-width:calc(100% - 60px);margin:0;margin-inline-start:60px;padding:4px 8px;text-align:start;border-radius:var(--bt-radius-input);background:transparent;font:500 13px/18px var(--bt-font)}
-.bt-sidebar-roles[data-layout=wide] :is(.bt-main-decisions,.bt-role-activity):hover{background:var(--bt-accent-soft,var(--bt-active))}
+.bt-sidebar-roles[data-layout=wide] .bt-main-role+.bt-role-cards>.bt-context-shortcut{position:absolute;inset-block-start:16px;inset-inline-end:8px;z-index:1}
+.bt-sidebar-roles[data-layout=wide] :is(.bt-main-decisions,.bt-role-activity){width:calc(100% - var(--bt-main-indent));justify-content:flex-start;margin:0;margin-inline-start:var(--bt-main-indent);text-align:start}
 .bt-sidebar-roles .bt-role-remaining:has([data-kind=unavailable]){display:none}
 .bt-sidebar-roles .bt-role-meter{gap:4px}
 .bt-sidebar-roles .bt-role-meter:has([role=meter]){grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
 .bt-sidebar-roles .bt-role-meter-line:has(b)>span{display:none}
 .bt-sidebar-roles .bt-role-meter-line b{font-weight:500;color:var(--bt-ink-2)}
-.bt-sidebar-roles .bt-role-meter-track[role=meter]{grid-area:1/1;height:4px;background:var(--bt-line-2)}
+.bt-sidebar-roles .bt-role-meter-track[role=meter]{grid-area:1/1;height:3px;background:var(--bt-line)}
 .bt-sidebar-roles .bt-role-meter-track::after{display:none}
 .bt-sidebar-roles .bt-role-meter[data-kind=actual] .bt-role-meter-track>span{background:color-mix(in srgb,var(--bt-accent) 68%,var(--bt-sidebar))}
 .bt-sidebar-split{display:grid;place-items:center;cursor:row-resize;touch-action:none;user-select:none;border-radius:var(--bt-radius-input)}
 .bt-sidebar-split::before,.bt-sidebar-split::after{content:'';grid-area:1/1;background:var(--bt-line)}
 .bt-sidebar-split::before{height:1px;width:100%}
 .bt-sidebar-split::after{height:3px;width:32px;border-radius:var(--bt-radius-round);background:var(--bt-control-edge,var(--bt-ink-3))}
-.bt-sidebar-split:is(:hover,:active,:focus-visible)::after{background:var(--bt-accent);scale:1.25 1}
-.bt-product-footer{display:flex;align-items:center;justify-content:space-evenly;flex:none;box-sizing:border-box;min-width:0;width:100%;height:52px;padding:8px;gap:4px;border-top:1px solid var(--bt-line);color:var(--bt-ink);container-type:inline-size}
-.bt-product-footer .bt-sidebar-action{flex:1;height:34px}
+.bt-sidebar-split:is(:hover,:active,:focus-visible)::after{background:var(--bt-accent)}
+.bt-product-footer{display:flex;align-items:center;flex:none;box-sizing:border-box;min-width:0;width:100%;height:52px;padding:8px;gap:4px;background:var(--bt-sidebar);color:var(--bt-ink);container-type:inline-size}
+.bt-product-footer .bt-sidebar-action{flex:1;height:36px}
+.bt-product-footer .bt-sidebar-action svg{width:18px;height:18px}
+.bt-product-footer .bt-sidebar-action[aria-expanded=true]{color:var(--bt-accent-text);background:var(--bt-active)}
 .bt-product-footer[data-rail]{min-width:32px;flex-direction:column;height:auto;padding:4px 0}
 .bt-product-footer[data-rail] .bt-sidebar-action{flex:none;height:32px}
-@container (width < 452px){.bt-product-footer .bt-sidebar-action span{display:none}}
+@container (width < 452px){.bt-product-footer .bt-sidebar-action:not([data-superagent-settings-trigger]) span{display:none}}
+@container (width >= 212px) and (width < 452px){.bt-product-footer .bt-sidebar-action[data-superagent-settings-trigger]{flex:0 1 auto;margin-inline-end:auto;padding-inline:12px}}
+@container (width < 212px){.bt-product-footer .bt-sidebar-action span{display:none}}
 :is(.bt-product-footer,.bt-product-side) .bt-sidebar-action:focus-visible,.bt-sidebar-split:focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:-2px}
 .bt-product-side .bt-tile-wrap{padding:4px 0 8px}
 .bt-product-side .bt-tile,.bt-product-side .bt-row{position:relative}
@@ -39246,8 +39858,11 @@ var SIDEBAR_CSS = `
 .bt-product-side.bt-rail .bt-role-cards .bt-context-shortcut>button{justify-content:center;width:44px}
 .bt-product-side.bt-rail .bt-role-card:focus-visible{outline-offset:-2px}
 @media (max-height:520px){
-  .bt-product-side .bt-tile{width:100%;flex-direction:row;gap:8px;padding:4px 8px}
+  .bt-sidebar-roles{--bt-main-axis:24px;--bt-main-indent:40px}
+  .bt-product-side .bt-main-role .bt-tile{min-height:48px;gap:8px;padding-block:4px}
   .bt-product-side .bt-tile>.bt-mark{max-width:32px;max-height:32px}
+  .bt-sidebar-roles[data-layout=wide] .bt-main-role .bt-dot{inset-inline-start:36px}
+  .bt-sidebar-roles[data-layout=wide] .bt-main-role+.bt-role-cards>.bt-context-shortcut{inset-block-start:12px}
   .bt-product-side .bt-tile-wrap{padding:0 0 4px}
 }
 @media (max-height:360px){
@@ -39258,12 +39873,21 @@ var SIDEBAR_CSS = `
   .bt-sidebar-roles .bt-role-card{min-height:40px;padding-block:3px}
 }
 .bt-sidebar-conversations{padding-bottom:12px;scroll-padding-bottom:12px}
-body[data-bt-motion=quiet] .bt-sidebar-action{transition:none}
-@media (prefers-reduced-motion:reduce){.bt-sidebar-action{transition:none}}
+body[data-bt-motion=quiet] :is(.bt-sidebar-action,.bt-main-role button,.bt-role-activity){transition:none}
+@media (prefers-reduced-motion:reduce){:is(.bt-sidebar-action,.bt-main-role button,.bt-role-activity){transition:none}}
 @media (prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-sidebar-split:is(:hover,:active,:focus-visible)::after{scale:1.25 1}
+  body:not([data-bt-motion=quiet]) .bt-sidebar-conversation-toggle>svg:last-child{transition:rotate var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) .bt-sidebar-conversation-drawer[data-open] .bt-sidebar-conversations{animation:bt-role-reveal var(--bt-duration-enter) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) :is(.bt-sidebar-action,.bt-main-role button,.bt-role-activity){transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) .bt-sidebar-action:enabled:active{scale:.96}
+  body:not([data-bt-motion=quiet]) :is(.bt-sidebar-new,.bt-main-decisions,.bt-role-activity,.bt-sidebar-conversation-toggle):enabled:active{scale:.988}
+  body:not([data-bt-motion=quiet]) .bt-main-decisions svg{transition:translate var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-main-decisions:is(:hover,:focus-visible) svg{translate:2px 0}
   body:not([data-bt-motion=quiet]) .bt-sidebar-split::after{transition:scale var(--bt-duration-base) var(--bt-ease-spring),background-color var(--bt-duration-fast) var(--bt-ease-out)}
   body:not([data-bt-motion=quiet]) .bt-sidebar-roles :is(.bt-role-card-mark,.bt-main-role .bt-mark){transition:scale var(--bt-duration-base) var(--bt-ease-spring)}
-  body:not([data-bt-motion=quiet]) .bt-sidebar-roles [data-role-card]:is(:hover,:focus-visible)>:is(.bt-role-card-mark,.bt-mark){scale:1.06}
+  body:not([data-bt-motion=quiet]) .bt-sidebar-roles [data-role-card]:is(:hover,:focus-visible)>:is(.bt-role-card-mark,.bt-mark){scale:1.05}
+  body:not([data-bt-motion=quiet]) .bt-sidebar-roles [data-role-card]:enabled:active>:is(.bt-role-card-mark,.bt-mark){scale:.94}
   body:not([data-bt-motion=quiet]) .bt-sidebar-roles .bt-role-meter-track>span{transition:width var(--bt-duration-base) var(--bt-ease-out)}
 }
 `;
@@ -39279,7 +39903,7 @@ var destinations = [
   ["Automation tasks", ClockIcon, "scheduled-tasks"],
   ["Settings", GearIcon, "overview"]
 ];
-function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, openSettings }) {
+function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, openSettings, remote }) {
   const menuId = (0, import_react82.useId)();
   const [drawer, setDrawer] = (0, import_react82.useState)(null);
   const { isOpen, shownPlace, leaving, button: button6, menu, open, close } = useAnchoredMenu({
@@ -39339,17 +39963,18 @@ function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, openSet
   const shortcuts = t("Right-click or press Shift+F10 for account shortcuts");
   return (0, import_react82.createElement)(
     "div",
-    { className: "bt-product-footer", "data-rail": !wide || void 0 },
+    { className: "bt-product-footer", role: "group", "aria-label": t("Account"), "data-rail": !wide || void 0 },
     launcher("Settings", GearIcon, "overview", {
       ref: button6,
       "data-superagent-settings-trigger": "",
       title: `${t("Settings")} · ${shortcuts}`,
       "aria-description": shortcuts,
-      "aria-keyshortcuts": "Shift+F10",
+      "aria-keyshortcuts": "Shift+F10 ContextMenu ArrowDown",
       "aria-expanded": isOpen,
       "aria-controls": isOpen ? menuId : void 0,
       onContextMenu: showMenu,
       onKeyDown: (event) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10" || event.key === "ArrowDown") showMenu(event);
       }
     }),
@@ -39370,7 +39995,7 @@ function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, openSet
         style: shownPlace,
         onKeyDown
       },
-      destinations.map(([label2, Icon, page]) => item(label2, Icon, () => openSettings(page, { trigger: button6.current }))),
+      destinations.filter(([, , page]) => !remote || !["usage-overview", "scheduled-tasks"].includes(page)).map(([label2, Icon, page]) => item(label2, Icon, () => openSettings(page, { trigger: button6.current }))),
       openClassic || signIn ? (0, import_react82.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
       openClassic ? item("Classic Agent mode", SwitchIcon, openClassic) : null,
       signIn ? item("Sign in to DeepSeek", SlidersIcon, signIn) : null
@@ -39402,6 +40027,7 @@ function MainRole({ wide, selected, markState, preview, unread, pending, navigat
   const [activity, state] = mainActivity(markState, questions.size);
   const version2 = Number.isSafeInteger(generation) && generation > 0 ? `${t("Generation")} ${generation}` : null;
   const action2 = [activity, version2].filter(Boolean).join(" · ");
+  const detail = state === "alert" && openDecisions ? version2 : action2;
   const context = navigation ? remainingCopy(navigation.remaining) : null;
   const decisions2 = questions.size ? t("Pending decisions · {count}", { count: questions.size }) : null;
   const label2 = [roleName("main"), action2, context, unread && t("Unread activity"), decisions2].filter(Boolean).join(", ");
@@ -39421,23 +40047,28 @@ function MainRole({ wide, selected, markState, preview, unread, pending, navigat
         title: wide && preview ? preview : label2,
         onClick: openMain
       },
-      (0, import_react83.createElement)(MainMark, { size: wide ? 60 : 32, state }),
+      (0, import_react83.createElement)(MainMark, { size: wide ? 40 : 32, state }),
       wide ? (0, import_react83.createElement)(
         "span",
         { className: "bt-role-card-copy" },
         (0, import_react83.createElement)("strong", { className: "bt-tile-name" }, roleName("main")),
-        action2 ? (0, import_react83.createElement)("span", { className: "bt-main-role-action" }, action2) : null,
+        detail ? (0, import_react83.createElement)("span", { className: "bt-main-role-action" }, detail) : null,
         context ? (0, import_react83.createElement)("span", { className: "bt-role-remaining" }, (0, import_react83.createElement)(RoleContextMeter, { remaining: navigation.remaining })) : null
       ) : null,
       unread ? (0, import_react83.createElement)("span", { className: "bt-dot", "aria-hidden": true }) : null
     ),
-    decisions2 ? (0, import_react83.createElement)("button", {
-      className: "bt-main-decisions",
-      type: "button",
-      "aria-label": decisions2,
-      title: decisions2,
-      onClick: () => openDecisions(questions)
-    }, wide ? decisions2 : questions.size) : null
+    decisions2 && openDecisions ? (0, import_react83.createElement)(
+      "button",
+      {
+        className: "bt-main-decisions",
+        type: "button",
+        "aria-label": decisions2,
+        title: decisions2,
+        onClick: () => openDecisions(questions)
+      },
+      wide ? decisions2 : questions.size,
+      wide ? (0, import_react83.createElement)(ChevronRightIcon) : null
+    ) : null
   );
 }
 function ShellSidebar({ wide = true, useShell, actions: actions6, openPalette, leaveDrawer, WorkDirectory, RoleCards: RoleCards2, ConversationNav: ConversationNav2, positions: positions2 }) {
@@ -39446,7 +40077,6 @@ function ShellSidebar({ wide = true, useShell, actions: actions6, openPalette, l
     work,
     collaboration,
     runtimeHealth,
-    inSettings,
     roleActive,
     roleNavigation,
     mainGeneration,
@@ -39463,7 +40093,7 @@ function ShellSidebar({ wide = true, useShell, actions: actions6, openPalette, l
     modalOpen,
     settingsAvailable
   } = useShell();
-  const mainSelected = !inSettings && !activity && !work && !collaboration && !runtimeHealth && !roleActive;
+  const mainSelected = !activity && !work && !collaboration && !runtimeHealth && !roleActive;
   return (0, import_react83.createElement)(
     "nav",
     { className: `bt-side bt-product-side${wide ? "" : " bt-rail"}`, "aria-label": t("Work navigation") },
@@ -39587,11 +40217,12 @@ function installProductShell(ctx, { useShell, actions: actions6, Overlay, overla
     positions: positions2
   });
   const Settings = ({ wide = true }) => {
-    const { settingsAvailable, modalOpen, signIn, classicAvailable } = useShell();
+    const { settingsAvailable, modalOpen, signIn, classicAvailable, remote } = useShell();
     return settingsAvailable === false ? null : (0, import_react83.createElement)(SuperagentAccountFooter, {
       wide,
       modalOpen,
       signIn,
+      remote,
       openSettings: actions6.openSettings,
       openClassic: classicAvailable ? actions6.openClassic : void 0
     });
@@ -39601,6 +40232,8 @@ function installProductShell(ctx, { useShell, actions: actions6, Overlay, overla
     const inbox = (0, import_react83.useSyncExternalStore)(noticeSource.subscribe, noticeSource.getSnapshot, noticeSource.getSnapshot);
     const notices = inbox && !state.modalOpen && inbox.identity === state.notificationIdentity && inbox.instanceId === state.notificationScope ? inbox.notices : null;
     const current = state.collaboration ? "collaboration" : state.runtimeHealth ? "health" : state.work ? "work" : state.observing || state.activity ? "activity" : "main";
+    const decisionCount = pendingQuestions(state.roleNavigation).size;
+    const pending = Boolean(state.pending || state.pendingDecision || decisionCount);
     return (0, import_react83.createElement)(WorkbenchNav, {
       current,
       notices,
@@ -39609,8 +40242,9 @@ function installProductShell(ctx, { useShell, actions: actions6, Overlay, overla
       actions: { ...actions6, createConversation: state.createConversation },
       conversationCreating: state.conversationCreating,
       unread: Boolean(state.unread || state.conversationUnread),
-      workPending: state.workPending,
-      pending: Boolean(state.pending || state.pendingDecision || pendingQuestions(state.roleNavigation).size),
+      workPending: state.workPending || pending,
+      decisionCount,
+      pending,
       conversation: state.conversation,
       views: state.views,
       ...props
@@ -39685,14 +40319,13 @@ function installProductShell(ctx, { useShell, actions: actions6, Overlay, overla
 }
 var PRODUCT_SHELL_CSS = `
 .bt-product-side button:focus-visible,.bt-product-palette button:focus-visible,.bt-toast button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
-.bt-product-side .bt-main-role .bt-tile{width:100%;box-sizing:border-box;flex-direction:row;gap:8px;text-align:start;padding:6px 8px}
-.bt-main-role .bt-tile-name{font:600 16px/22px var(--bt-font)}
-.bt-main-role-action{font:500 13px/18px var(--bt-font);color:var(--bt-ink-2);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-.bt-main-decisions,.bt-role-activity{display:block;box-sizing:border-box;min-height:34px;max-width:100%;margin:2px auto;padding:4px 12px;border:0;border-radius:8px;font:500 13px/18px var(--bt-font);font-variant-numeric:tabular-nums;color:var(--bt-accent-text);background:transparent;cursor:pointer;overflow-wrap:anywhere}
-.bt-main-decisions{background:var(--bt-active)}
+.bt-main-decisions,.bt-role-activity{display:flex;align-items:center;justify-content:center;gap:8px;box-sizing:border-box;min-height:32px;max-width:100%;margin:2px auto;padding:4px 8px;border:0;border-radius:var(--bt-radius-input);font:500 13px/18px var(--bt-font);font-variant-numeric:tabular-nums;color:var(--bt-ink-2);background:transparent;cursor:pointer;overflow-wrap:anywhere}
+.bt-main-decisions{font-weight:600;color:var(--bt-warn)}
+.bt-main-decisions svg{flex:none;width:14px;height:14px;margin-inline-start:auto}
 .bt-product-side.bt-rail :is(.bt-main-decisions,.bt-role-activity){width:44px;padding-inline:0}
-.bt-main-decisions:hover,.bt-role-activity:hover{background:var(--bt-hover)}
-.bt-account-menu{min-width:0;overflow-y:auto}
+.bt-main-decisions:hover,.bt-role-activity:hover{background:var(--bt-surface-hover)}
+.bt-account-menu{min-width:0;overflow-y:auto;overscroll-behavior:contain}
+.bt-account-menu.bt-menu button{min-height:36px;gap:10px;border-radius:var(--bt-radius-input)}
 .bt-account-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-product-palette-layer{max-width:none;max-height:none;width:auto;height:auto;margin:0;padding:0;border:0;background:transparent;color:inherit}
 .bt-product-palette-layer::backdrop{background:transparent}
@@ -40316,6 +40949,18 @@ function UsageHeatmap({ now, rows: rows3, compact = false, coverage }) {
   }
   const today = Math.floor(now / DAY_MS) * DAY_MS;
   const first = mondayOf(today) - (HEAT_WEEKS - 1) * 7 * DAY_MS;
+  const selected = Date.parse(selectedDay);
+  const moveDay = (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const offset = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1 }[event.key];
+    if (!Number.isInteger(offset)) return;
+    event.preventDefault();
+    setHover(null);
+    const from = Number.isFinite(selected) ? selected : today;
+    const next = Math.min(today, Math.max(first, from + offset * DAY_MS));
+    setSelectedDay(dayKey(next));
+    event.currentTarget.querySelector(".bt-us-heat-grid").children[(next - first) / DAY_MS].scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  };
   const daily = /* @__PURE__ */ new Map();
   for (const row2 of rows3) {
     const day = Math.floor(row2.at / DAY_MS) * DAY_MS;
@@ -40338,32 +40983,43 @@ function UsageHeatmap({ now, rows: rows3, compact = false, coverage }) {
         key: ms,
         className: "bt-us-cell",
         "data-on": !compact && hover?.ms === ms ? "" : void 0,
+        "data-selected": !compact && selected === ms ? "" : void 0,
         "data-future": ms > today ? "" : void 0,
         "data-today": ms === today ? "" : void 0,
-        onMouseEnter: compact || ms > today ? void 0 : () => setHover({ ms, week, day })
+        onMouseEnter: compact || ms > today ? void 0 : () => setHover({ ms, week, day }),
+        onClick: compact || ms > today ? void 0 : () => setSelectedDay(dayKey(ms))
       }, level > 0 ? (0, import_react87.createElement)("i", { style: { opacity: levels[level - 1] } }) : null));
     }
   }
   const tipSide = hover ? {
     ...hover.week >= HEAT_WEEKS / 2 ? { right: `calc(${(HEAT_WEEKS - hover.week) / HEAT_WEEKS * 100}% + 8px)` } : { left: `calc(${(hover.week + 1) / HEAT_WEEKS * 100}% + 8px)` },
-    ...hover.day < 4 ? { top: `calc(${hover.day / 7 * 100}% - 2px)` } : { top: "auto", bottom: `calc(${(6 - hover.day) / 7 * 100}% - 2px)` }
+    top: `${hover.day / 6 * 100}%`,
+    translate: `0 -${hover.day / 6 * 100}%`
   } : null;
   const active2 = [...daily.values()].filter((value) => value > 0).length;
   const incomplete = coverage?.status === "partial" || coverage?.missingTimeCalls || coverage?.missingUsageCalls || coverage?.hourlyTruncated || coverage?.workRecordsTruncated;
+  const dailyTotal = (ms) => ms < first || ms > today || incomplete && !daily.has(ms) ? t("Usage unavailable.") : t("{count} tokens", { count: full(daily.get(ms) ?? 0) });
   const summary2 = !active2 && incomplete ? t("Active days unavailable") : active2 === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active2 });
-  const notices = compact ? [
+  const notices = [
     incomplete ? t("Partial usage") : coverage?.status === "none" ? t("No usage yet.") : "",
-    coverage?.hourlyTruncated && t("Some hourly records were outside the read limit."),
-    coverage?.workRecordsTruncated && t("Some work records were outside the attribution limits.")
-  ].filter(Boolean) : [];
+    compact && coverage?.hourlyTruncated && t("Some hourly records were outside the read limit."),
+    compact && coverage?.workRecordsTruncated && t("Some work records were outside the attribution limits.")
+  ].filter(Boolean);
   return (0, import_react87.createElement)(
     "section",
-    { className: "bt-us-card bt-us-heat" },
+    { className: "bt-us-card bt-us-heat", "data-compact": compact ? "" : void 0 },
     (0, import_react87.createElement)("div", { className: "bt-us-card-head" }, (0, import_react87.createElement)(compact ? "h2" : "h3", null, title2), (0, import_react87.createElement)("span", { className: "bt-us-head-note" }, summary2)),
     notices.length ? (0, import_react87.createElement)("span", { className: "bt-us-head-note", role: "status" }, notices.join(" · ")) : null,
     (0, import_react87.createElement)(
       "div",
-      { className: "bt-us-heat-scroll", role: "region", "aria-label": title2, tabIndex: 0 },
+      {
+        className: "bt-us-heat-scroll",
+        role: "region",
+        "aria-label": title2,
+        tabIndex: 0,
+        onKeyDown: compact ? void 0 : moveDay,
+        "aria-keyshortcuts": compact ? void 0 : "ArrowUp ArrowDown ArrowLeft ArrowRight"
+      },
       (0, import_react87.createElement)("div", { className: "bt-us-heat-months", "aria-hidden": true }, months),
       (0, import_react87.createElement)(
         "div",
@@ -40373,54 +41029,63 @@ function UsageHeatmap({ now, rows: rows3, compact = false, coverage }) {
           "div",
           { className: "bt-us-tip bt-us-heat-tip", style: tipSide },
           (0, import_react87.createElement)("div", { className: "bt-us-tip-title" }, dates({ month: "long", day: "numeric", weekday: "short" }).format(hover.ms)),
-          (0, import_react87.createElement)("div", { className: "bt-us-tip-total" }, t("{count} tokens", { count: full(daily.get(hover.ms) ?? 0) }))
+          (0, import_react87.createElement)("div", { className: "bt-us-tip-total" }, dailyTotal(hover.ms))
         ) : null
       )
     ),
     (0, import_react87.createElement)(
       "div",
-      { className: "bt-us-heat-scale", "aria-hidden": true },
-      t("Light"),
-      levels.map((opacity) => (0, import_react87.createElement)("span", { key: opacity, className: "bt-us-cell" }, (0, import_react87.createElement)("i", { style: { opacity } }))),
-      t("Heavy")
-    ),
-    compact ? null : (0, import_react87.createElement)(
-      "label",
-      { className: "bt-product-operations-actions" },
-      t("Daily usage (UTC)"),
-      (0, import_react87.createElement)("input", {
-        className: "bt-select",
-        type: "date",
-        value: selectedDay,
-        min: dayKey(first),
-        max: dayKey(today),
-        onChange: (event) => setSelectedDay(event.target.value)
-      }),
-      selectedDay ? (0, import_react87.createElement)("output", null, t("{count} tokens", { count: full(daily.get(Date.parse(selectedDay)) ?? 0) })) : null
+      { className: "bt-us-heat-footer" },
+      compact ? null : (0, import_react87.createElement)(
+        "label",
+        { className: "bt-us-day" },
+        t("Daily usage (UTC)"),
+        (0, import_react87.createElement)("input", {
+          className: "bt-select",
+          type: "date",
+          value: selectedDay,
+          min: dayKey(first),
+          max: dayKey(today),
+          onChange: (event) => setSelectedDay(event.target.value)
+        })
+      ),
+      !compact && selectedDay ? (0, import_react87.createElement)("output", { "aria-label": selectedDay }, dailyTotal(selected)) : null,
+      (0, import_react87.createElement)(
+        "div",
+        { className: "bt-us-heat-scale", "aria-hidden": true },
+        t("Light"),
+        levels.map((opacity) => (0, import_react87.createElement)("span", { key: opacity, className: "bt-us-cell" }, (0, import_react87.createElement)("i", { style: { opacity } }))),
+        t("Heavy")
+      )
     )
   );
 }
 var USAGE_HEATMAP_CSS = `
-.bt-us-heat{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:8px;padding:12px 0}
+.bt-us-heat{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:12px;font-variant-numeric:tabular-nums}
 .bt-us-card-head{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
-.bt-us-card-head h3{margin:0;font-size:var(--bt-font-heading)}
-.bt-us-head-note,.bt-us-tip-title{font-size:var(--bt-font-small);color:var(--bt-ink-2)}
-.bt-us-heat-scroll{min-width:0;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin}
+.bt-us-card-head h3{margin:0;font-size:var(--bt-font-heading);line-height:var(--bt-line-control);font-weight:600}
+.bt-us-head-note,.bt-us-tip-title{font-size:var(--bt-ps-small);color:var(--bt-ink-2)}
+.bt-us-heat-scroll{min-width:0;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;padding:2px}
 .bt-us-heat-scroll:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
-.bt-us-heat-scroll>:is(.bt-us-heat-months,.bt-us-heat-plot){min-width:424px}
+.bt-us-heat-scroll>:is(.bt-us-heat-months,.bt-us-heat-plot){min-width:530px}
 .bt-us-heat-scroll>.bt-us-heat-months{margin-bottom:8px}
 .bt-us-heat-months,.bt-us-heat-grid{display:grid;grid-template-columns:repeat(${HEAT_WEEKS},minmax(0,1fr));gap:3px}
 .bt-us-heat-months{height:14px;font-size:var(--bt-font-caption);line-height:14px;color:var(--bt-ink-2)}
 .bt-us-heat-months span{white-space:nowrap}
 .bt-us-heat-plot{position:relative}
 .bt-us-heat-grid{grid-template-rows:repeat(7,auto);grid-auto-flow:column}
-.bt-us-heat-grid .bt-us-cell[data-on]{outline:1.5px solid var(--bt-ink-2);outline-offset:1px}
-.bt-us-heat-tip{position:absolute;z-index:2;white-space:nowrap;pointer-events:none;padding:6px 8px;border-radius:var(--bt-radius-input);background:var(--bt-card);border:1px solid var(--bt-line-2);font-size:var(--bt-font-small);color:var(--bt-ink)}
-.bt-us-cell{position:relative;aspect-ratio:1;border-radius:var(--bt-radius-tag);background:var(--bt-hover);overflow:hidden}
+.bt-us-heat:not([data-compact]) .bt-us-heat-grid .bt-us-cell{cursor:pointer}
+.bt-us-heat-grid .bt-us-cell:is([data-on],[data-selected]){outline:2px solid var(--bt-focus);outline-offset:0}
+.bt-us-heat-tip{position:absolute;z-index:2;white-space:nowrap;pointer-events:none;padding:6px 10px;border-radius:var(--bt-radius-input);background:var(--bt-card);border:1px solid var(--bt-line-2);box-shadow:var(--bt-shadow-sm);font-size:var(--bt-font-small);color:var(--bt-ink)}
+.bt-us-cell{position:relative;align-self:start;width:100%;aspect-ratio:1;border-radius:var(--bt-radius-hairline);background:var(--bt-hover);overflow:hidden}
 .bt-us-cell>i{position:absolute;inset:0;background:var(--bt-accent)}
-.bt-us-cell[data-today]{outline:1.5px solid var(--bt-ink-3);outline-offset:1px}
+.bt-us-cell[data-today]{outline:1px solid var(--bt-ink-2);outline-offset:1px}
 .bt-us-cell[data-future]{visibility:hidden}
-.bt-us-heat-scale{display:flex;align-items:center;justify-content:flex-end;gap:4px;font-size:var(--bt-font-caption);line-height:14px;color:var(--bt-ink-2)}
+.bt-us-heat-footer,.bt-us-day{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;font-size:var(--bt-ps-small)}
+.bt-us-day{color:var(--bt-ink-2)}
+.bt-us-day .bt-select{width:10.5em}
+.bt-us-heat-footer output,.bt-us-tip-total{font-weight:600}
+.bt-us-heat-scale{display:flex;align-items:center;gap:4px;margin-inline-start:auto;font-size:var(--bt-font-caption);line-height:14px;color:var(--bt-ink-2)}
 .bt-us-heat-scale .bt-us-cell{width:10px}
 `;
 
@@ -40699,26 +41364,35 @@ function Budgets({ instanceId, call: call2, readOnly, works, onViewWork, onNavig
   if (!data) return notice ?? (0, import_react88.createElement)(InlineNotice, { tone: "neutral" }, t("Loading…"));
   return (0, import_react88.createElement)(
     "div",
-    { className: "bt-ps-content" },
+    { className: "bt-ps-content bt-usage-budgets" },
     notice,
     (0, import_react88.createElement)(
       SectionCard,
       { description: t("Each request must fit every matching budget, with daily and monthly limits resetting at midnight UTC and foreground reserves reducing background capacity.") },
-      data.at ? (0, import_react88.createElement)("p", { className: "bt-set-hint" }, t("Last checked {time}", { time: new Date(data.at).toLocaleString(dateLocale()) })) : null,
-      data.pending ? (0, import_react88.createElement)("p", { className: "bt-set-hint" }, t("Pending reservations: {count}", { count: data.pending })) : null,
+      (0, import_react88.createElement)(
+        "div",
+        { className: "bt-product-operations-toolbar" },
+        (0, import_react88.createElement)(
+          "div",
+          { className: "bt-product-operations-summary" },
+          data.pending ? (0, import_react88.createElement)("span", null, t("Pending reservations: {count}", { count: data.pending })) : null,
+          data.at ? (0, import_react88.createElement)("span", { className: "bt-set-hint" }, t("Last checked {time}", { time: new Date(data.at).toLocaleString(dateLocale()) })) : null
+        ),
+        !editor && (0, import_react88.createElement)(
+          "div",
+          { className: "bt-product-operations-actions" },
+          onNavigate && (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => onNavigate("usage-overview") }, t("Usage")),
+          error ? null : refresh,
+          !readOnly && (0, import_react88.createElement)("button", { type: "button", className: "bt-send bt-soft bt-soft-sm", onClick: () => setEditor(blank2), disabled: busy }, t("Add budget"))
+        )
+      ),
       editor && !readOnly ? (0, import_react88.createElement)(BudgetEditor, { rule: editor, busy, save, conflict, cancel: () => {
         if (conflict) reload();
         else {
           setEditor(null);
           setError(null);
         }
-      } }) : (0, import_react88.createElement)(
-        "div",
-        { className: "bt-ps-actions" },
-        !readOnly && (0, import_react88.createElement)("button", { type: "button", className: "bt-send bt-soft bt-soft-sm", onClick: () => setEditor(blank2), disabled: busy }, t("Add budget")),
-        onNavigate && (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => onNavigate("usage-overview") }, t("Usage")),
-        error ? null : refresh
-      ),
+      } }) : null,
       !editor && !data.budgets.length ? (0, import_react88.createElement)(EmptyState, { title: t("No usage budgets configured.") }) : null
     ),
     (0, import_react88.createElement)(BackgroundCheckpoints, { data, onViewWork }),
@@ -41140,9 +41814,10 @@ function UsageBreakdown({ report, onViewWork, onNavigate }) {
     (0, import_react90.createElement)(
       "div",
       { className: "bt-us bt-product-usage-heatmap" },
+      (0, import_react90.createElement)(UsageHeatmap, { now: report.createdAt, rows: filtered ? selected : report.hourly, coverage }),
       (0, import_react90.createElement)(
         "div",
-        { className: "bt-product-operations-actions", role: "group", "aria-label": t("Activity filters") },
+        { className: "bt-usage-filters", role: "group", "aria-label": t("Activity filters") },
         select("Work", "work", [...(report.byWork ?? []).map((item) => [item.id, item.title]), ["unattributed", t("Unattributed usage")]]),
         select("Role", "owner", owners.map((id) => [id, ownerName(id)])),
         select("Purpose", "kind", kinds6.map((id) => [id, purposeName(id)])),
@@ -41158,8 +41833,7 @@ function UsageBreakdown({ report, onViewWork, onNavigate }) {
         { className: "bt-product-operations-note" },
         t("{count} calls without timestamps are excluded from filters.", { count: number6(coverage.missingTimeCalls) })
       ) : null,
-      coverage?.hourlyTruncated ? (0, import_react90.createElement)(InlineNotice, { tone: "neutral" }, t("Some hourly records were outside the read limit.")) : null,
-      (0, import_react90.createElement)(UsageHeatmap, { now: report.createdAt, rows: filtered ? selected : report.hourly, coverage })
+      coverage?.hourlyTruncated ? (0, import_react90.createElement)(InlineNotice, { tone: "neutral" }, t("Some hourly records were outside the read limit.")) : null
     ),
     (0, import_react90.createElement)(SectionCard, { title: t("Cost") }, total?.calls ? (0, import_react90.createElement)(
       import_react90.Fragment,
@@ -41313,6 +41987,7 @@ function ProductOperationsSettings({
     [t("Watchdog"), status3?.supervision?.watchdog ? `${t(status3.supervision.watchdog.kind)} · ${new Date(status3.supervision.watchdog.at).toLocaleString()}` : status3?.supervision?.watchdogConfigured ? t("No inspection recorded") : t("Not configured")]
   ] : [];
   const coverage = usage?.coverage;
+  const withBudget = showUsage && showBudgetImpact;
   const updateError = updates?.failure === "install_failed" ? "Update installation failed" : updates?.failure === "download_failed" ? "Update download failed" : null;
   return (0, import_react90.createElement)(
     "section",
@@ -41320,15 +41995,29 @@ function ProductOperationsSettings({
     (0, import_react90.createElement)(
       "div",
       { className: "bt-product-operations-toolbar" },
-      (0, import_react90.createElement)("span", { role: "status" }, busy ? t("Working…") : checkedAt ? t("Last checked {time}", { time: new Date(checkedAt).toLocaleTimeString() }) : ""),
-      (0, import_react90.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        disabled: busy,
-        onClick: () => {
-          void run2(() => Promise.resolve());
-        }
-      }, t("Refresh status and usage"))
+      (0, import_react90.createElement)(
+        "div",
+        { className: "bt-product-operations-summary" },
+        withBudget && budget ? (0, import_react90.createElement)("span", null, t("Current budgets: {count} · Background checkpoints: {pending}", {
+          count: budget.budgets.length,
+          pending: budget.background?.length ?? 0
+        })) : null,
+        (0, import_react90.createElement)("span", { role: "status" }, busy ? t("Working…") : checkedAt ? t("Last checked {time}", { time: new Date(checkedAt).toLocaleTimeString() }) : "")
+      ),
+      (0, import_react90.createElement)(
+        "div",
+        { className: "bt-product-operations-actions" },
+        withBudget && onNavigate ? (0, import_react90.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => onNavigate("usage-budgets") }, t("Usage budgets")) : null,
+        (0, import_react90.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: busy,
+          "aria-busy": busy,
+          onClick: () => {
+            void run2(() => Promise.resolve());
+          }
+        }, t("Refresh status and usage"))
+      )
     ),
     error ? (0, import_react90.createElement)(InlineNotice, { tone: "danger" }, error) : null,
     showStatus ? (0, import_react90.createElement)(
@@ -41344,15 +42033,7 @@ function ProductOperationsSettings({
       )
     ) : null,
     showUsage && !usage && !showStatus ? (0, import_react90.createElement)(InlineNotice, { tone: "neutral" }, t(error ? "Usage unavailable." : "Loading…")) : null,
-    showUsage && showBudgetImpact ? (0, import_react90.createElement)(
-      SectionCard,
-      { title: t("Usage budgets") },
-      budget ? (0, import_react90.createElement)("p", { className: "bt-product-operations-note" }, t("Current budgets: {count} · Background checkpoints: {pending}", {
-        count: budget.budgets.length,
-        pending: budget.background?.length ?? 0
-      })) : checkedAt ? (0, import_react90.createElement)(InlineNotice, { tone: "warn" }, t("Some pause or budget information is unavailable.")) : null,
-      onNavigate && (0, import_react90.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => onNavigate("usage-budgets") }, t("Usage budgets"))
-    ) : null,
+    withBudget && !budget && checkedAt ? (0, import_react90.createElement)(InlineNotice, { tone: "warn" }, t("Some pause or budget information is unavailable.")) : null,
     showUsage && budget ? (0, import_react90.createElement)(BackgroundCheckpoints, { data: budget, onViewWork }) : null,
     showUsage && usage ? (0, import_react90.createElement)(UsageBreakdown, { report: usage, key: binding2.instanceId, onViewWork, onNavigate }) : null,
     showUsage && coverage ? (0, import_react90.createElement)(
@@ -41495,18 +42176,38 @@ function ProductOperationsSettings({
 }
 var PRODUCT_OPERATIONS_CSS = `
 .bt-product-operations-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;min-height:32px;color:var(--bt-ink-2);font-size:var(--bt-ps-small)}
+.bt-product-operations-summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px}
+.bt-product-operations-summary>span:not([role],.bt-set-hint){color:var(--bt-ink)}
+.bt-product-operations-toolbar>.bt-product-operations-actions{margin-inline-start:auto}
 .bt-product-operations-list{display:grid;gap:9px;margin:0;padding:0;list-style:none}
 .bt-product-operations-list li{display:flex;justify-content:space-between;align-items:center;gap:12px;min-width:0}
 .bt-product-operations-list li>div{display:grid;gap:3px;min-width:0}
 .bt-product-operations-list li span{color:var(--bt-ink-2);font-size:var(--bt-ps-small);overflow-wrap:anywhere}
 .bt-product-operations-list li strong{overflow-wrap:anywhere}
 .bt-product-operations-actions{display:flex;flex-wrap:wrap;gap:8px}
-.bt-product-usage-heatmap .bt-set-copy{display:grid;gap:4px;min-width:0;max-width:100%}
+.bt-automation-settings .bt-product-usage-heatmap{overflow:visible}
+.bt-product-usage-heatmap{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0;container:usage / inline-size}
+.bt-usage-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end;gap:12px 16px;border-top:1px solid var(--bt-line);padding-top:16px}
+.bt-usage-filters .bt-set-copy{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;max-width:100%;color:var(--bt-ink-2);font-size:var(--bt-ps-small);line-height:var(--bt-line-heading)}
+.bt-usage-filters>.bt-soft{justify-self:end}
 .bt-product-usage-heatmap .bt-select{min-width:0;max-width:100%}
+.bt-product-usage-heatmap input[type=date]{background:var(--bt-surface-soft);border-color:var(--bt-line);padding-inline:10px}
+.bt-product-usage-heatmap input[type=date]:hover{background:var(--bt-surface-hover)}
+.bt-product-operations .bt-ps-stats{padding:12px 0;gap:16px 24px;background:none;font-variant-numeric:tabular-nums}
+.bt-product-operations .bt-ps-stat{min-width:0}
+.bt-product-operations .bt-set-control{font-variant-numeric:tabular-nums;text-align:end}
+.bt-product-operations .bt-ps-stack .bt-set-control{text-align:start}
+.bt-usage-budgets .bt-ps-card>.bt-ps-actions{justify-content:flex-end}
+.bt-usage-budgets .bt-ps-chip,.bt-usage-budgets .bt-set-hint,.bt-usage-budgets input{font-variant-numeric:tabular-nums}
+.bt-usage-budgets form>.bt-ps-description{margin:12px 0}
+.bt-usage-budgets form>div:has(.bt-set-row)+div:has(.bt-set-row){border-top:1px solid var(--bt-line)}
+@container usage (width < 630px){.bt-usage-filters{grid-template-columns:repeat(3,minmax(0,1fr));column-gap:12px}}
+@container usage (width < 470px){.bt-usage-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .bt-usage-work{min-width:0;overflow-wrap:anywhere}
-.bt-usage-work summary{padding:10px 12px;cursor:pointer}
+.bt-product-operations .bt-ps-card>.bt-usage-work{padding:0}
+.bt-usage-work summary{padding:12px 0;cursor:pointer}
 .bt-usage-work summary:hover{background:var(--bt-hover)}
-.bt-usage-work summary:focus-visible,.bt-product-usage-heatmap .bt-select:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-usage-work summary:focus-visible,.bt-product-usage-heatmap .bt-select:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-usage-work summary .bt-product-operations-note{display:block;margin-top:4px}
 .bt-product-operations-note{margin:0;color:var(--bt-ink-2);font-size:var(--bt-ps-small);line-height:18px;overflow-wrap:anywhere}
 @media(max-width:640px){.bt-product-operations-list li{align-items:flex-start;flex-wrap:wrap}.bt-product-operations-list li>button{margin-left:auto}}
@@ -42930,21 +43631,27 @@ function HostMcpTool({ binding: binding2, call: call2, onConfigured, onEditing, 
 var CAPABILITY_SETTINGS_CSS = `
 .bt-capabilities,.bt-computer-settings{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
 .bt-capabilities form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
-.bt-extension-request{padding:12px 16px;overflow-wrap:anywhere}
+.bt-extension-request{padding:12px var(--bt-ps-inset,16px);overflow-wrap:anywhere}
 .bt-extension-request+.bt-extension-request{border-top:1px solid var(--bt-line)}
-.bt-extension-request summary{cursor:pointer;font-weight:550}
+.bt-extension-title{display:inline-flex;align-items:center;vertical-align:middle;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;width:calc(100% - 20px);color:var(--bt-ink);font-size:var(--bt-font-body);font-weight:500}
+.bt-extension-title>span:first-child{min-width:0}
+.bt-extension-request>.bt-ps-actions{justify-content:flex-end;margin-block-start:8px}
 .bt-extension-request[open] summary,.bt-extension-request .bt-ps-description{margin-bottom:10px}
 .bt-capabilities>.bt-ps-actions{justify-content:space-between}
+.bt-capabilities>.bt-cap-toolbar{justify-content:flex-end}
+.bt-cap-toolbar+.bt-ps-section{margin-block-start:calc(12px - var(--bt-ps-gap))}
+.bt-cap-toolbar .bt-app-search input:focus-visible{outline:none}
 .bt-capabilities .bt-ps-empty .bt-soft{margin-top:12px}
-.bt-capabilities .bt-ps-row+.bt-ps-row{border-top:1px solid var(--bt-line)}
 .bt-capabilities .bt-set-copy{display:grid;gap:4px}
 .bt-capabilities .bt-set-hint,.bt-capabilities .bt-ps-detail dd{white-space:pre-wrap;overflow-wrap:anywhere}
+.bt-capabilities .bt-ps-control>.bt-ps-chip{flex:none}
+.bt-capabilities .bt-product-resource-row{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;max-width:100%}
 .bt-capabilities .bt-ps-control textarea.bt-bs-input{min-height:144px;line-height:1.5}
 :is(.bt-capabilities,.bt-computer-settings,.bt-plugin-state) :is(.bt-soft,.bt-ps-chip){
   box-sizing:border-box;max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;text-align:start
 }
 :is(.bt-capabilities,.bt-computer-settings,.bt-plugin-state) .bt-soft{min-height:34px}
-.bt-capabilities .bt-send{min-height:36px}
+.bt-capabilities .bt-send{min-height:34px}
 :is(.bt-capabilities,.bt-plugin-state) details{min-width:0;max-width:100%}
 :is(.bt-capabilities,.bt-plugin-state) summary{cursor:pointer;color:var(--bt-ink-2);font-size:var(--bt-ps-small)}
 :is(.bt-capabilities,.bt-plugin-state) details code{display:block;margin-block:8px;overflow-wrap:anywhere}
@@ -43139,6 +43846,7 @@ function capabilityName(value) {
   return value.trim().normalize("NFKC").toLowerCase();
 }
 var requestDecision = { approved: "Approved", rejected: "Rejected", pending: "Needs approval" };
+var decisionOrder = { pending: 0, approved: 1, rejected: 2 };
 var stepName = { installation: "Installation", enablement: "Activation", resourceGrant: "Resource grant", actionGrant: "Action permission" };
 var stepState = { complete: "Complete", pending: "Pending", blocked: "Blocked" };
 function ExtensionRequests({ call: call2, instanceId }) {
@@ -43198,6 +43906,7 @@ function ExtensionRequests({ call: call2, instanceId }) {
     }
   }
   if (!requests.length && !error) return null;
+  const ordered = requests.toSorted((a, b) => decisionOrder[a.decision] - decisionOrder[b.decision]);
   return (0, import_react98.createElement)(
     "div",
     { ref: section, "data-extension-requests": "", "aria-busy": busy },
@@ -43209,21 +43918,26 @@ function ExtensionRequests({ call: call2, instanceId }) {
         reload((value) => value + 1);
       }
     }, t("Retry")) }, hostText(error)) : null,
-    requests.length ? (0, import_react98.createElement)(SectionCard, { title: t("Extension requests") }, requests.map((request) => {
+    requests.length ? (0, import_react98.createElement)(SectionCard, { title: t("Extension requests") }, ordered.map((request) => {
       const { id, candidate, decision, purpose: purpose2, environment, permissions: permissions3, stages: stages6, blocker, requiresRestart } = request;
       const canInstall = candidate.kind === "agent-plugin" && decision === "approved";
       const installed = stages6.installation === "complete";
       const button6 = (label2, action2, approved) => (0, import_react98.createElement)("button", {
         type: "button",
         disabled: busy,
-        className: "bt-soft",
+        className: approved || action2 === "install" || action2 === "enable" ? "bt-soft bt-send" : "bt-soft",
         "data-extension-action": action2,
         onClick: () => update(request, action2, approved)
       }, t(label2));
       return (0, import_react98.createElement)(
         "details",
         { key: id, className: "bt-extension-request" },
-        (0, import_react98.createElement)("summary", { "data-extension-id": id }, candidate.name + " @ " + candidate.version + " · " + t(requestDecision[decision])),
+        (0, import_react98.createElement)("summary", { "data-extension-id": id }, (0, import_react98.createElement)(
+          "span",
+          { className: "bt-extension-title" },
+          (0, import_react98.createElement)("span", null, candidate.name + " @ " + candidate.version),
+          (0, import_react98.createElement)(StatusChip, { tone: decision === "pending" ? "warn" : "neutral" }, t(requestDecision[decision]))
+        )),
         (0, import_react98.createElement)(DetailList, { items: [
           { label: t("Source"), value: candidate.source },
           { label: t("Purpose"), value: purpose2 },
@@ -43254,6 +43968,7 @@ function CapabilitySettings(props) {
 function CapabilityLibrary({ binding: binding2, call: call2, works, environments, readOnly = false }) {
   const instanceId = binding2.instanceId;
   const [items, setItems] = (0, import_react98.useState)(null);
+  const [query, setQuery] = (0, import_react98.useState)("");
   const [page, setPage] = (0, import_react98.useState)("list");
   const [hasHostTool, setHasHostTool] = (0, import_react98.useState)(null);
   const [editingHost, setEditingHost] = (0, import_react98.useState)(false);
@@ -43351,8 +44066,10 @@ function CapabilityLibrary({ binding: binding2, call: call2, works, environments
         choose("list");
       } else {
         setItems((previous) => [...previous.filter((item) => item.id !== result.id), result]);
-        if (endpoint === "capability-save") choose("list");
-        else setOriginal(result);
+        if (endpoint === "capability-save") {
+          if (!capabilityName(result.name).includes(capabilityName(query))) setQuery("");
+          choose("list");
+        } else setOriginal(result);
       }
       return true;
     } catch (failure) {
@@ -43434,6 +44151,9 @@ function CapabilityLibrary({ binding: binding2, call: call2, works, environments
       { "data-cap-trigger": "add", className: "bt-send bt-soft" }
     );
     const empty3 = !items.length && (restricted || hasHostTool === false);
+    const phrase = capabilityName(query);
+    const searchable = items.length > 6 || Boolean(query);
+    const matches6 = items.filter((item) => capabilityName(item.name).includes(phrase)).sort((a, b) => Number(a.approved === true) - Number(b.approved === true) || a.name.localeCompare(b.name));
     return (0, import_react98.createElement)(
       "div",
       pageProps,
@@ -43441,13 +44161,31 @@ function CapabilityLibrary({ binding: binding2, call: call2, works, environments
         import_react98.Fragment,
         null,
         messages4,
-        empty3 ? (0, import_react98.createElement)(EmptyState, { title: t("No capabilities yet."), action: add }) : add ? (0, import_react98.createElement)("div", { className: "bt-ps-actions" }, add) : null,
-        items.length ? (0, import_react98.createElement)(
+        restricted ? null : (0, import_react98.createElement)(ExtensionRequests, { call: call2, instanceId }),
+        empty3 ? (0, import_react98.createElement)(EmptyState, { title: t("No capabilities yet."), action: add }) : add || searchable ? (0, import_react98.createElement)(
+          "div",
+          { className: "bt-ps-actions bt-cap-toolbar" },
+          searchable ? (0, import_react98.createElement)(
+            "label",
+            { className: "bt-app-search" },
+            (0, import_react98.createElement)(SearchIcon),
+            (0, import_react98.createElement)("input", {
+              type: "search",
+              value: query,
+              onChange: (event) => setQuery(event.target.value),
+              "aria-label": t("Search capabilities"),
+              placeholder: t("Search capabilities")
+            })
+          ) : null,
+          add
+        ) : null,
+        items.length && !matches6.length ? (0, import_react98.createElement)(EmptyState, { title: t("No results") }) : null,
+        matches6.length ? (0, import_react98.createElement)(
           SectionCard,
           null,
-          items.toSorted((a, b) => a.name.localeCompare(b.name)).map((item) => {
+          matches6.map((item) => {
             const kind = kindLabels[item.kind ?? item.definition?.kind] ?? "Capability";
-            const scope3 = restricted ? null : item.bindings?.map(scopeLabel2).join(" / ") || t("No execution bindings");
+            const scope3 = restricted ? null : item.bindings?.length ? t("Binding") + " · " + item.bindings.map(scopeLabel2).join(" / ") : t("No execution bindings");
             return (0, import_react98.createElement)(FieldRow, {
               key: item.id,
               label: item.name,
@@ -43455,7 +44193,7 @@ function CapabilityLibrary({ binding: binding2, call: call2, works, environments
               control: (0, import_react98.createElement)(
                 import_react98.Fragment,
                 null,
-                (0, import_react98.createElement)(StatusChip, { tone: item.approved ? "success" : "neutral" }, t(item.approved ? "Approved" : "Needs approval")),
+                (0, import_react98.createElement)(StatusChip, { tone: item.approved ? "success" : "warn" }, t(item.approved ? "Approved" : "Needs approval")),
                 restricted ? null : action2(
                   "Access",
                   () => choose("access", item),
@@ -43473,7 +44211,6 @@ function CapabilityLibrary({ binding: binding2, call: call2, works, environments
           })
         ) : null
       ) : null,
-      restricted || editingHost ? null : (0, import_react98.createElement)(ExtensionRequests, { call: call2, instanceId }),
       restricted ? null : (0, import_react98.createElement)(ProductMcpSettings, {
         binding: binding2,
         call: call2,
@@ -43987,9 +44724,12 @@ function useJustConnected(state) {
   (0, import_react100.useEffect)(() => {
     const was = last.current;
     last.current = state;
-    if (state !== "ready" || was === "ready") return void 0;
+    if (state !== "ready" || was === "ready") {
+      setFresh(false);
+      return void 0;
+    }
     setFresh(true);
-    const timer = setTimeout(() => setFresh(false), 1100);
+    const timer = setTimeout(() => setFresh(false), 300);
     return () => clearTimeout(timer);
   }, [state]);
   return fresh;
@@ -43998,9 +44738,9 @@ function AppIcon({ app, size = 36 }) {
   return (0, import_react100.createElement)("span", { className: "bt-app-icon", style: { width: size, height: size } }, (0, import_react100.createElement)(ConnectorMark, { connector: app }));
 }
 function tileStatus(app) {
+  if (app.pending) return t("Waiting for sign-in…");
   if (app.state === "ready") return app.account ?? null;
   if (app.state === "connecting") {
-    if (app.pending) return t("Waiting for sign-in…");
     return cliSetupText(app.cli?.setup) ?? t("Connecting…");
   }
   if (app.state === "needs-sign-in") return t("Sign in again");
@@ -44008,11 +44748,11 @@ function tileStatus(app) {
   if (app.state === "error") return t("Could not connect: {error}", { error: hostText(app.error ?? "") });
   return null;
 }
-function AppTile({ app, actions: actions6, onOpen, showsSignIn, onSignIn, readOnly = false }) {
+function AppTile({ app, actions: actions6, onOpen, readOnly = false }) {
   const [busy, setBusy] = (0, import_react100.useState)(false);
   const [error, setError] = (0, import_react100.useState)(null);
   const fresh = useJustConnected(app.state);
-  useAutoOpenCliSignIn(app, app.auth?.kind === "cli" && showsSignIn);
+  useAutoOpenCliSignIn(app, !readOnly && app.auth?.kind === "cli");
   const run2 = (task, after, failed) => {
     setBusy(true);
     setError(null);
@@ -44027,7 +44767,6 @@ function AppTile({ app, actions: actions6, onOpen, showsSignIn, onSignIn, readOn
     if (app.id === "x" || app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
     if (auth.kind === "cli") {
       if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
-      onSignIn();
       const win = reserveWindow();
       return void run2(actions6.connectorConnect(app.id, { mode: "cli" }), (view) => openSignIn(win, app.id, view), (failure) => {
         win.close();
@@ -44035,16 +44774,15 @@ function AppTile({ app, actions: actions6, onOpen, showsSignIn, onSignIn, readOn
       });
     }
     if (auth.kind === "oauth") {
-      onSignIn();
       const win = reserveWindow();
       return void run2(actions6.connectorConnect(app.id, {}), (view) => openSignIn(win, app.id, view), () => win.close());
     }
     return void run2(actions6.connectorConnect(app.id, {}));
   };
-  const ready = app.state === "ready";
+  const ready = app.state === "ready" && !app.pending;
   const off = app.state === "off";
   const installingCli = app.state === "connecting" && Boolean(app.cli?.setup) && !app.pending;
-  const status3 = error ? hostText(error) : tileStatus(app);
+  const status3 = error ? hostText(error) : tileStatus(app) || app.about && t(app.about);
   const canRetry = app.state === "error";
   const canCliSignIn = app.state === "needs-sign-in" && app.auth?.kind === "cli";
   const label2 = busy ? t("Connecting…") : ready ? t("Connected") : off ? t("Connect") : installingCli ? t("Cancel") : canRetry ? t("Try again") : app.state === "needs-sign-in" ? t("Sign in again") : t("Open");
@@ -44059,12 +44797,20 @@ function AppTile({ app, actions: actions6, onOpen, showsSignIn, onSignIn, readOn
     }
     return onOpen();
   };
-  const signIn = showsSignIn ? app.pending?.kind : void 0;
+  const signIn = readOnly ? void 0 : app.pending?.kind;
   const tile = (0, import_react100.useRef)(null);
-  useMorph(tile, signIn ?? "");
+  useMorph(tile, typeof ResizeObserver === "function" ? signIn ?? "" : "");
   return (0, import_react100.createElement)(
     "div",
-    { ref: tile, className: "bt-app", "data-state": app.state, "data-fresh": fresh ? "" : void 0, "data-error": error ? "" : void 0, "data-signing": signIn ? "" : void 0 },
+    {
+      ref: tile,
+      className: "bt-app",
+      "data-service": app.id,
+      "data-state": app.state,
+      "data-fresh": fresh ? "" : void 0,
+      "data-error": error ? "" : void 0,
+      "data-signing": signIn ? "" : void 0
+    },
     (0, import_react100.createElement)(
       "button",
       { type: "button", className: "bt-app-main", onClick: () => onOpen() },
@@ -44073,45 +44819,58 @@ function AppTile({ app, actions: actions6, onOpen, showsSignIn, onSignIn, readOn
         "span",
         { className: "bt-app-text" },
         (0, import_react100.createElement)("span", { className: "bt-app-name" }, app.name, app.custom ? (0, import_react100.createElement)("span", { className: "bt-tag" }, t("Added")) : null),
-        status3 ? (0, import_react100.createElement)("span", { className: "bt-app-status" }, status3) : null
+        status3 ? (0, import_react100.createElement)("span", { className: "bt-app-status", title: status3 }, status3) : null
       )
     ),
     signIn ? null : (0, import_react100.createElement)(
       "button",
-      { type: "button", className: ready ? "bt-app-btn bt-app-btn-done" : "bt-app-btn", disabled: actionDisabled, onClick: press },
+      {
+        type: "button",
+        className: ready ? "bt-app-btn bt-app-btn-done" : "bt-app-btn",
+        "aria-label": label2 + " · " + app.name,
+        disabled: actionDisabled,
+        onClick: press
+      },
       ready ? (0, import_react100.createElement)(CheckIcon) : null,
       label2
     ),
     signIn ? (0, import_react100.createElement)(SignInPanel, { connector: app, actions: actions6, run: run2 }) : null
   );
 }
-function Grid({ apps, actions: actions6, open, place = null, signInPlaces, readOnly = false }) {
-  const homePlace = (app) => FEATURED.includes(app.id) ? "featured" : app.category;
-  return (0, import_react100.createElement)("div", { className: "bt-app-grid" }, apps.map((app) => (0, import_react100.createElement)(AppTile, {
-    key: app.id,
-    app,
-    actions: actions6,
-    readOnly,
-    onOpen: (initialError = null) => open(app.id, initialError),
-    showsSignIn: place === null || place === (signInPlaces.current[app.id] ?? homePlace(app)),
-    onSignIn: () => {
-      signInPlaces.current[app.id] = place;
-    }
-  })));
+function catalogGroups(catalog2) {
+  const attention = [];
+  const connected = [];
+  const available = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const entry of catalog2) {
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    const app = entry.id === "mail" ? { ...entry, name: t("Mailbox"), category: "work" } : entry.id === "amap" ? { ...entry, name: t("Amap") } : entry;
+    if (app.pending || ["error", "needs-client", "needs-sign-in", "connecting"].includes(app.state)) attention.push(app);
+    else if (app.state === "ready") connected.push(app);
+    else available.push(app);
+  }
+  return { attention, connected, available };
 }
-function Section({ title: title2, apps, actions: actions6, open, onAll, place, signInPlaces, readOnly = false, tour = null }) {
-  if (apps.length === 0) return null;
-  return (0, import_react100.createElement)(
-    "section",
-    { className: "bt-app-section", "data-tour": tour || void 0 },
-    (0, import_react100.createElement)(
+function Grid({ groups: groups2, actions: actions6, open, readOnly }) {
+  return (0, import_react100.createElement)("div", { className: "bt-app-grid", "data-tour": "conn-grid" }, groups2.flatMap(({ id, title: title2, apps, onAll }) => {
+    if (!apps.length) return [];
+    const more = onAll && apps.length > PREVIEW;
+    const rows3 = (more ? apps.slice(0, PREVIEW) : apps).map((app) => (0, import_react100.createElement)(AppTile, {
+      key: "app:" + app.id,
+      app,
+      actions: actions6,
+      readOnly,
+      onOpen: (initialError) => open(app.id, initialError)
+    }));
+    if (title2) rows3.unshift((0, import_react100.createElement)(
       "div",
-      { className: "bt-app-section-head" },
+      { key: "group:" + id, className: "bt-app-section-head" },
       (0, import_react100.createElement)("h3", null, title2),
-      onAll && apps.length > PREVIEW ? (0, import_react100.createElement)("button", { type: "button", className: "bt-app-all", onClick: onAll }, t("See all")) : null
-    ),
-    (0, import_react100.createElement)(Grid, { apps: onAll ? apps.slice(0, PREVIEW) : apps, actions: actions6, open, place, signInPlaces, readOnly })
-  );
+      more ? (0, import_react100.createElement)("button", { type: "button", className: "bt-app-all", onClick: onAll }, t("See all")) : null
+    ));
+    return rows3;
+  }));
 }
 function Subview({ title: title2, onBack, rootRef, children }) {
   return (0, import_react100.createElement)(
@@ -44131,8 +44890,8 @@ function ConnectedSummary({ apps, count: count4, onClick }) {
   return (0, import_react100.createElement)(
     "button",
     { type: "button", className: "bt-app-summary", onClick },
-    (0, import_react100.createElement)("span", { className: "bt-app-stack" }, apps.slice(0, 3).map((app) => (0, import_react100.createElement)(AppIcon, { key: app.id, app, size: 22 }))),
-    t("{count} connected", { count: count4 }),
+    (0, import_react100.createElement)("span", { className: "bt-app-stack", "aria-hidden": true }, apps.slice(0, 3).map((app) => (0, import_react100.createElement)(AppIcon, { key: app.id, app, size: 22 }))),
+    (0, import_react100.createElement)("span", null, t("{count} connected", { count: count4 })),
     (0, import_react100.createElement)(ChevronRightIcon)
   );
 }
@@ -44142,7 +44901,6 @@ function ConnectorsPage({ catalog: catalog2, actions: actions6, readOnly, detail
   const [view, setView] = (0, import_react100.useState)(null);
   const [editing, setEditing] = (0, import_react100.useState)(false);
   const [error, setError] = (0, import_react100.useState)(null);
-  const signInPlaces = (0, import_react100.useRef)({});
   const rootRef = (0, import_react100.useRef)(null);
   const savedScroll = (0, import_react100.useRef)(null);
   const scrollIntent = (0, import_react100.useRef)(null);
@@ -44172,8 +44930,8 @@ function ConnectorsPage({ catalog: catalog2, actions: actions6, readOnly, detail
     setError(null);
     onDone?.(value);
   }, (failure) => setError(failure?.message ?? String(failure)));
-  const apps = catalog2.map((app) => app.id === "mail" ? { ...app, name: t("Mailbox"), category: "work" } : app.id === "amap" ? { ...app, name: t("Amap") } : app);
-  const connected = apps.filter((app) => app.state !== "off" || app.pending);
+  const { attention, connected, available } = catalogGroups(catalog2);
+  const apps = [...attention, ...connected, ...available];
   const open = (id, initialError = null) => enterView({ app: id, ...typeof initialError === "string" && initialError !== "" ? { initialError } : {} });
   const back = () => {
     scrollIntent.current = { kind: "restore", top: savedScroll.current };
@@ -44222,7 +44980,7 @@ function ConnectorsPage({ catalog: catalog2, actions: actions6, readOnly, detail
       Subview,
       { title: t("Connected"), onBack: back, rootRef },
       banner,
-      connected.length ? (0, import_react100.createElement)(Grid, { apps: connected, actions: actions6, open, signInPlaces, readOnly }) : (0, import_react100.createElement)("p", { className: "bt-app-empty" }, t("No connectors connected"))
+      connected.length ? (0, import_react100.createElement)(Grid, { groups: [{ apps: connected }], actions: actions6, open, readOnly }) : (0, import_react100.createElement)("p", { className: "bt-app-empty" }, t("No connectors connected"))
     );
   }
   if (view === "custom") {
@@ -44233,21 +44991,25 @@ function ConnectorsPage({ catalog: catalog2, actions: actions6, readOnly, detail
       (0, import_react100.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react100.createElement)(AddMenu, { actions: actions6, run: run2, initialKind: "url", onCancel: back, readOnly }))
     );
   }
-  const inCategory = (id) => apps.filter((app) => app.category === id);
-  const searching = query.trim() !== "";
-  const found = apps.filter((app) => (category === "" || app.category === category) && matches3(query.trim(), app.name, app.id, app.about ?? "", t(app.about ?? "")));
-  let body;
-  if (searching || category !== "") {
-    body = found.length === 0 ? (0, import_react100.createElement)("p", { className: "bt-app-empty" }, t("Nothing matches")) : (0, import_react100.createElement)(Grid, { apps: found, actions: actions6, open, signInPlaces, readOnly });
+  let groups2;
+  if (query.trim() || category) {
+    const found = apps.filter((app) => (!category || app.category === category) && matches3(query.trim(), app.name, app.id, app.about ?? "", t(app.about ?? ""), app.account ?? ""));
+    groups2 = [{ apps: found }];
   } else {
-    const featured = FEATURED.map((id) => apps.find((app) => app.id === id)).filter(Boolean);
-    body = [
-      (0, import_react100.createElement)(Section, { key: "featured", place: "featured", signInPlaces, readOnly, title: t("Recommended"), apps: featured, actions: actions6, open, tour: "conn-grid" }),
-      ...CATEGORIES.map(([id, label2]) => (0, import_react100.createElement)(Section, { key: id, place: id, signInPlaces, readOnly, title: t(label2), apps: inCategory(id), actions: actions6, open, onAll: () => selectCategory(id) })),
-      // An added server has no catalog category. Without its own section a new OAuth
-      // entry, which stays off until its sign-in finishes, would be on neither the
-      // default page nor Connected, leaving Connect and Remove reachable by search only.
-      (0, import_react100.createElement)(Section, { key: "custom", place: "custom", signInPlaces, readOnly, title: t("Other MCP server"), apps: inCategory("custom"), actions: actions6, open, onAll: () => selectCategory("custom") })
+    const featured = FEATURED.map((id) => available.find((app) => app.id === id)).filter(Boolean);
+    const others = available.filter((app) => !FEATURED.includes(app.id));
+    groups2 = [
+      { id: "attention", title: t("Needs attention"), apps: attention },
+      { id: "connected", title: t("Connected"), apps: connected },
+      { id: "custom", title: t("Other MCP server"), apps: others.filter((app) => app.custom || app.category === "custom") },
+      { id: "featured", title: t("Recommended"), apps: featured },
+      ...CATEGORIES.map(([id, label2]) => ({
+        id,
+        title: t(label2),
+        apps: others.filter((app) => !app.custom && app.category === id),
+        onAll: () => selectCategory(id)
+      })),
+      { id: "other", title: t("Other"), apps: others.filter((app) => !app.custom && app.category !== "custom" && !CATEGORIES.some(([id]) => id === app.category)) }
     ];
   }
   return (0, import_react100.createElement)(
@@ -44273,19 +45035,27 @@ function ConnectorsPage({ catalog: catalog2, actions: actions6, readOnly, detail
       { className: "bt-app-chips", role: "group", "aria-label": t("Category") },
       [["", "All"], ...CATEGORIES].map(([id, label2]) => (0, import_react100.createElement)("button", { key: id || "all", type: "button", "aria-pressed": category === id, onClick: () => selectCategory(id) }, t(label2)))
     ),
-    body
+    groups2.some((group) => group.apps.length) ? (0, import_react100.createElement)(Grid, { groups: groups2, actions: actions6, open, readOnly }) : (0, import_react100.createElement)("p", { className: "bt-app-empty", role: "status" }, t(apps.length ? "Nothing matches" : "No connectors"))
   );
 }
 var CONNECTORS_PAGE_CSS = `
-.bt-apps{display:flex;flex-direction:column;gap:14px;container-type:inline-size}
-.bt-app-bar{display:flex;align-items:center;gap:8px}
-.bt-app-search{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:36px;padding:0 14px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink-3);cursor:text}
-.bt-app-search:focus-within{border-color:var(--bt-line-2)}
+.bt-connector-sections{justify-self:start;max-width:100%;box-sizing:border-box}
+.bt-connector-sections button{flex:1 0 auto;min-width:88px;padding-inline:12px}
+.bt-source-access+.bt-source-access{border-top:1px solid var(--bt-line)}
+.bt-source-access>summary{padding-block:8px;color:var(--bt-ink-2);cursor:pointer}
+.bt-source-access>summary>span{display:inline-flex;vertical-align:middle;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;width:calc(100% - 20px);color:var(--bt-ink);font-weight:500}
+.bt-source-access>summary:hover>span{color:var(--bt-accent-text)}
+.bt-source-access[open]{padding-block-end:12px}
+.bt-apps{display:flex;flex-direction:column;gap:12px;min-width:0;container-type:inline-size}
+.bt-app-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bt-app-search{flex:1 1 200px;min-width:0;display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-surface-soft);color:var(--bt-ink-2);cursor:text}
+.bt-app-search:focus-within{border-color:var(--bt-focus);outline:1px solid var(--bt-focus)}
+.bt-connector-page .bt-app-search input:focus-visible{outline:none}
 .bt-app-search svg{flex:none;width:15px;height:15px}
 .bt-app-search input{flex:1;min-width:0;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:13px}
-.bt-app-search input::-webkit-search-cancel-button{display:none}
-.bt-app-pill,.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border:1px solid var(--bt-line);border-radius:999px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease}
-.bt-app-pill:hover,.bt-app-summary:hover{background:var(--bt-hover)}
+.bt-app-pill,.bt-app-summary{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:34px;max-width:100%;padding:0 12px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-surface-raised);color:var(--bt-ink);font:inherit;font-size:var(--bt-ps-small);cursor:pointer}
+.bt-app-pill:enabled:hover,.bt-app-summary:hover{background:var(--bt-hover)}
+.bt-app-pill:disabled{cursor:default;opacity:.5}
 .bt-app-pill svg{width:14px;height:14px}
 .bt-app-summary{padding:0 10px 0 6px;border-color:transparent;background:none;color:var(--bt-ink-2)}
 .bt-app-summary svg{width:12px;height:12px}
@@ -44293,52 +45063,58 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app-stack .bt-app-icon{border-radius:6px;box-shadow:0 0 0 1.5px var(--bt-main)}
 .bt-app-stack .bt-app-icon+.bt-app-icon{margin-left:-6px}
 .bt-app-stack .bt-app-icon svg,.bt-app-stack .bt-connector-mono{width:13px;height:13px;font-size:9px}
-.bt-app-chips{display:flex;flex-wrap:wrap;gap:6px}
-.bt-app-chips button{height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-app-chips button:hover{background:var(--bt-active)}
-.bt-app-chips button[aria-pressed=true]{background:var(--bt-ink);color:var(--bt-main)}
-.bt-app-section{display:flex;flex-direction:column;gap:4px;margin-top:6px}
-.bt-app-section-head{display:flex;align-items:center;justify-content:space-between;min-height:28px}
-.bt-app-section-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
-.bt-app-all{display:inline-flex;align-items:center;min-height:28px;border:0;border-radius:6px;background:none;padding:0 8px;margin-right:-8px;color:var(--bt-ink-3);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-app-chips{display:flex;flex-wrap:wrap;gap:4px}
+.bt-app-chips button{min-height:28px;padding:0 10px;border:0;border-radius:var(--bt-radius-pill);background:none;color:var(--bt-ink-2);font:inherit;font-size:var(--bt-ps-small);cursor:pointer}
+.bt-app-chips button:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-app-chips button[aria-pressed=true]{background:var(--bt-active);color:var(--bt-accent-text);font-weight:500}
+.bt-app-section{display:flex;flex-direction:column;gap:4px}
+.bt-app-section-head{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;min-height:28px}
+.bt-app-section-head:not(:first-child){margin-top:var(--bt-ps-gap)}
+.bt-app-section-head h3{margin:0;font-size:var(--bt-font-heading);line-height:var(--bt-line-control);font-weight:600}
+.bt-app-all{display:inline-flex;align-items:center;min-height:28px;border:0;border-radius:var(--bt-radius-tag);background:none;padding:0 8px;color:var(--bt-ink-2);font:inherit;font-size:var(--bt-ps-small);cursor:pointer}
 .bt-app-all:hover{color:var(--bt-ink);background:var(--bt-hover)}
-.bt-app-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}
-@container (max-width:520px){.bt-app-grid{grid-template-columns:minmax(0,1fr)}}
-.bt-app{position:relative;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);box-sizing:border-box;transition:border-color .14s ease,background-color .14s ease}
-.bt-app:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 45%,var(--bt-card))}
+.bt-app-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 32px;align-items:start;min-width:0}
+@container (max-width:560px){.bt-app-grid{grid-template-columns:minmax(0,1fr)}}
+.bt-app{position:relative;display:flex;align-items:center;gap:8px;min-width:0;min-height:60px;padding:8px 10px;border-radius:var(--bt-radius-row);box-sizing:border-box}
+.bt-app:is(:hover,:focus-within){background:var(--bt-hover)}
 .bt-app-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.bt-app-icon{--bt-mark-ink:var(--bt-ink);flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-app-icon{--bt-mark-ink:var(--bt-ink);flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--bt-radius-input);background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-app-icon svg{width:22px;height:22px}
 .bt-app-text{min-width:0;display:flex;flex-direction:column;gap:1px}
-.bt-app-name{display:inline-flex;align-items:center;gap:6px;font-size:14px;line-height:20px;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-app-status{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-app[data-state=error] .bt-app-status,.bt-app[data-error] .bt-app-status{color:var(--bt-danger)}
-.bt-app-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:72px;height:28px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-app-name{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:var(--bt-font-body);line-height:20px;font-weight:500;color:var(--bt-ink);overflow-wrap:anywhere}
+.bt-app-status{font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-app:is([data-state=needs-sign-in],[data-state=needs-client]) .bt-app-status{color:var(--bt-warn);white-space:normal}
+.bt-app[data-state=error] .bt-app-status,.bt-app[data-error] .bt-app-status{color:var(--bt-danger);white-space:normal}
+.bt-app-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:30px;max-width:45%;padding:4px 10px;border:0;border-radius:var(--bt-radius-input);background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:var(--bt-ps-small);cursor:pointer;box-sizing:border-box;overflow-wrap:anywhere}
 .bt-app-btn:hover:not(:disabled){background:var(--bt-active)}
 .bt-app-btn:disabled{opacity:.5;cursor:default}
 .bt-app-btn svg{width:13px;height:13px}
-.bt-app-btn-done{background:none;color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line)}
-.bt-app-icon svg{transition:filter .6s ease,opacity .6s ease}
-.bt-app:not([data-state=ready]) .bt-app-icon svg{filter:grayscale(1);opacity:.5}
-.bt-app[data-fresh] .bt-app-icon{animation:bt-app-pop .5s cubic-bezier(.3,1.5,.5,1)}
-.bt-app[data-fresh]::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 44%,color-mix(in srgb,var(--bt-ink) 2%,transparent) 50%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 56%,transparent 72%);background-size:300% 100%;border-radius:inherit;animation:bt-app-shine .9s cubic-bezier(.25,.8,.3,1) both}
-.bt-app[data-fresh] .bt-app-btn-done{animation:bt-app-done .4s ease-out}
-@keyframes bt-app-pop{0%{transform:scale(.86)}55%{transform:scale(1.07)}100%{transform:scale(1)}}
-@keyframes bt-app-shine{0%{background-position:100% 0}100%{background-position:0 0}}
+.bt-app-btn-done{background:none;color:var(--bt-ink-2)}
+.bt-app-btn-done svg{color:var(--bt-green)}
+@media (prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) :is(.bt-app,.bt-app-btn,.bt-app-all,.bt-app-chips button,.bt-app-summary,.bt-app-pill){transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-apps button:enabled:active{scale:.98}
+  body:not([data-bt-motion=quiet]) .bt-app[data-fresh] .bt-app-btn-done{animation:bt-app-done var(--bt-duration-enter) var(--bt-ease-out)}
+}
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
-.bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
+.bt-app[data-signing]{grid-column:1/-1;flex-wrap:wrap;padding-bottom:12px}
 .bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:39px}
 .bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0;padding-left:0}
 .bt-app[data-signing] .bt-connector-form-row{justify-content:flex-end}
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-app-sub{display:flex;flex-direction:column;gap:12px}
+.bt-app-sub{display:flex;flex-direction:column;gap:12px;min-width:0;container-type:inline-size}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
-.bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
+.bt-app-sub-head h3{margin:0;font-size:var(--bt-font-heading);line-height:var(--bt-line-control);font-weight:600}
 .bt-app-about{margin:0 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
 .bt-connector-mark{--bt-mark-ink:var(--bt-ink)}
 [data-bt-effects=off] .bt-app,[data-bt-effects=off] .bt-app *,[data-bt-effects=off] .bt-app::after{animation:none!important;transition:none!important}
-@media (prefers-reduced-motion:reduce){.bt-app[data-fresh]::after,.bt-app[data-fresh] .bt-app-icon,.bt-app[data-fresh] .bt-app-btn-done{animation:none}}
+body[data-bt-motion=quiet] .bt-connector-page .bt-connector-form{animation:none}
+@container bt-settings-content (width < 640px){
+  .bt-connector-page :is(.bt-connector-head,.bt-connector-actions,.bt-connector-form-actions){flex-wrap:wrap;max-width:100%}
+  .bt-connector-page :is(.bt-connector-actions,.bt-connector-form-actions){margin-inline-start:auto;justify-content:flex-end}
+  .bt-connector-page :is(.bt-connector-form,.bt-connector-ro,.bt-connector-error){padding-inline-start:0}
+}
 `;
 
 // src/client/x-connector-settings.js
@@ -44629,6 +45405,7 @@ function ServiceCatalog({ catalog: catalog2, call: call2, readOnly, reload, open
 var import_react103 = require("react");
 var CONNECTOR_SETTINGS_CSS2 = CONNECTOR_SETTINGS_CSS + CONNECTOR_CSS + CONNECTORS_PAGE_CSS + MAIL_CSS;
 var connectorNames = { github: "GitHub", feishu: "Feishu" };
+var sourceNames2 = { github: "GitHub source", feishu: "Feishu source" };
 var connectorStates = {
   "not-configured": "Not configured",
   configured: "Ready to authorize",
@@ -44785,6 +45562,7 @@ function OAuthForm({ item, disabled, save }) {
 function OAuthApp({
   provider,
   item,
+  compact,
   canStore,
   canImport,
   readOnly,
@@ -44830,9 +45608,8 @@ function OAuthApp({
     await invoke("connector-auth", { action: "disconnect", provider, commandId: crypto.randomUUID(), expectedRevision: item.revision });
     await afterSave(reload);
   }, "Provider disconnected.");
-  const save = (fields9) => run2(async () => {
-    await invoke("connector-save", { provider, commandId: crypto.randomUUID(), ...fields9 });
-    setEditor(null);
+  const save = (fields10) => run2(async () => {
+    await invoke("connector-save", { provider, commandId: crypto.randomUUID(), ...fields10 });
     await afterSave(reload);
   }, "OAuth app saved.");
   const pick = () => run2(async () => {
@@ -44881,14 +45658,17 @@ function OAuthApp({
   const authorizing = login?.state === "pending";
   const disabled = locked || authorizing || readOnly;
   const audience = provider === "github" ? t("Configured repository participants") : t("Authorized Feishu conversations");
-  return (0, import_react103.createElement)(
+  const signingIn = authorizing && login.provider === provider;
+  const needsAttention = signingIn || item.state === "expired" || item.state === "credential-unavailable";
+  const status3 = (0, import_react103.createElement)(
+    StatusChip,
+    { tone: needsAttention ? "warn" : item.state === "authorized" ? "success" : "neutral" },
+    t(signingIn ? "Authorization pending" : connectorStates[item.state] ?? "Unavailable")
+  );
+  const fields9 = (0, import_react103.createElement)(
     SectionCard,
-    { title: t(connectorNames[provider]) },
-    (0, import_react103.createElement)(FieldRow, { label: t("Connection status"), control: (0, import_react103.createElement)(
-      StatusChip,
-      { tone: item.state === "authorized" ? "success" : item.state === "expired" ? "warn" : "neutral" },
-      t(connectorStates[item.state] ?? "Unavailable")
-    ) }),
+    { title: compact ? null : t(connectorNames[provider]) },
+    compact ? null : (0, import_react103.createElement)(FieldRow, { label: t("Connection status"), control: status3 }),
     (0, import_react103.createElement)(ChannelAccess, {
       audience: item.sourceConfigured ? audience : t("No configured source"),
       readOnly: readOnly || !canStore,
@@ -44930,7 +45710,7 @@ function OAuthApp({
       )
     }) : null,
     editing && canStore && !readOnly ? (0, import_react103.createElement)(OAuthForm, { item, disabled, save }) : null,
-    !readOnly && authorizing && login.provider === provider ? (0, import_react103.createElement)(InlineNotice, { title: t("Authorization pending"), action: [
+    !readOnly && signingIn ? (0, import_react103.createElement)(InlineNotice, { title: t("Authorization pending"), action: [
       trustedLink ? (0, import_react103.createElement)(
         "a",
         { href: trustedLink, "data-sensitive": "", target: "_blank", rel: "noreferrer", className: "bt-soft", key: "open" },
@@ -44950,6 +45730,13 @@ function OAuthApp({
       (0, import_react103.createElement)(Action2, { label: "Verify and import", action: importSelected, disabled }),
       (0, import_react103.createElement)(Action2, { label: "Cancel", action: closeImport, disabled })
     ) }) : null
+  );
+  if (!compact) return fields9;
+  return (0, import_react103.createElement)(
+    "details",
+    { className: "bt-source-access" },
+    (0, import_react103.createElement)("summary", null, (0, import_react103.createElement)("span", null, t(sourceNames2[provider]), status3)),
+    fields9
   );
 }
 function draftAccount(account) {
@@ -45382,6 +46169,7 @@ function ConnectorContent({
   credentialImportBridge = globalThis.dsSuperagentApp?.browser?.credentialImport,
   initialSection = "connectors"
 }) {
+  const workspace = (0, import_react103.useContext)(SettingsSectionContext);
   const [section, setSection] = (0, import_react103.useState)(initialSection);
   const [editor, setEditor] = (0, import_react103.useState)(null);
   const [registry2, setRegistry] = (0, import_react103.useState)(null);
@@ -45528,35 +46316,42 @@ function ConnectorContent({
     }
     return false;
   };
+  const leaveEditor = (change2) => {
+    if (workspace?.requestLeave) return workspace.requestLeave(change2);
+    change2();
+  };
   const switchTo = (next) => {
     if (section === next) return;
-    readGeneration.current++;
-    setError(null);
-    setNotice(null);
-    setRefreshPending(false);
-    setLogin(null);
-    setEditor(null);
-    setMailboxes(null);
-    setRegistry(null);
-    setSection(next);
+    leaveEditor(() => {
+      readGeneration.current++;
+      setError(null);
+      setNotice(null);
+      setRefreshPending(false);
+      setLogin(null);
+      setEditor(null);
+      setMailboxes(null);
+      setRegistry(null);
+      setSection(next);
+    });
   };
   const current = section === "connectors" ? registry2 : mailboxes;
+  const hasFrames = typeof requestAnimationFrame === "function" && typeof cancelAnimationFrame === "function";
+  const group = hasFrames ? { value: section, className: "bt-connector-sections", label: t("Connection settings") } : { role: "group", className: "bt-seg bt-connector-sections", "aria-label": t("Connection settings") };
   return (0, import_react103.createElement)(
     "div",
     { className: "bt-ps-content" },
     (0, import_react103.createElement)(
-      "div",
-      { className: "bt-ps-actions", "aria-label": t("Connection settings") },
+      hasFrames ? Segmented : "div",
+      group,
       (0, import_react103.createElement)("button", {
         type: "button",
-        className: "bt-soft",
         "aria-pressed": section === "connectors",
         disabled: locked,
         onClick: () => switchTo("connectors")
       }, t("Connectors")),
       (0, import_react103.createElement)("button", {
         type: "button",
-        className: "bt-soft",
+        "data-settings-target": "mailbox",
         "aria-pressed": section === "mailboxes",
         disabled: locked,
         onClick: () => switchTo("mailboxes")
@@ -45576,6 +46371,33 @@ function ConnectorContent({
     }) }) : null,
     !error && !current && !refreshPending ? (0, import_react103.createElement)("p", { role: "status" }, t("Loading connection settings…")) : null,
     current && !current.canStoreCredentials ? (0, import_react103.createElement)(InlineNotice, { tone: "warn" }, t(readOnly || current.readOnly ? "Open these settings on the Host to continue." : "This Host has no secure credential store.")) : null,
+    section === "connectors" && registry2?.items?.length ? (0, import_react103.createElement)(
+      "div",
+      { className: registry2.catalog ? "bt-source-list" : "bt-ps-content" },
+      registry2.items.map((item) => (0, import_react103.createElement)(OAuthApp, {
+        key: item.provider,
+        provider: item.provider,
+        item,
+        compact: Boolean(registry2.catalog),
+        canStore: registry2.canStoreCredentials,
+        canImport: registry2.canImport,
+        readOnly: readOnly || registry2.readOnly,
+        locked,
+        login,
+        run: run2,
+        invoke,
+        call: call2,
+        instanceId,
+        recheck: recheck2,
+        onOpenReceipts,
+        editing: editor === item.provider,
+        setEditor: (next) => leaveEditor(() => setEditor(next)),
+        reload: loadRegistry,
+        afterSave,
+        setLogin,
+        credentialImportBridge
+      }))
+    ) : null,
     section === "connectors" && registry2?.catalog ? (0, import_react103.createElement)(ServiceCatalog, {
       catalog: registry2.catalog,
       call: call2,
@@ -45583,28 +46405,6 @@ function ConnectorContent({
       reload: loadRegistry,
       openMail: () => switchTo("mailboxes")
     }) : null,
-    section === "connectors" && registry2 ? registry2.items.map((item) => (0, import_react103.createElement)(OAuthApp, {
-      key: item.provider,
-      provider: item.provider,
-      item,
-      canStore: registry2.canStoreCredentials,
-      canImport: registry2.canImport,
-      readOnly: readOnly || registry2.readOnly,
-      locked,
-      login,
-      run: run2,
-      invoke,
-      call: call2,
-      instanceId,
-      recheck: recheck2,
-      onOpenReceipts,
-      editing: editor === item.provider,
-      setEditor,
-      reload: loadRegistry,
-      afterSave,
-      setLogin,
-      credentialImportBridge
-    })) : null,
     section === "mailboxes" && mailboxes ? (0, import_react103.createElement)(MailboxSettings, {
       state: mailboxes,
       readOnly,
@@ -47307,29 +48107,32 @@ function PlatformTile({ platform, count: count4, onOpen, disabled = false }) {
 }
 function ImPage({ accounts, platforms, busy, clock: clock2, open }) {
   const list = accounts.filter((account) => account.configured);
-  const waiting = list.filter((account) => account.pairing?.proposalId && account.pairing.expiresAt > clock2);
-  const row2 = (conn) => (0, import_react106.createElement)(BotRow, {
-    key: conn.id,
-    conn,
-    waiting: Number(waiting.includes(conn)),
-    busy,
-    onOpen: () => open({ id: conn.id, platform: conn.platform })
-  });
+  const waiting = [];
+  const attention = [];
+  const others = [];
+  for (const account of list) {
+    if (account.pairing?.proposalId && account.pairing.expiresAt > clock2) waiting.push(account);
+    else if (stateOf(account) === "error") attention.push(account);
+    else others.push(account);
+  }
+  const section = (title2, rows3, pending = false) => rows3.length ? (0, import_react106.createElement)(
+    "section",
+    { className: "bt-set-section" },
+    (0, import_react106.createElement)("h3", null, t(title2)),
+    (0, import_react106.createElement)("div", { className: "bt-set-card" }, rows3.map((conn) => (0, import_react106.createElement)(BotRow, {
+      key: conn.id,
+      conn,
+      waiting: Number(pending),
+      busy,
+      onOpen: () => open({ id: conn.id, platform: conn.platform })
+    })))
+  ) : null;
   return (0, import_react106.createElement)(
     "div",
     { className: "bt-apps bt-im-page" },
-    waiting.length > 0 ? (0, import_react106.createElement)(
-      "section",
-      { className: "bt-set-section" },
-      (0, import_react106.createElement)("h3", null, t("Waiting for approval")),
-      (0, import_react106.createElement)("div", { className: "bt-set-card bt-im-attn" }, waiting.map(row2))
-    ) : null,
-    list.length > 0 ? (0, import_react106.createElement)(
-      "section",
-      { className: "bt-set-section" },
-      (0, import_react106.createElement)("h3", null, t("Your IM bots")),
-      (0, import_react106.createElement)("div", { className: "bt-set-card" }, list.map(row2))
-    ) : null,
+    section("Waiting for approval", waiting, true),
+    section("Needs attention", attention),
+    section("Your IM bots", others.toSorted((a, b) => Number(b.state === "connected") - Number(a.state === "connected"))),
     (0, import_react106.createElement)(
       "section",
       { className: "bt-app-section", "data-tour": "im-platforms" },
@@ -47361,10 +48164,16 @@ var accountKey = (account) => JSON.stringify([
 ]);
 function accountRows(result, readOnly) {
   const counts = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
   const rows3 = [];
   for (const item of result.accounts) {
     const platform = normalizePlatform(item.platform);
     if (!Object.hasOwn(names5, platform)) continue;
+    if (item.accountId) {
+      const key2 = JSON.stringify([platform, item.accountId]);
+      if (seen.has(key2)) continue;
+      seen.add(key2);
+    }
     const index = (counts.get(platform) ?? 0) + 1;
     counts.set(platform, index);
     const row2 = readOnly || result.readOnly || item.readOnly || !Array.isArray(item.fields) ? { state: item.state, configured: item.configured, paired: item.paired, readOnly: true } : item;
@@ -47884,7 +48693,7 @@ function DetailView({ account, call: call2, busy, clock: clock2, run: run2, onBa
   );
 }
 var IM_CSS = `
-.bt-im-page{gap:20px}
+.bt-im-page{gap:var(--bt-ps-gap)}
 .bt-superagent-settings .bt-set-part .bt-set-row:is(.bt-im-head,.bt-im-request){display:flex;flex-wrap:wrap;gap:10px}
 .bt-superagent-settings .bt-set-part :is(.bt-im-head,.bt-im-request) .bt-set-control{width:auto}
 .bt-im-sub .bt-app-sub-head h3{overflow-wrap:anywhere}
@@ -47893,18 +48702,15 @@ var IM_CSS = `
 .bt-im-sub .bt-im-hero .bt-connector-link{overflow-wrap:anywhere}
 .bt-im-sub .bt-im-error{color:var(--bt-danger)}
 body[data-bt-motion=quiet] .bt-im-dot,body[data-bt-motion=quiet] .bt-im-qr{animation:none}
-.bt-im-page .bt-app-section{margin-top:0;gap:6px}
-.bt-im-page .bt-app-section-head h3{font-size:13px;line-height:18px;padding:0 4px}
+.bt-im-page .bt-app-main:disabled{cursor:default}
 .bt-im-icon{overflow:hidden}
 .bt-im-icon svg{width:22px;height:22px}
 .bt-im-icon[data-small] svg{width:16px;height:16px}
 .bt-im-mono{display:inline-flex;align-items:center;justify-content:center;width:62%;height:62%;border-radius:6px;color:var(--bt-accent-ink);font-size:13px;line-height:1;font-weight:600}
 .bt-im-icon[data-small] .bt-im-mono{font-size:10px;border-radius:4px}
-.bt-im-mono{transition:filter .6s ease,opacity .6s ease}
-.bt-app:not([data-state=ready]) .bt-im-mono{filter:grayscale(1);opacity:.5}
 .bt-im-title{font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-im-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.bt-im-status{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-im-status{display:flex;align-items:center;gap:6px;min-width:0;font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 [data-state=error]>.bt-set-copy>.bt-im-status{color:var(--bt-danger);white-space:normal}
 .bt-im-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-im-dot[data-state=ready]{background:var(--bt-green)}
@@ -47913,10 +48719,9 @@ body[data-bt-motion=quiet] .bt-im-dot,body[data-bt-motion=quiet] .bt-im-qr{anima
 .bt-im-dot[data-state=off]{background:none;box-shadow:inset 0 0 0 1.5px var(--bt-ink-3)}
 .bt-im-dot[data-state=connecting]{animation:bt-im-breathe 1.4s ease-in-out infinite}
 @keyframes bt-im-breathe{50%{opacity:.35}}
-.bt-im-bot{gap:12px;padding:12px}
+.bt-im-bot{gap:12px;padding:10px var(--bt-ps-inset,12px)}
 .bt-im-bot .bt-chevron svg{width:14px;height:14px}
 .bt-im-count{flex:none;min-width:20px;height:20px;padding:0 6px;box-sizing:border-box;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:11px;line-height:20px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
-.bt-im-attn{border-color:color-mix(in srgb,var(--bt-accent) 35%,var(--bt-line));background:color-mix(in srgb,var(--bt-accent) 4%,var(--bt-card))}
 .bt-im-request{gap:12px}
 .bt-im-initial{flex:none;width:28px;height:28px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-hover);color:var(--bt-ink-2);font-size:12px;font-weight:600}
 .bt-im-sub{gap:16px}
@@ -47927,17 +48732,18 @@ body[data-bt-motion=quiet] .bt-im-dot,body[data-bt-motion=quiet] .bt-im-qr{anima
 .bt-im-guide li{counter-increment:bt-im-step;display:flex;gap:10px}
 .bt-im-guide li::before{content:counter(bt-im-step);flex:none;width:20px;height:20px;margin-top:0;border-radius:50%;corner-shape:round;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:20px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
 .bt-im-guide .bt-connector-link{align-self:flex-start;margin-left:30px}
-.bt-im-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px}
+.bt-im-foot{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:10px var(--bt-ps-inset,12px)}
+.bt-im-foot>:first-child{margin-inline-end:auto}
 .bt-im-qr-box{display:flex;flex-direction:column;align-items:center;gap:12px}
 .bt-im-qr-frame{position:relative;width:184px;height:184px;padding:8px;box-sizing:border-box;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line)}
-.bt-im-qr{display:block;width:100%;height:100%;animation:bt-veil-in .22s ease-out}
+.bt-im-qr{display:block;width:100%;height:100%;animation:bt-veil-in var(--bt-duration-enter) var(--bt-ease-out)}
 .bt-im-qr-done{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;border-radius:12px;background:color-mix(in srgb,var(--bt-card) 82%,transparent);color:var(--bt-green)}
 .bt-im-qr-done svg{width:40px;height:40px}
 .bt-im-qr-caption{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-align:center}
 .bt-im-chat .bt-set-control{gap:8px}
 .bt-im-remove{justify-content:center;color:var(--bt-danger)}
 .bt-im-remove[data-confirm]{background:var(--bt-danger-soft)}
-@media (prefers-reduced-motion:reduce){.bt-im-dot,.bt-im-qr{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-im-dot[data-state=connecting],.bt-im-qr{animation:none}}
 `;
 
 // src/client/product-computer-settings.js
@@ -48198,21 +49004,32 @@ function progressTotals(summary2, { instanceId, conversationId }) {
     return section.total;
   });
 }
-var rowStyle = { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 };
-var titleStyle = { minWidth: 0, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" };
 var note = (text) => (0, import_react108.createElement)("span", { className: "bt-health-note" }, text);
 function recentRows(tasks) {
   if (!tasks.length) return note(t("No tasks yet"));
   return tasks.map(({ id, title: title2, status: status3 }) => (0, import_react108.createElement)(
     "span",
-    { key: id, style: rowStyle },
-    (0, import_react108.createElement)("span", { style: titleStyle, title: title2 }, title2 || t("Work item")),
-    (0, import_react108.createElement)("span", { className: "bt-health-note", style: { maxWidth: "55%" } }, status3 === "paused" ? t("Paused") : workStatusCopy(status3))
+    {
+      key: id,
+      className: "bt-health-row",
+      "data-alert": workStatusMark(status3) === "alert" ? "" : void 0
+    },
+    (0, import_react108.createElement)("span", { title: title2 }, title2 || t("Work item")),
+    note(status3 === "paused" ? t("Paused") : workStatusCopy(status3))
   ));
 }
 function progressRows(totals) {
   if (!totals.some(Boolean)) return note(t("No tasks in progress"));
-  return sections.map(([id, label2], index) => (0, import_react108.createElement)("span", { key: id, style: rowStyle }, note(t(label2)), (0, import_react108.createElement)("span", null, totals[index])));
+  return sections.map(([id, label2], index) => (0, import_react108.createElement)(
+    "span",
+    {
+      key: id,
+      className: "bt-health-count",
+      "data-alert": totals[index] && (id === "decisions" || id === "blocked") ? "" : void 0
+    },
+    note(t(label2)),
+    (0, import_react108.createElement)("b", null, totals[index])
+  ));
 }
 function useDashboardWork({
   instanceId,
@@ -48284,7 +49101,7 @@ function useDashboardWork({
       disabledReason: reason ? t(reason) : null,
       children: (0, import_react108.createElement)(
         "span",
-        { style: { display: "grid", gap: 8 }, "aria-busy": Boolean(!reason && source2?.loading) },
+        { className: "bt-health-work", "aria-busy": Boolean(!reason && source2?.loading) },
         data ? render(data) : null,
         status3 ? note(status3) : null
       )
@@ -48304,8 +49121,10 @@ function DashboardCard({ id, title: title2, position, onOpen, disabledReason, ch
   const enabled = Boolean(onOpen && !disabledReason);
   const open = (event) => {
     const trigger = event.currentTarget;
-    const page = trigger.closest(".bt-runtime-health");
-    position.returnTo = { card: id, scrollTop: page.scrollTop, height: page.scrollHeight };
+    if (id !== "models" && id !== "channels") {
+      const page = trigger.closest(".bt-runtime-health");
+      position.returnTo = { card: id, scrollTop: page.scrollTop, height: page.scrollHeight };
+    }
     onOpen(trigger);
   };
   return (0, import_react109.createElement)(
@@ -48465,28 +49284,58 @@ function Dashboard({
 }
 var DASHBOARD_CSS = `
 .bt-runtime-health{min-height:0;min-width:0;flex:1;overflow-y:auto;overflow-x:hidden;container-type:inline-size;scrollbar-gutter:stable;overscroll-behavior:contain;background:var(--bt-main)}
-.bt-health-inner{box-sizing:border-box;max-width:1120px;margin-inline:auto;padding:24px 32px 48px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;overflow-wrap:anywhere;color:var(--bt-ink)}
+.bt-health-inner{box-sizing:border-box;max-width:1120px;margin-inline:auto;padding:24px 32px 48px;display:grid;grid-template-columns:minmax(0,1fr);gap:24px;overflow-wrap:anywhere;color:var(--bt-ink)}
 .bt-health-header,.bt-health-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.bt-health-header h1{margin:0;font-size:22px;line-height:28px;font-weight:600;outline:none}
-.bt-health-note{font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);margin:0}
-.bt-dashboard-usage,.bt-health-card{min-width:0;box-sizing:border-box;padding:16px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-card);font-variant-numeric:tabular-nums}
-.bt-dashboard-usage{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:8px}
-.bt-dashboard-usage .bt-us-heat{padding:0}
-.bt-dashboard-usage h2,.bt-health-heading{margin:0;font-size:15px;line-height:20px;font-weight:600}
-.bt-dashboard-usage .bt-us-heat-scroll>:is(.bt-us-heat-months,.bt-us-heat-plot){min-width:580px}
+.bt-health-header h1{margin:0;font-size:var(--bt-font-page);line-height:28px;font-weight:600;outline:none}
+.bt-health-header .bt-soft{min-width:7em}
+.bt-health-note{font-size:var(--bt-ps-small);line-height:var(--bt-line-heading);color:var(--bt-ink-2);margin:0}
+.bt-dashboard-usage{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:8px;min-width:0}
+.bt-dashboard-usage h2,.bt-health-heading{margin:0;font-size:var(--bt-font-heading);line-height:var(--bt-line-control);font-weight:600}
 .bt-health-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
-.bt-health-card{display:flex;flex-direction:column;align-items:stretch;gap:12px;min-height:144px;font:inherit;color:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
+.bt-health-card{display:flex;flex-direction:column;align-items:stretch;gap:12px;min-width:0;box-sizing:border-box;padding:18px 20px;
+  border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-card);
+  font:400 var(--bt-font-body)/var(--bt-line-body) var(--bt-font);font-variant-numeric:tabular-nums;color:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
 .bt-health-card[data-health-card=channels]{grid-column:span 2}
 .bt-health-card>*{min-width:0}
 .bt-health-card:disabled{cursor:default;opacity:1}
-.bt-health-card:enabled:hover{border-color:var(--bt-line-2);background:var(--bt-surface-hover,var(--bt-hover))}
+.bt-health-card:enabled:is(:hover,:focus-visible){border-color:var(--bt-line-2);background:var(--bt-surface-hover)}
+.bt-health-card:enabled:active{background:var(--bt-surface-pressed)}
 .bt-health-heading svg{flex:none;color:var(--bt-ink-2)}
+.bt-health-card:enabled:is(:hover,:focus-visible) .bt-health-heading svg{color:var(--bt-accent-text)}
+.bt-health-row{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 8px}
+.bt-health-row>.bt-health-note{text-align:end;margin-inline-start:auto}
+.bt-health-row[data-alert]>.bt-health-note{color:var(--bt-warn)}
+.bt-health-work{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.bt-health-work .bt-health-row{flex-wrap:nowrap}
+.bt-health-work .bt-health-row>[title]{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-health-work .bt-health-row>.bt-health-note{flex:none;max-width:55%}
+.bt-health-work>.bt-health-note{grid-column:1/-1}
+[data-health-card=progress] .bt-health-work{grid-template-columns:repeat(2,minmax(0,1fr))}
+.bt-health-count{display:grid;align-content:start;gap:2px}
+.bt-health-count b,.bt-health-card .bt-role-meter-line b{font-size:var(--bt-font-page);line-height:28px;font-weight:600}
+.bt-health-count[data-alert] b{color:var(--bt-warn)}
+.bt-health-card .bt-role-meter{gap:12px}
+.bt-health-card .bt-role-meter-line{flex-direction:column-reverse;align-items:flex-start;gap:4px}
 .bt-health-return{display:flex;align-items:center;padding:8px 16px}
 .bt-runtime-health button:focus-visible,.bt-health-return button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-health-card:enabled{transition:background-color var(--bt-duration-fast),border-color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-health-card:enabled:active{scale:.988}
+  body:not([data-bt-motion=quiet]) .bt-health-heading svg{transition:translate var(--bt-duration-base) var(--bt-ease-out),color var(--bt-duration-fast)}
+  body:not([data-bt-motion=quiet]) .bt-health-card:enabled:hover .bt-health-heading svg{translate:2px 0}
+}
 @container (max-width:920px){
-  .bt-health-inner{padding:16px 16px 32px;gap:12px}
+  .bt-health-inner{padding:16px 20px 32px;gap:20px}
   .bt-health-grid{gap:12px}
-  .bt-dashboard-usage,.bt-health-card{padding:12px}
+  .bt-health-card{padding:16px}
+}
+@container (max-width:760px){
+  .bt-health-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .bt-health-card[data-health-card=recent]{grid-column:1/-1}
+  .bt-health-card[data-health-card=channels]{grid-column:auto}
+}
+@container (max-width:520px){
+  .bt-health-grid{grid-template-columns:minmax(0,1fr)}
 }
 `;
 
@@ -48510,11 +49359,11 @@ function statusLabel(label2, stale3) {
   if (!label2) return t("Not observable");
   return stale3 ? t("Last known · {status}", { status: t(label2) }) : t(label2);
 }
-var rowStyle2 = { display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "baseline", columnGap: 8 };
 function summaryRow(name2, label2, stale3) {
+  const alert = !stale3 && ["Unavailable", "Reception failed", "Setup required"].includes(label2);
   return (0, import_react110.createElement)(
     "span",
-    { key: name2, style: rowStyle2 },
+    { key: name2, className: "bt-health-row", "data-alert": alert ? "" : void 0 },
     (0, import_react110.createElement)("span", null, name2),
     (0, import_react110.createElement)("span", { className: "bt-health-note" }, statusLabel(label2, stale3))
   );
@@ -48809,30 +49658,40 @@ var COLLABORATION_OVERVIEW_CSS = `
 }
 .bt-collab-nav:has(+.bt-collab){border-bottom:0}
 .bt-collab-head,.bt-collab-totals,.bt-collab-meta,.bt-collab-details>div,.bt-collab .bt-main-error{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
-.bt-collab-head{padding:12px var(--collab-inset) 8px;background:var(--bt-main)}
+.bt-collab-head{padding:16px var(--collab-inset) 12px;background:var(--bt-main)}
 .bt-collab-head h1{margin:0 auto 0 0;font-size:var(--bt-font-page);line-height:1.3;font-weight:600}
 .bt-collab-head:has(.bt-collab-totals>div:not([hidden])) h1{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
-.bt-collab-totals{margin:0;flex:1;gap:4px 24px}
+.bt-collab-totals{margin:0;flex:1;gap:8px 20px}
 .bt-collab-totals>div:not([hidden]){display:flex;align-items:baseline;gap:8px;font-size:13px;color:var(--bt-ink-2)}
+.bt-collab-totals>div:not([hidden])~div:not([hidden]){padding-inline-start:20px;border-inline-start:1px solid var(--bt-line)}
 .bt-collab-totals dd{order:-1;margin:0;color:var(--bt-ink);font-weight:600;font-size:var(--bt-font-page);line-height:1.3;font-variant-numeric:tabular-nums}
 .bt-collab-totals>div:first-child dd{color:var(--bt-accent-text)}
-.bt-collab :is(.bt-collab-head,.bt-return-head) .bt-select{width:auto;max-width:100%;min-height:32px;background:transparent;border-color:var(--bt-line-2);font-size:13px;cursor:pointer}
+.bt-collab :is(.bt-collab-head,.bt-return-head) .bt-select{width:auto;max-width:100%;min-height:32px;background:var(--bt-surface-soft);border-color:transparent;font-size:13px;cursor:pointer}
 .bt-collab :is(.bt-collab-head,.bt-return-head) .bt-select:enabled:hover{background:var(--bt-surface-hover,var(--bt-hover))}
-.bt-collab-head .bt-soft{font-size:13px;min-height:32px;padding-block:4px}
+.bt-collab-head .bt-soft{font-size:13px;min-height:36px;padding-inline:12px;border-color:transparent;background:var(--bt-surface-soft)}
+.bt-collab-head .bt-soft:enabled:hover{background:var(--bt-surface-hover)}
+.bt-collab .bt-return-head{background:var(--bt-main);border-bottom:1px solid var(--bt-line);padding-block:4px 12px}
+.bt-collab .bt-return-head button[aria-pressed=true]{background:var(--bt-surface-soft);color:var(--bt-ink)}
 .bt-collab-notice,.bt-collab .bt-main-error{padding:8px var(--collab-inset)}
 .bt-collab-notice{font-size:13px;color:var(--bt-accent-text);background:var(--bt-accent-soft,var(--bt-active))}
 .bt-collab-notice:empty,.bt-collab-totals:not(:has(>div:not([hidden]))){display:none}
 .bt-collab-list{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scroll-padding:16px;padding:24px var(--collab-gutter) 32px;overflow-wrap:anywhere}
-.bt-collab-groups{display:grid;grid-template-columns:minmax(0,1fr);gap:24px 16px;align-items:start;max-width:1120px;margin-inline:auto}
-.bt-collab-groups>section{container:collab-section / inline-size;min-width:0;grid-column:1/-1;background:var(--bt-surface-raised,var(--bt-main));border-radius:var(--bt-radius-card);box-shadow:var(--bt-shadow-sm)}
-.bt-collab-groups h2{display:flex;align-items:center;gap:8px;margin:0;padding:16px 24px 12px;color:var(--bt-ink-2);font-size:var(--bt-font-heading);font-weight:600}
+.bt-collab-groups{display:grid;grid-template-columns:minmax(0,1fr);gap:28px 20px;align-items:start;max-width:1120px;margin-inline:auto}
+.bt-collab-groups>section{container:collab-section / inline-size;min-width:0;grid-column:1/-1}
+.bt-collab-groups>section:is([data-collab-section=decisions],[data-collab-section=review]){
+  background:var(--bt-surface-raised);border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);align-self:stretch
+}
+.bt-collab-groups h2{display:flex;align-items:center;gap:8px;margin:0;padding:0 16px 12px;color:var(--bt-ink-2);font-size:var(--bt-font-heading);font-weight:600}
 .bt-collab-groups h2 svg{flex:none;width:18px;height:18px;color:var(--bt-ink-3)}
-.bt-collab-groups :is([data-collab-section=decisions],[data-collab-section=review]) h2{color:var(--bt-ink);font-size:var(--bt-font-title)}
-.bt-collab-groups :is([data-collab-section=decisions],[data-collab-section=review]) h2 svg{color:var(--bt-accent-text);width:20px;height:20px}
-.bt-collab-item{position:relative;margin-inline:8px;padding:16px 16px 16px 44px;scroll-margin-block:8px;border-radius:var(--bt-radius-row)}
+.bt-collab-groups :is([data-collab-section=decisions],[data-collab-section=review]) h2{padding:20px 20px 12px;color:var(--bt-ink);font-size:var(--bt-font-title)}
+.bt-collab-groups [data-collab-section=decisions] h2 svg{color:var(--bt-accent-text)}
+.bt-collab-groups [data-collab-section=review] h2 svg{color:var(--bt-green)}
+.bt-collab-groups [data-collab-section=blocked] h2 svg{color:var(--bt-warn)}
+.bt-collab-item{position:relative;margin-inline:8px;padding:12px 16px 12px 44px;scroll-margin-block:8px;border-radius:var(--bt-radius-row)}
 .bt-collab-item:last-child{margin-bottom:8px}
 .bt-collab-item+.bt-collab-item::before{content:'';position:absolute;inset:0 16px auto 44px;height:1px;background:var(--bt-line)}
-.bt-collab-item:has(h3 [aria-expanded=true]){background:color-mix(in srgb,var(--bt-accent) 4%,transparent)}
+.bt-collab-item:is(:hover,:focus-within){background:var(--bt-surface-soft)}
+.bt-collab-item:has(h3 [aria-expanded=true]){background:color-mix(in srgb,var(--bt-accent) 9%,var(--bt-surface-raised));box-shadow:inset 3px 0 var(--bt-accent)}
 .bt-collab-item:has(h3 [aria-expanded=true])::before,.bt-collab-item:has(h3 [aria-expanded=true])+.bt-collab-item::before{display:none}
 .bt-collab-lead{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
 .bt-collab-description{flex:1 1 220px;min-width:0}
@@ -48853,8 +49712,9 @@ var COLLABORATION_OVERVIEW_CSS = `
 .bt-collab-item .bt-soft[data-collab-action=work]{flex:none;width:max-content;white-space:nowrap;overflow-wrap:normal}
 .bt-collab-item .bt-soft svg{flex:none;color:currentColor}
 .bt-collab-lead>.bt-soft,.bt-collab-groups [data-collab-more]{color:var(--bt-accent-text)}
-.bt-collab-lead>.bt-soft:is([data-collab-action=question],[data-collab-action=approval],[data-collab-action=result]){background:var(--bt-accent-soft,var(--bt-active));font-weight:600;padding-inline-start:12px}
+.bt-collab-lead>.bt-soft:is([data-collab-action=question],[data-collab-action=approval],[data-collab-action=result]){background:var(--bt-accent);color:var(--bt-accent-ink);font-weight:500;padding-inline-start:12px}
 .bt-collab-item .bt-soft[data-collab-action]:hover,.bt-collab-groups [data-collab-more]:hover{color:var(--bt-accent-text);background:var(--bt-surface-hover,var(--bt-hover))}
+.bt-collab-lead>.bt-soft:is([data-collab-action=question],[data-collab-action=approval],[data-collab-action=result]):hover{background:var(--bt-accent-hover);color:var(--bt-accent-ink)}
 .bt-collab-details>.bt-soft:first-child{margin-inline-start:-8px}
 .bt-collab-details>.bt-soft{color:var(--bt-accent-text)}
 .bt-collab-groups [data-collab-more]{margin:8px 16px 16px}
@@ -48866,6 +49726,7 @@ var COLLABORATION_OVERVIEW_CSS = `
 }
 @container collaboration (max-width:800px){
   .bt-collab-totals{gap:4px 16px}
+  .bt-collab-totals>div:not([hidden])~div:not([hidden]){padding:0;border:0}
   .bt-collab-totals dd{font-size:var(--bt-font-display)}
   .bt-collab-list{padding-block-start:16px}
   .bt-collab-groups{gap:16px}
@@ -48877,7 +49738,8 @@ var COLLABORATION_OVERVIEW_CSS = `
 }
 @media(prefers-reduced-motion:no-preference){
   @keyframes bt-collab-reveal{from{opacity:0;translate:0 -4px}to{opacity:1;translate:0 0}}
-  body:not([data-bt-motion=quiet]) .bt-collab-item{transition:background-color var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-collab-list:not([hidden]){animation:bt-surface-enter var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-collab-item{transition:background-color var(--bt-duration-fast),box-shadow var(--bt-duration-base) var(--bt-ease-out)}
   body:not([data-bt-motion=quiet]) .bt-collab-lead h3 svg{transition:rotate var(--bt-duration-base) var(--bt-ease-spring)}
   body:not([data-bt-motion=quiet]) .bt-collab-item .bt-soft svg{transition:translate var(--bt-duration-fast) var(--bt-ease-out)}
   body:not([data-bt-motion=quiet]) .bt-collab-item .bt-soft:hover svg{translate:2px 0}
@@ -49403,6 +50265,15 @@ function ViewIcon({ view }) {
     "aria-hidden": true
   }, (0, import_react116.createElement)("path", { d: viewPaths[view] }));
 }
+function focusView(event) {
+  if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const buttons = [...event.currentTarget.querySelectorAll("button")];
+  const index = buttons.indexOf(event.target);
+  const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: -1 }[event.key];
+  if (index < 0 || !Number.isInteger(next)) return;
+  event.preventDefault();
+  buttons[(next + buttons.length) % buttons.length].focus();
+}
 function sourceName2(value) {
   if (value === "main") return roleName(value);
   if (value === "unconfirmed") return t("Not recorded");
@@ -49479,7 +50350,7 @@ function BoardControls({ position, criteria, mode, page, select, switchMode, cle
       !legacy && !readOnlyHistory ? field2("Work scope", "scope", translated3(scopes4), null, "bt-board-scope") : null,
       (0, import_react116.createElement)(
         "div",
-        { className: "bt-board-modes", role: "group", "aria-label": t("Work view") },
+        { className: "bt-board-modes", role: "group", "aria-label": t("Work view"), onKeyDown: focusView },
         views.map(([id, label2]) => (0, import_react116.createElement)("button", {
           type: "button",
           key: id,
@@ -49800,15 +50671,15 @@ dialog.bt-work-graph{box-sizing:border-box;border:0;inset:0;width:100%;height:10
 .bt-return-to-branch{align-self:flex-start;margin-inline:var(--bt-board-gutter)}
 .bt-plan-evidence button:focus-visible,.bt-return-to-branch:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-graph-tools,.bt-graph-group header,.bt-graph-origin,.bt-graph-flow,.bt-graph-link,.bt-graph-actions{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
-.bt-graph-tools{justify-content:flex-end;gap:4px;padding-bottom:8px}
-.bt-graph-tools .bt-soft{background:transparent;color:var(--bt-ink-2)}
+.bt-graph-tools{justify-content:flex-end;gap:4px;padding-bottom:12px}
+.bt-graph-tools .bt-soft{background:transparent;border-color:transparent;color:var(--bt-ink-2);font-size:13px}
 .bt-graph-tools .bt-soft:hover{color:var(--bt-ink);background:var(--bt-board-hover)}
-.bt-graph-tools [aria-pressed=true]{background:var(--bt-board-tint);color:var(--bt-accent-text)}
+.bt-graph-tools [aria-pressed=true]{background:var(--bt-board-selected);color:var(--bt-accent-text)}
 dialog.bt-work-graph .bt-graph-tools{position:sticky;top:0;padding-block:12px;background:var(--bt-board-soft);z-index:2}
 .bt-work-graph>p{margin:0 0 12px}
-.bt-graph-group{min-width:0;background:var(--bt-board-paper);border-radius:var(--bt-radius-card);padding:16px 20px}
-.bt-graph-group+.bt-graph-group{margin-top:12px}
-.bt-graph-group header{gap:4px 16px}
+.bt-graph-group{min-width:0;background:var(--bt-board-paper);border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);padding:16px 20px}
+.bt-graph-group+.bt-graph-group{margin-top:20px}
+.bt-graph-group header{gap:4px 16px;padding-bottom:8px;border-bottom:1px solid var(--bt-line)}
 .bt-graph-group h2{margin:0;font-size:var(--bt-font-large);font-weight:600;line-height:1.4;min-width:0;text-wrap:pretty}
 .bt-graph-group button{box-sizing:border-box;min-height:34px;min-width:0;max-width:100%;font:inherit;cursor:pointer;text-align:start;overflow-wrap:anywhere;white-space:normal;border-radius:var(--bt-radius-input)}
 .bt-graph-group button:disabled{cursor:default}
@@ -49825,17 +50696,20 @@ dialog.bt-work-graph .bt-graph-tools{position:sticky;top:0;padding-block:12px;ba
 .bt-graph-branches[data-routed=true] .bt-graph-branch::before{content:'';position:absolute;inset-inline-start:20px;top:0;bottom:0;border-inline-start:1px solid var(--graph-line)}
 .bt-graph-branches[data-routed=true] .bt-graph-branch:last-child::before{height:52px}
 .bt-graph-flow{flex-wrap:nowrap;gap:8px;margin-bottom:4px}
-.bt-graph-node{display:grid;grid-template-columns:minmax(0,1fr);align-content:center;gap:2px;background:var(--bt-board-paper);color:var(--bt-ink);border:1px solid var(--bt-board-edge);padding:8px 12px}
+.bt-graph-node{display:grid;grid-template-columns:minmax(0,1fr);align-content:center;gap:4px;background:var(--bt-board-paper);color:var(--bt-ink);border:1px solid var(--bt-board-edge);padding:8px 12px}
 .bt-graph-group .bt-graph-role{font-weight:600;background:var(--bt-board-soft);border-color:transparent;width:fit-content}
-.bt-graph-group .bt-graph-role[data-role=main]{color:var(--bt-accent-text);background:var(--bt-board-tint)}
+.bt-graph-group .bt-graph-role[data-role=main]{color:var(--bt-accent-text);background:var(--bt-board-selected)}
 .bt-graph-flow .bt-graph-role,.bt-graph-flow .bt-graph-ticket{flex:0 1 132px;min-height:60px;background:var(--bt-board-soft);border-color:transparent}
+.bt-graph-group .bt-graph-role[data-role=worker]{color:var(--bt-green)}
+.bt-graph-group .bt-graph-ticket{background:transparent;border-color:var(--bt-line)}
 .bt-graph-role small,.bt-graph-ticket small{font-weight:400;font-variant-numeric:tabular-nums}
 .bt-graph-work{flex:1 1 180px;min-height:60px}
 .bt-graph-work strong{font-weight:600;font-size:var(--bt-font-heading);line-height:1.4}
 .bt-graph-work small{display:flex;align-items:center;gap:6px}
 .bt-graph-work small::before{content:'';flex:none;width:6px;height:6px;border-radius:50%;background:currentColor}
-.bt-graph-node:enabled:hover{background:var(--bt-board-hover);border-color:var(--bt-control-edge)}
-.bt-graph-group .bt-graph-work[aria-current=true]{background:var(--bt-board-selected);border-color:var(--bt-accent);box-shadow:inset 3px 0 var(--bt-accent)}
+.bt-graph-node:enabled:hover{background:var(--bt-board-hover);border-color:var(--bt-board-edge)}
+.bt-graph-group .bt-graph-work[aria-current=true]{background:var(--bt-board-selected);border-color:var(--bt-accent);box-shadow:var(--bt-board-selection)}
+.bt-graph-work[aria-current=true] strong{color:var(--bt-accent-text)}
 .bt-graph-ticket span{font-weight:600}
 .bt-graph-edge{display:inline-flex;flex-direction:column;align-items:stretch;gap:4px;min-width:36px;max-width:19%;text-align:center;flex:none}
 .bt-graph-edge i{display:block;position:relative;border-top:1px solid currentColor;color:var(--graph-line)}
@@ -49846,7 +50720,8 @@ dialog.bt-work-graph .bt-graph-tools{position:sticky;top:0;padding-block:12px;ba
 .bt-graph-edge[data-relation=subscription] i{border-top:2px dotted currentColor}
 .bt-graph-edge[data-relation=result] i{border-top:3px double currentColor}
 .bt-graph-edge[data-relation=result] i::after{top:-5px}
-.bt-graph-branch[data-selected=true] .bt-graph-flow .bt-graph-edge i{color:var(--bt-accent)}
+.bt-graph-branch[data-selected=true] .bt-graph-flow .bt-graph-edge i,
+.bt-graph-branch:focus-within .bt-graph-flow .bt-graph-edge i{color:var(--bt-accent)}
 .bt-graph-link{gap:4px 8px;color:var(--bt-ink-2);padding-block:4px;font-size:13px}
 .bt-graph-link>*{min-width:0;max-width:100%}
 .bt-graph-branch:has(.bt-graph-flow>.bt-graph-edge:first-child)>:is(.bt-graph-link,.bt-graph-actions,small){margin-inline-start:calc(var(--route-width) + 8px)}
@@ -49893,7 +50768,7 @@ dialog.bt-work-graph .bt-graph-tools{position:sticky;top:0;padding-block:12px;ba
 @media(prefers-reduced-motion:no-preference){
   body:not([data-bt-motion=quiet]) .bt-graph-report summary::before{transition:rotate var(--bt-duration-base,160ms) var(--bt-ease-out,ease-out)}
   body:not([data-bt-motion=quiet]) :is(.bt-graph-node,.bt-graph-jump,.bt-graph-edge i){transition:background-color var(--bt-duration-fast,120ms),color var(--bt-duration-base,160ms),border-color var(--bt-duration-fast,120ms),box-shadow var(--bt-duration-base,160ms)}
-  body:not([data-bt-motion=quiet]) .bt-graph-branch:focus-within .bt-graph-flow .bt-graph-edge i{color:var(--bt-accent)}
+  body:not([data-bt-motion=quiet]) .bt-graph-group .bt-graph-branches{animation:bt-surface-enter var(--bt-duration-fast) var(--bt-ease-out)}
 }
 `;
 
@@ -50389,20 +51264,21 @@ var WORK_TIMELINE_CSS = `
 .bt-work-board[data-history-locked] .bt-timeline-reading{flex:none}
 .bt-work-board[data-history-locked] .bt-timeline-scroll{min-height:8rem}
 .bt-timeline+.bt-work-history-facts{flex:none;min-height:0;max-height:45%;overflow:auto;overscroll-behavior:contain;scroll-padding:12px;scrollbar-gutter:stable}
-.bt-timeline-tools{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:4px 0 8px}
-.bt-timeline-tools .bt-soft{background:transparent;color:var(--bt-ink-2);padding-inline:12px}
+.bt-timeline-tools{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:4px 0 12px}
+.bt-timeline-tools .bt-soft{background:transparent;border-color:transparent;color:var(--bt-ink-2);padding-inline:12px;font-size:13px}
 .bt-timeline-tools .bt-soft:enabled:hover{background:var(--bt-board-hover);color:var(--bt-ink)}
-.bt-timeline-tools .bt-soft[aria-pressed=true]{background:var(--bt-board-paper);box-shadow:var(--bt-board-shadow);color:var(--bt-accent-text)}
+.bt-timeline-tools .bt-soft[aria-pressed=true]{background:var(--bt-board-selected);color:var(--bt-accent-text);font-weight:600}
 .bt-timeline-tools span{margin-inline:auto 8px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;font-size:13px}
-.bt-timeline-scroll{overflow:auto;overscroll-behavior:contain;overflow-anchor:none;min-height:8rem;flex:1;scroll-padding:48px 12px 12px calc(var(--timeline-key) + 12px);border-radius:var(--bt-radius-card);background:var(--bt-board-paper);isolation:isolate}
+.bt-timeline-scroll{overflow:auto;overscroll-behavior:contain;overflow-anchor:none;min-height:8rem;flex:1;scroll-padding:48px 12px 12px calc(var(--timeline-key) + 12px);border-radius:var(--bt-radius-card);border:1px solid var(--bt-line);background:var(--bt-board-paper);isolation:isolate}
 .bt-timeline-scroll:has(.bt-timeline-sequence){scroll-padding:8px}
 .bt-timeline-plot{min-width:calc(var(--timeline-key) + 900px);--timeline-width:80%}
 .bt-timeline-plot[data-untimed=true]{min-width:calc(var(--timeline-key) + 1080px);--timeline-width:66.6667%}
 .bt-timeline-axis,.bt-timeline-lane{display:grid;grid-template-columns:var(--timeline-key) minmax(0,1fr);position:relative;border-bottom:1px solid var(--bt-line)}
 .bt-timeline-key,.bt-timeline-axis{background:var(--bt-board-paper);position:sticky;z-index:2}
 .bt-timeline-axis{top:0;z-index:3;color:var(--bt-ink-2);font-size:var(--bt-font-small);font-weight:500;font-variant-numeric:tabular-nums}
-.bt-timeline-axis,.bt-timeline-axis .bt-timeline-key{background:color-mix(in srgb,var(--bt-board-paper) 60%,var(--bt-board-soft))}
-.bt-timeline-key{left:0;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;gap:2px;min-width:0;padding:8px 12px;border-inline-end:1px solid var(--bt-line)}
+.bt-timeline-axis,.bt-timeline-axis .bt-timeline-key{background:var(--bt-board-soft)}
+.bt-timeline-key{left:0;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;gap:2px;min-width:0;padding:10px 16px;border-inline-end:1px solid var(--bt-line)}
+.bt-timeline-key strong{font-size:var(--bt-font-small);color:var(--timeline-color)}
 .bt-timeline-key span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .bt-timeline-key strong,.bt-timeline-sequence strong{font-weight:600}
 .bt-timeline-key strong::before,.bt-timeline-sequence strong::before{display:inline-block;width:7px;height:7px;vertical-align:2px;margin-inline-end:8px;border-radius:50%;content:'';background:var(--timeline-color)}
@@ -50413,12 +51289,14 @@ var WORK_TIMELINE_CSS = `
 .bt-timeline [data-role=main]{--timeline-color:var(--bt-accent-text)}
 .bt-timeline [data-role=router]{--timeline-color:var(--bt-ink-2)}
 .bt-timeline [data-role=worker]{--timeline-color:var(--bt-green,var(--bt-ink))}
+.bt-timeline-lane:is(:hover,:focus-within),.bt-timeline-lane:is(:hover,:focus-within) .bt-timeline-key{background:var(--bt-board-soft)}
 .bt-timeline-lane[data-selected=true],.bt-timeline-lane[data-selected=true] .bt-timeline-key{background:var(--bt-board-selected)}
-.bt-timeline-lane[data-selected=true] .bt-timeline-key{box-shadow:inset 3px 0 var(--bt-accent)}
+.bt-timeline-lane[data-selected=true] .bt-timeline-key{box-shadow:var(--bt-board-selection)}
+.bt-timeline-lane[data-selected=true] .bt-timeline-key span{color:var(--bt-accent-text);font-weight:500}
 .bt-timeline-mark,.bt-timeline-sequence button{color:var(--bt-ink);font:inherit;text-align:start;background:transparent;border:0;cursor:pointer;border-radius:var(--bt-radius-input);box-sizing:border-box}
-.bt-timeline-mark{position:absolute;display:flex;flex-direction:column;justify-content:center;gap:1px;min-width:154px;height:40px;padding:0 6px 0 14px;line-height:1.2;border-radius:var(--bt-radius-tag);background:color-mix(in srgb,var(--timeline-color) 6%,var(--bt-board-paper))}
+.bt-timeline-mark{position:absolute;display:flex;flex-direction:column;justify-content:center;gap:2px;min-width:154px;height:40px;padding:0 6px 0 14px;line-height:1.2;border-radius:var(--bt-radius-menu-item);background:color-mix(in srgb,var(--timeline-color) 9%,var(--bt-board-paper))}
 .bt-timeline-mark span,.bt-timeline-mark small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-timeline-mark span{font-weight:500}
+.bt-timeline-mark span{font-size:13px;font-weight:500}
 .bt-timeline-mark small{font-variant-numeric:tabular-nums}
 .bt-timeline-mark::before{position:absolute;content:'';left:0;top:5px;height:30px;border-left:3px solid var(--timeline-color);border-radius:var(--bt-radius-tag)}
 .bt-timeline-mark[data-type=point]{background:transparent}
@@ -50427,14 +51305,15 @@ var WORK_TIMELINE_CSS = `
 .bt-timeline-mark[data-ongoing=true]::after{border-top-style:dashed}
 .bt-timeline-mark[data-historical=true]{--timeline-color:var(--bt-ink-2);color:var(--bt-ink-2)}
 .bt-timeline-mark:hover,.bt-timeline-sequence button:hover{background:var(--bt-board-hover)}
-.bt-timeline [aria-current=true]{background:var(--bt-board-tint);color:var(--bt-accent-text)}
+.bt-timeline [aria-current=true]{background:var(--bt-board-selected);color:var(--bt-accent-text)}
+.bt-timeline-mark[aria-current=true]{box-shadow:inset 0 0 0 1px var(--bt-accent)}
 .bt-timeline button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px;z-index:1}
 .bt-timeline-sequence{list-style:none;margin:0;padding:4px}
 .bt-timeline-sequence li+li{border-top:1px solid var(--bt-line)}
 .bt-timeline-sequence button{width:100%;display:grid;align-items:baseline;gap:4px 16px;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);padding:12px 16px;overflow-wrap:anywhere}
 .bt-timeline-sequence span:nth-child(2){font-weight:500}
 .bt-timeline-sequence span:nth-child(3){color:var(--bt-ink-2);font-variant-numeric:tabular-nums;font-size:var(--bt-font-small)}
-.bt-timeline-sequence button[aria-current=true]{box-shadow:inset 3px 0 var(--bt-accent)}
+.bt-timeline-sequence button[aria-current=true]{box-shadow:var(--bt-board-selection)}
 .bt-timeline>p{margin:4px 0 8px;color:var(--bt-ink-2);font-size:13px;overflow-wrap:anywhere}
 .bt-timeline .bt-timeline-reading{max-height:5.4em;overflow:auto;overscroll-behavior:contain;line-height:1.5;margin:8px 0 0;padding:4px 8px;border-inline-start:2px solid var(--bt-accent);flex-shrink:0}
 .bt-timeline :is(small,span,strong,p):empty{display:none}
@@ -50452,6 +51331,7 @@ var WORK_TIMELINE_CSS = `
   .bt-timeline-sequence button{grid-template-columns:minmax(0,1fr)}
 }
 @media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-timeline-scroll>:is(.bt-timeline-sequence,.bt-timeline-plot){animation:bt-surface-enter var(--bt-duration-fast) var(--bt-ease-out)}
   body:not([data-bt-motion=quiet]) :is(.bt-timeline-key,.bt-timeline-lane,.bt-timeline-mark,.bt-timeline-sequence button){transition:background-color var(--bt-duration-base,160ms) var(--bt-ease-out,ease-out),box-shadow var(--bt-duration-base,160ms),color var(--bt-duration-fast,120ms)}
   body:not([data-bt-motion=quiet]) .bt-timeline-mark[data-type=point]::before{transition:scale var(--bt-duration-base,160ms) var(--bt-ease-spring,ease-out)}
   body:not([data-bt-motion=quiet]) .bt-timeline-mark[data-type=point]:is(:hover,:focus-visible,[aria-current=true])::before{scale:1.3}
@@ -51093,7 +51973,7 @@ var applicability = {
   unverified: "Result applicability unavailable",
   missing: "Result unavailable at this time"
 };
-var sourceNames2 = {
+var sourceNames3 = {
   "work-brief": "Work request",
   "work-item": "Work branch",
   "work-receipt": "Router receipt",
@@ -51131,7 +52011,7 @@ function RecordedSource({ record }) {
     "aria-label": t("Evidence source"),
     "data-history-source": source2?.kind ?? "unavailable"
   }, source2 ? [
-    (0, import_react119.createElement)("strong", { key: "kind" }, t(sourceNames2[source2.kind] ?? "Evidence source")),
+    (0, import_react119.createElement)("strong", { key: "kind" }, t(sourceNames3[source2.kind] ?? "Evidence source")),
     (0, import_react119.createElement)("time", { key: "time", dateTime: new Date(source2.at).toISOString() }, format2(source2.at)),
     source2.text ? (0, import_react119.createElement)("p", { key: "text" }, source2.text) : null,
     (0, import_react119.createElement)("code", { key: "id" }, source2.id)
@@ -51176,7 +52056,7 @@ function WorkHistoryFacts({ item, snapshot, selected, onSelect, onEvidence, reco
           "aria-current": selectedSource || void 0,
           onClick: (event) => onEvidence(item, source2, event.currentTarget)
         },
-        (0, import_react119.createElement)("span", null, t(isReport ? "Worker report" : sourceNames2[source2.kind] ?? "Evidence source")),
+        (0, import_react119.createElement)("span", null, t(isReport ? "Worker report" : sourceNames3[source2.kind] ?? "Evidence source")),
         (0, import_react119.createElement)("time", { dateTime: new Date(source2.at).toISOString() }, format2(source2.at))
       )
     );
@@ -51291,39 +52171,55 @@ var WORK_BOARD_CSS = `
   --bt-board-soft:var(--bt-surface-soft,var(--bt-sidebar));
   --bt-board-hover:var(--bt-surface-hover,var(--bt-hover));
   --bt-board-tint:var(--bt-accent-soft,var(--bt-active));
-  --bt-board-selected:color-mix(in srgb,var(--bt-accent) 7%,var(--bt-board-paper));
-  --bt-board-edge:color-mix(in srgb,var(--bt-ink) 14%,var(--bt-board-paper));
+  --bt-board-selected:color-mix(in srgb,var(--bt-accent) 9%,var(--bt-board-paper));
+  --bt-board-selection:inset 3px 0 var(--bt-accent);
+  --bt-board-edge:var(--bt-line-2);
   --bt-board-shadow:var(--bt-shadow-sm,var(--bt-card-shadow,none));
   flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;container:bt-board / inline-size;
   color:var(--bt-ink);background:var(--bt-main);font:400 var(--bt-font-body)/1.5 var(--bt-font)
 }
 .bt-work-board :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-work-board button.bt-soft{height:auto;white-space:normal;max-width:100%;min-height:34px;overflow-wrap:anywhere}
-.bt-work-toolbar{display:grid;grid-template-columns:minmax(0,1fr);flex:none;gap:12px;box-sizing:border-box;max-height:40%;overflow:auto;overscroll-behavior:contain;padding:16px var(--bt-board-gutter) 12px;background:var(--bt-main);border-bottom:1px solid var(--bt-line)}
-.bt-work-toolbar:has(+.bt-work-history-controls){padding-bottom:4px;border-bottom:0}
+.bt-work-toolbar{
+  display:grid;grid-template-columns:minmax(0,1fr);flex:none;gap:16px;box-sizing:border-box;
+  max-height:40%;overflow:auto;overscroll-behavior:contain;padding:20px var(--bt-board-gutter) 16px;
+  background:var(--bt-main);border-bottom:1px solid var(--bt-line)
+}
+.bt-work-toolbar:has(+.bt-work-history-controls){padding-bottom:8px;border-bottom:0}
+.bt-work-board .bt-work-history-controls{background:var(--bt-main)}
+.bt-work-board .bt-work-history-controls .bt-soft{border-color:transparent}
 .bt-board-heading,.bt-board-filters,.bt-board-footer,.bt-board-pager,.bt-board-row-actions,.bt-work-actions,.bt-board-empty-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .bt-board-heading h1{font-size:var(--bt-font-page);font-weight:600;line-height:1.3;margin:0 4px 0 0}
-.bt-board-modes{display:flex;flex-wrap:wrap;min-width:0;max-width:100%;box-sizing:border-box;gap:2px;padding:4px;background:var(--bt-board-soft);border-radius:var(--bt-radius-row);margin-inline-start:auto}
+.bt-board-modes{display:flex;flex-wrap:wrap;min-width:0;max-width:100%;gap:4px;margin-inline-start:auto}
 .bt-board-modes button,.bt-board-filters button,.bt-board-pager button{display:inline-flex;align-items:center;justify-content:center;gap:6px}
-.bt-board-modes button{flex:auto;min-height:34px;padding:4px 12px;font:500 var(--bt-font-body)/1.4 var(--bt-font);color:var(--bt-ink-2);border:0;background:transparent;border-radius:var(--bt-radius-input);cursor:pointer}
+.bt-board-modes button{
+  position:relative;flex:auto;min-height:36px;padding:4px 12px;font:500 var(--bt-font-body)/1.4 var(--bt-font);
+  color:var(--bt-ink-2);border:0;background:transparent;border-radius:var(--bt-radius-input);cursor:pointer
+}
+.bt-board-modes button::after{
+  content:'';position:absolute;inset:auto 12px 0;height:2px;background:var(--bt-accent);
+  border-radius:var(--bt-radius-pill);transform:scaleX(0);opacity:0
+}
 .bt-board-modes button:hover{color:var(--bt-ink);background:var(--bt-board-hover)}
-.bt-board-modes button[aria-pressed=true]{background:var(--bt-board-paper);box-shadow:var(--bt-board-shadow);color:var(--bt-accent-text)}
+.bt-board-modes button[aria-pressed=true]{color:var(--bt-accent-text)}
+.bt-board-modes button[aria-pressed=true]::after{transform:scaleX(1);opacity:1}
 .bt-board-select,.bt-board-search{display:flex;align-items:center;position:relative;min-width:0;max-width:100%;color:var(--bt-ink-2)}
-.bt-board-search>svg{position:absolute;pointer-events:none;width:16px;height:16px}
-.bt-board-search>svg{inset-inline-start:12px}
+.bt-board-search>svg{position:absolute;inset-inline-start:12px;pointer-events:none;width:16px;height:16px}
 .bt-board-search{flex:1 1 164px}
-.bt-work-toolbar :is(.bt-work-search,.bt-select){width:100%;height:36px;min-width:0;max-width:100%;background:var(--bt-board-paper);border-color:var(--bt-board-edge);font-size:var(--bt-font-body)}
-.bt-work-toolbar .bt-work-search{padding-inline-start:36px}
-.bt-work-toolbar .bt-select{padding-inline:12px 32px;cursor:pointer;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-.bt-work-toolbar :is(.bt-work-search,.bt-select):hover{border-color:var(--bt-control-edge)}
+.bt-board-select>.bt-choice{width:100%}
+.bt-work-toolbar :is(.bt-work-search,.bt-select){width:100%;height:36px;min-width:0;max-width:100%;background:var(--bt-board-soft);border-color:transparent;font-size:var(--bt-font-body)}
+.bt-work-toolbar .bt-work-search{padding-inline-start:36px;border:1px solid var(--bt-board-edge);background:var(--bt-board-paper)}
+.bt-work-toolbar .bt-select{justify-content:space-between;padding-inline:12px;cursor:pointer;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.bt-work-toolbar .bt-work-search:hover{border-color:var(--bt-control-edge)}
+.bt-work-toolbar .bt-select:hover{background:var(--bt-board-hover)}
 .bt-work-toolbar :is(.bt-work-search,.bt-select):focus{border-color:var(--bt-focus)}
 .bt-work-toolbar .bt-board-scope{background:transparent;border-color:transparent;padding-inline-start:8px;color:var(--bt-ink-2);font-weight:500}
 .bt-work-toolbar .bt-board-scope:hover{background:var(--bt-board-soft);color:var(--bt-ink);border-color:transparent}
 .bt-board-select:focus-within,.bt-board-search:focus-within{color:var(--bt-accent-text)}
 .bt-board-select[data-field=scope]{max-width:min(100%,240px)}
-.bt-board-select[data-field=filter]{flex:0 1 208px}
-.bt-board-select[data-field=sort]{flex:0 1 156px}
-.bt-board-filters .bt-soft{min-height:36px;padding-inline:10px;background:var(--bt-board-soft)}
+.bt-board-select[data-field=filter]{flex:0 1 184px}
+.bt-board-select[data-field=sort]{flex:0 1 144px}
+.bt-board-filters .bt-soft{min-height:36px;padding-inline:10px;background:var(--bt-board-soft);border-color:transparent}
 .bt-board-filters .bt-board-clear{color:var(--bt-ink-2);background:transparent}
 .bt-board-filters .bt-soft:hover{background:var(--bt-board-hover)}
 .bt-board-filters [aria-expanded=true],.bt-board-empty-actions .bt-soft:first-child,.bt-board-footer>.bt-soft{color:var(--bt-accent-text);background:var(--bt-board-tint)}
@@ -51340,16 +52236,16 @@ var WORK_BOARD_CSS = `
 .bt-board-empty-actions:empty,.bt-board-row-actions:empty,.bt-work-actions:empty,.bt-board-summary>:empty,.bt-work-board-item>ul:not(:has(li:not(:empty))),.bt-work-board-item>ul>li:empty{display:none}
 
 .bt-work-group{min-width:0}
-.bt-board-list{background:var(--bt-board-paper);border-radius:var(--bt-radius-card)}
+.bt-board-list{background:var(--bt-board-paper);border:1px solid var(--bt-line);border-radius:var(--bt-radius-card)}
 .bt-work-board-item{display:grid;align-items:start;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;padding:16px;overflow-wrap:anywhere;scroll-margin-block:8px}
 .bt-work-board-item>*{min-width:0}
-.bt-board-list .bt-work-board-item{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(156px,.57fr);column-gap:24px;padding:20px}
+.bt-board-list .bt-work-board-item{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(168px,.65fr);column-gap:24px;padding:16px 20px}
 .bt-board-list .bt-work-board-item:first-child{border-start-start-radius:inherit;border-start-end-radius:inherit}
 .bt-board-list .bt-work-board-item:last-child{border-end-start-radius:inherit;border-end-end-radius:inherit}
 .bt-board-list .bt-work-board-item+.bt-work-board-item{border-top:1px solid var(--bt-line)}
 .bt-board-list .bt-work-board-item:is(:has(.bt-board-row-actions:empty),:has(.bt-work-history-facts)){grid-template-columns:minmax(0,1fr) minmax(0,1.65fr)}
 .bt-board-list .bt-work-board-item:hover{background:color-mix(in srgb,var(--bt-board-hover) 45%,var(--bt-board-paper))}
-.bt-board-summary{display:grid;gap:6px}
+.bt-board-summary{display:grid;gap:4px}
 .bt-board-summary h3,.bt-work-group h2{margin:0;font-size:var(--bt-font-heading);font-weight:600;line-height:1.45;text-wrap:pretty}
 .bt-board-summary h3{order:-1}
 .bt-board-status,.bt-board-origin,.bt-board-facts time{font-size:var(--bt-font-small);color:var(--bt-ink-2);margin:0}
@@ -51360,14 +52256,16 @@ var WORK_BOARD_CSS = `
 .bt-board-status [data-mark=alert]{color:var(--bt-danger)}
 .bt-board-status [data-mark=waiting]{color:var(--bt-warn,var(--bt-ink-2))}
 .bt-board-status [data-mark=done]{color:var(--bt-green,var(--bt-accent-text))}
-.bt-board-facts{display:grid;grid-template-columns:fit-content(35%) minmax(0,1fr);gap:8px 16px;align-items:baseline;margin:0}
-.bt-board-facts dt{color:var(--bt-ink-2);font-size:13px}
+.bt-board-facts{display:grid;grid-template-columns:fit-content(35%) minmax(0,1fr);gap:6px 12px;align-items:baseline;margin:0}
+.bt-board-facts dt{color:var(--bt-ink-2);font-size:var(--bt-font-small)}
 .bt-board-facts dd{margin:0;white-space:pre-wrap}
-.bt-board-facts time{display:block;margin-top:2px;font-variant-numeric:tabular-nums}
+.bt-board-facts .bt-board-wait{color:var(--bt-warn);font-weight:500}
+.bt-board-facts time{display:inline-block;margin-inline-start:8px;font-variant-numeric:tabular-nums}
 .bt-board-row-actions,.bt-work-actions{align-items:flex-start;gap:4px}
-.bt-board-row-actions .bt-soft{background:transparent;color:var(--bt-ink-2);padding-inline:10px}
+.bt-board-row-actions .bt-soft{background:transparent;border-color:transparent;color:var(--bt-ink-2);padding-inline:8px;font-size:13px}
 .bt-board-row-actions .bt-soft:hover{background:var(--bt-board-hover);color:var(--bt-ink)}
-.bt-board-row-actions .bt-work-open,.bt-work-actions [aria-expanded=true],.bt-work-actions [type=submit]{background:var(--bt-board-tint);color:var(--bt-accent-text)}
+.bt-board-row-actions .bt-work-open{color:var(--bt-accent-text)}
+.bt-board-row-actions .bt-work-open[aria-expanded=true],.bt-work-actions [aria-expanded=true],.bt-work-actions [type=submit]{background:var(--bt-board-tint);color:var(--bt-accent-text)}
 .bt-work-stop .bt-soft:hover:enabled{color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 9%,transparent)}
 .bt-work-actions form{display:grid;gap:8px;flex-basis:100%;min-width:0;justify-items:start}
 .bt-work-actions label,.bt-work-actions textarea{box-sizing:border-box;width:100%;min-width:0}
@@ -51379,25 +52277,33 @@ var WORK_BOARD_CSS = `
 .bt-work-board-item>ul{list-style:none;padding:0 0 0 12px;border-inline-start:2px solid var(--bt-line-2);color:var(--bt-ink-2);font-size:13px;white-space:pre-wrap}
 .bt-work-board-item>ul>li+li{margin-top:4px}
 
-.bt-board-columns{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(272px,1fr);align-items:start;gap:16px}
-.bt-board-columns .bt-work-group{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:12px;--group-color:var(--bt-ink-3)}
+.bt-board-columns{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(252px,1fr);align-items:start;gap:12px}
+.bt-board-columns .bt-work-group{
+  display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:8px;--group-color:var(--bt-ink-3);
+  padding:8px;border-radius:var(--bt-radius-card);background:var(--bt-board-soft)
+}
 .bt-board-columns .bt-work-group:only-child{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
 .bt-board-columns .bt-work-group:only-child>.bt-work-board-item:only-of-type{grid-column:1/-1}
 .bt-board-columns [data-work-group=running]{--group-color:var(--bt-accent)}
 .bt-board-columns [data-work-group=waiting]{--group-color:var(--bt-warn,var(--bt-ink-2))}
 .bt-board-columns [data-work-group=review]{--group-color:var(--bt-green,var(--bt-accent))}
-.bt-board-columns h2{display:flex;align-items:center;gap:8px;grid-column:1/-1;padding:4px;min-width:0;overflow-wrap:anywhere}
+.bt-board-columns h2{display:flex;align-items:center;gap:8px;grid-column:1/-1;padding:4px 8px;min-width:0;overflow-wrap:anywhere}
 .bt-board-columns h2::before{background:var(--group-color);width:8px;height:8px}
-.bt-board-columns h2 span{font-weight:400;font-size:13px;font-variant-numeric:tabular-nums;color:var(--bt-ink-2)}
-.bt-board-columns .bt-work-board-item{container:bt-work-card / inline-size;grid-auto-columns:minmax(0,1.3fr);background:var(--bt-board-paper);border-radius:var(--bt-radius-card);box-shadow:var(--bt-board-shadow)}
-.bt-board-columns .bt-board-row-actions{border-block-start:1px solid var(--bt-line);padding-top:8px}
+.bt-board-columns h2 span{margin-inline-start:auto;font-weight:500;font-size:13px;font-variant-numeric:tabular-nums;color:var(--bt-ink-2)}
+.bt-board-columns .bt-work-board-item{
+  container:bt-work-card / inline-size;grid-auto-columns:minmax(0,1.3fr);padding:14px;gap:12px;
+  background:var(--bt-board-paper);border:1px solid var(--bt-line);border-radius:var(--bt-radius-row);box-shadow:var(--bt-card-shadow)
+}
+.bt-board-columns .bt-work-board-item:is(:hover,:focus-within){border-color:var(--bt-board-edge);box-shadow:var(--bt-board-shadow)}
+.bt-board-columns .bt-board-row-actions{border-block-start:1px solid var(--bt-line);padding-top:6px}
 .bt-board-columns .bt-board-facts{gap:8px 12px}
 @container bt-work-card (width >= 680px){
   .bt-board-columns .bt-board-summary{grid-column:1}
   .bt-board-columns :is(.bt-board-facts,.bt-work-history-facts){grid-column:2;grid-row:1}
   .bt-board-columns .bt-work-board-item>:is(.bt-board-row-actions,.bt-q-dock,.bt-question,.bt-main-questions,ul){grid-column:1 / span 2}
 }
-.bt-work-board .bt-work-board-item:is([data-selected=true],:has(.bt-work-open[aria-current=true])){background:var(--bt-board-selected);box-shadow:inset 3px 0 var(--bt-accent)}
+.bt-work-board .bt-work-board-item:is([data-selected=true],:has(.bt-work-open[aria-current=true])){background:var(--bt-board-selected);box-shadow:var(--bt-board-selection)}
+.bt-work-board-item[data-selected=true] .bt-board-summary h3{color:var(--bt-accent-text)}
 .bt-brief-item:has(.bt-work-open[aria-current=true]){background:var(--bt-active);box-shadow:inset 3px 0 var(--bt-accent)}
 .bt-board-footer{flex:none;padding:8px var(--bt-board-gutter);border-top:1px solid var(--bt-line);font-variant-numeric:tabular-nums;background:var(--bt-board-paper)}
 .bt-board-pager{margin-inline-start:auto}
@@ -51405,11 +52311,11 @@ var WORK_BOARD_CSS = `
 .bt-board-pager .bt-soft:hover:enabled{background:var(--bt-board-hover)}
 @container bt-work-card (width < 340px){
   .bt-board-columns .bt-board-facts{grid-template-columns:minmax(0,1fr);gap:2px}
-  .bt-board-columns .bt-board-facts dt{font-size:var(--bt-font-small)}
+  .bt-board-columns .bt-board-facts time{display:block;margin:2px 0 0}
   .bt-board-columns .bt-board-facts dd+dt{margin-top:6px}
 }
 @container bt-board (width < 900px){
-  .bt-board-list .bt-work-board-item{grid-template-columns:minmax(0,1fr) minmax(0,1.24fr);padding:16px;column-gap:16px}
+  .bt-board-list .bt-work-board-item{grid-template-columns:minmax(0,1fr) minmax(0,1.24fr);padding:14px 16px;gap:6px 16px}
   .bt-board-list .bt-board-row-actions{grid-column:1/-1}
   .bt-board-list .bt-work-actions{flex:1}
   .bt-work-toolbar{gap:8px;padding-block:12px}
@@ -51434,6 +52340,10 @@ var WORK_BOARD_CSS = `
 }
 @keyframes bt-work-reveal{from{opacity:0;translate:0 -3px}to{opacity:1;translate:0 0}}
 @media (prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-work-results>:is(.bt-board-list,.bt-board-columns,.bt-work-graph,.bt-timeline){animation:bt-surface-enter var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-board-modes button::after{transition:transform var(--bt-duration-base) var(--bt-ease-out),opacity var(--bt-duration-fast)}
+  body:not([data-bt-motion=quiet]) .bt-board-row-actions .bt-work-open svg:last-child{transition:translate var(--bt-duration-fast) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-board-row-actions .bt-work-open:is(:hover,:focus-visible) svg:last-child{translate:2px 0}
   body:not([data-bt-motion=quiet]) :is(.bt-board-more,.bt-history-evidence,.bt-history-source,.bt-work-actions form){animation:bt-work-reveal var(--bt-duration-enter,180ms) var(--bt-ease-out,ease-out)}
   body:not([data-bt-motion=quiet]) :is(.bt-board-filters [aria-expanded] svg:last-child,.bt-history-toggle svg,.bt-board-modes svg){transition:rotate var(--bt-duration-base,160ms) var(--bt-ease-out,ease-out),scale var(--bt-duration-base,160ms) var(--bt-ease-spring,ease-out)}
   body:not([data-bt-motion=quiet]) .bt-board-modes [aria-pressed=true] svg{scale:1.1}
@@ -51493,6 +52403,8 @@ function Facts({ item, status: status3 }) {
   return (0, import_react120.createElement)(
     "dl",
     { className: "bt-board-facts" },
+    wait ? (0, import_react120.createElement)("dt", null, t("Waiting for")) : null,
+    wait ? (0, import_react120.createElement)("dd", { className: "bt-board-wait" }, wait) : null,
     (0, import_react120.createElement)("dt", null, t("Latest evidence")),
     (0, import_react120.createElement)(
       "dd",
@@ -51500,8 +52412,6 @@ function Facts({ item, status: status3 }) {
       item.evidence || item.summary || t("Not recorded"),
       observed ? (0, import_react120.createElement)("time", { dateTime: observed.toISOString() }, observed.toLocaleString(dateLocale(), { dateStyle: "short", timeStyle: "short" })) : null
     ),
-    wait ? (0, import_react120.createElement)("dt", null, t("Waiting for")) : null,
-    wait ? (0, import_react120.createElement)("dd", null, wait) : null,
     (0, import_react120.createElement)("dt", null, t("Next step")),
     (0, import_react120.createElement)("dd", null, next),
     delivery ? (0, import_react120.createElement)("dt", null, t("Delivery")) : null,
@@ -51524,7 +52434,7 @@ function WorkRow({ item, plan, position, draft, execute, renderDetails, renderQu
       "data-ticket-id": item.ticketId,
       "data-work-item-id": item.id,
       "data-direction-version": item.directionVersion,
-      "data-selected": history && selected === item.id || void 0
+      "data-selected": selected === item.id || void 0
     },
     (0, import_react120.createElement)(
       "div",
@@ -51624,7 +52534,7 @@ function useBoardScroll(list, position, rows3, mode) {
       target.scrollIntoView?.({ block: "center", inline: "nearest" });
     } else if (switched) {
       const selected = frame.querySelector("[data-open-work][aria-current=true]");
-      const current = selected ?? anchor;
+      const current = selected ?? frame.querySelector("[data-work-item-id][data-selected=true]") ?? anchor;
       current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       rememberScroll(frame, position);
     } else {
@@ -52152,14 +53062,14 @@ function createWorkDetails({ view, call: call2, revoke, report, navigate, earlie
   function present2(reveal = false) {
     const state = view.getSnapshot();
     if (!active2 || !canRead(state)) return;
-    if (state.route !== "main" || state.settingsOpen || state.connection?.connected || state.binding.mainSessionMode === "product-history" || !state.binding.mainSessionId || sidebar?.mounted?.getSnapshot() !== state.binding.mainSessionId) {
+    if (state.route !== "main" || state.connection?.connected || state.binding.mainSessionMode === "product-history" || !state.binding.mainSessionId || sidebar?.mounted?.getSnapshot() !== state.binding.mainSessionId) {
       if (mode) {
         releaseTab();
         selection.set((snapshot) => ({ ...snapshot, native: false }));
       }
       return;
     }
-    if (!reveal && tab && !tab.visible) return;
+    if (state.settingsOpen || !reveal && tab && !tab.visible) return;
     const center = document.querySelector("[data-conversation-scroll]")?.clientWidth;
     const expanded = sidebar.isExpanded?.();
     if (expanded && center) minDockWidth = window.innerWidth + 600 - center;
@@ -55594,6 +56504,7 @@ function WorkDetailButton({ details, item }) {
   const position = (0, import_react129.useContext)(BoardPosition);
   if (!item.workItemId) return null;
   const expanded = selection?.target.workItemId === item.workItemId;
+  const review = item.reportId && item.status === "reported" && !item.resultReview?.restricted && !item.section;
   return (0, import_react129.createElement)(
     "button",
     {
@@ -55603,7 +56514,7 @@ function WorkDetailButton({ details, item }) {
       "aria-label": t("View details for {goal}", { goal: item.goal }),
       "aria-expanded": expanded,
       "aria-current": selected === item.workItemId ? "true" : void 0,
-      onClick: (event) => details.open(event.currentTarget, item, position)
+      onClick: (event) => details.open(event.currentTarget, review ? { ...item, section: "resultReview" } : item, position)
     },
     expanded && selection.pinned ? (0, import_react129.createElement)(PinMarkIcon) : null,
     t("Work details"),
@@ -55634,9 +56545,8 @@ function WorkSections({ selection, details }) {
   const accepted = detail.ticketId && detail.intake === "accepted";
   const controls = detail.ticketId || detail.intake === "routing" && !remote && canCommand;
   if (!controls) return null;
-  const panels = [
-    accepted && ["direction", t("Direction history"), (0, import_react129.createElement)(WorkDirection, { detail, call: call2, scope: scope2, readOnly: !canCommand, onRefresh: changedWork })],
-    ["control", t("Work controls"), (0, import_react129.createElement)(WorkControl, {
+  const execution = [
+    ["control", t("Work controls"), SlidersIcon, (0, import_react129.createElement)(WorkControl, {
       detail,
       call: call2,
       scope: scope2,
@@ -55647,8 +56557,11 @@ function WorkSections({ selection, details }) {
       onOpenDecision: details.openDecision,
       onOpenEvidence: (evidence) => details.showSection("resultReview", evidence)
     })],
-    accepted && ["migration", t("Execution Environment handoff"), (0, import_react129.createElement)(WorkMigration, { detail, call: call2, scope: scope2, canCommand, refresh: changedWork, revoke: revoked4 })],
-    accepted && ["resultReview", t("Result review"), (0, import_react129.createElement)(
+    accepted && ["direction", t("Direction history"), ClockIcon, (0, import_react129.createElement)(WorkDirection, { detail, call: call2, scope: scope2, readOnly: !canCommand, onRefresh: changedWork })],
+    accepted && ["migration", t("Execution Environment handoff"), SwitchIcon, (0, import_react129.createElement)(WorkMigration, { detail, call: call2, scope: scope2, canCommand, refresh: changedWork, revoke: revoked4 })]
+  ];
+  const results2 = [
+    accepted && ["resultReview", t("Result review"), CheckIcon, (0, import_react129.createElement)(
       "div",
       null,
       (0, import_react129.createElement)(
@@ -55675,11 +56588,12 @@ function WorkSections({ selection, details }) {
         onOpenWork: details.openWork
       }) : null
     )],
-    accepted && ["delivery", t("Delivery review"), (0, import_react129.createElement)(DeliveryReview, { detail, call: call2, scope: scope2, canCommand, onRevoked: revoked4 })]
+    accepted && ["delivery", t("Delivery review"), ArchiveIcon, (0, import_react129.createElement)(DeliveryReview, { detail, call: call2, scope: scope2, canCommand, onRevoked: revoked4 })]
   ];
+  const panels = workStatusMark(detail.status) === "done" ? results2.concat(execution) : execution.concat(results2);
   return (0, import_react129.createElement)("div", { className: "bt-detail-sections" }, panels.map((panel) => {
     if (!panel) return null;
-    const [key2, label2, contents] = panel;
+    const [key2, label2, Icon, contents] = panel;
     const expanded = section === key2;
     return (0, import_react129.createElement)(
       "div",
@@ -55689,7 +56603,7 @@ function WorkSections({ selection, details }) {
         "data-work-section": key2,
         "aria-expanded": expanded,
         onClick: () => details.showSection(key2)
-      }, label2, (0, import_react129.createElement)(ChevronRightIcon)),
+      }, (0, import_react129.createElement)(Icon), label2, (0, import_react129.createElement)(ChevronRightIcon)),
       expanded ? loading ? (0, import_react129.createElement)("p", { role: "status" }, t("Loading…")) : contents : null
     );
   }));
@@ -55721,10 +56635,11 @@ function WorkFacts2({ selection, details }) {
   return (0, import_react129.createElement)(
     "div",
     { className: "bt-detail-body", tabIndex: 0 },
-    (0, import_react129.createElement)("div", { className: "bt-detail-status" }, workStatusCopy(detail.status), directionVersion ? (0, import_react129.createElement)("span", null, t("Direction v{version}", { version: directionVersion })) : null),
     (0, import_react129.createElement)("h2", null, detail.goal || t("Work item")),
+    (0, import_react129.createElement)("div", { className: "bt-detail-status", "data-mark": workStatusMark(detail.status) }, workStatusCopy(detail.status), directionVersion ? (0, import_react129.createElement)("span", null, t("Direction v{version}", { version: directionVersion })) : null),
     detail.intake === "missing" ? (0, import_react129.createElement)("p", null, t("Work receipt unavailable.")) : null,
     detail.reason ? (0, import_react129.createElement)("p", null, hostText(detail.reason)) : null,
+    detail.nextStep ? (0, import_react129.createElement)("dl", { className: "bt-detail-next" }, fact2("Next step", hostText(detail.nextStep))) : null,
     detail.adjustmentOrigin && details.openWork ? (0, import_react129.createElement)(
       "button",
       {
@@ -55740,15 +56655,14 @@ function WorkFacts2({ selection, details }) {
     (0, import_react129.createElement)(WorkSections, { selection, details }),
     (0, import_react129.createElement)(
       "dl",
-      null,
+      { className: "bt-detail-facts" },
+      fact2("Acceptance criteria", detail.acceptanceCriteria),
       fact2("Work brief", detail.briefGoal),
       fact2("Current direction", direction4?.text || (directionVersion === 1 ? t("Original requirements") : null)),
       fact2("Constraints", detail.constraints),
-      fact2("Acceptance criteria", detail.acceptanceCriteria),
       fact2("Execution by", actor),
       fact2("Execution location", place.filter(Boolean).join(" · ")),
-      project ? fact2("Original project", [project.workspaceName, project.projectName].filter(Boolean).join(" / ")) : null,
-      fact2("Next step", detail.nextStep && hostText(detail.nextStep))
+      project ? fact2("Original project", [project.workspaceName, project.projectName].filter(Boolean).join(" / ")) : null
     ),
     detail.ticketId && details.openSource ? (0, import_react129.createElement)("button", {
       type: "button",
@@ -55921,31 +56835,47 @@ function installWorkDetails(ctx, details) {
   };
 }
 var WORK_DETAIL_CSS = WORK_DIRECTION_CSS + WORK_CONTROL_CSS + DELIVERY_REVIEW_CSS + RESULT_REVIEW_CSS + RESULT_PREVIEW_CSS + RESULT_ADJUSTMENT_CSS + `
-.bt-detail-sections{margin:12px 0;min-width:0;overflow-wrap:anywhere}
-.bt-detail-sections>div{border-top:1px solid var(--bt-line)}
-.bt-detail-sections>div>button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;margin-block:4px;padding:10px 8px;background:transparent;border:0;border-radius:var(--bt-radius-input);color:var(--bt-ink);font:550 var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);text-align:start;cursor:pointer;transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast)}
+.bt-detail-sections{margin:16px 0;min-width:0;padding-top:8px;border-top:1px solid var(--bt-line);overflow-wrap:anywhere}
+.bt-detail-sections>div>button{
+  display:flex;width:100%;align-items:center;gap:8px;margin-block:4px;padding:10px 8px;
+  background:transparent;border:0;border-radius:var(--bt-radius-input);color:var(--bt-ink);
+  font:500 var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);text-align:start;cursor:pointer;
+  transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast)
+}
 .bt-detail-sections>div>button:hover{background:var(--bt-surface-soft)}
-.bt-detail-sections>div>button[aria-expanded=true]{color:var(--bt-accent-text)}
-.bt-detail-sections>div>button[aria-expanded=true]+*{animation:bt-surface-enter var(--bt-duration-base) var(--bt-ease-out)}
-.bt-detail-sections>div>button[aria-expanded=true] svg{transform:rotate(90deg)}
-.bt-detail-sections>div>button svg{width:15px;height:15px;flex-shrink:0;transition:transform var(--bt-duration-enter) var(--bt-ease-spring)}
+.bt-detail-sections>div>button svg{width:16px;height:16px;flex:none;color:var(--bt-ink-2)}
+.bt-detail-sections>div>button svg:last-child{margin-inline-start:auto}
+.bt-detail-sections>div>button[aria-expanded=true]{background:var(--bt-surface-soft);font-weight:600}
+.bt-detail-sections>div>button[aria-expanded=true] svg{color:var(--bt-accent-text)}
+.bt-detail-sections>div>button[aria-expanded=true] svg:last-child{transform:rotate(90deg)}
 .bt-detail-frame{position:relative;display:flex;min-width:0;min-height:0;height:100%;container:bt-detail-frame / inline-size}
 .bt-detail-frame>.bt-workbench-panel{flex:1 1 0;min-width:0}
 .bt-detail-column{position:relative;flex:none;width:min(var(--bt-detail-width),100% - 600px);height:100%;min-width:300px;max-width:480px;box-sizing:border-box;border-inline-start:1px solid var(--bt-line-2);background:var(--bt-main)}
 .bt-detail-resize{position:absolute;left:-5px;top:0;bottom:0;width:10px;touch-action:none;cursor:col-resize;z-index:1}
 .bt-detail-resize:is(:hover,:focus-visible)::after{content:'';display:block;width:2px;height:100%;margin-inline:auto;background:var(--bt-focus)}
-.bt-work-detail{display:flex;flex-direction:column;min-height:0;min-width:0;height:100%;width:100%;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-surface-raised);overflow-wrap:anywhere;animation:bt-detail-in var(--bt-duration-enter) var(--bt-ease-out)}
-.bt-work-detail>header{display:flex;align-items:center;gap:4px;min-height:54px;flex:none;padding-inline:18px 10px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
-.bt-work-detail h1,.bt-work-detail h2{margin:0;line-height:1.4;font-size:16px;font-weight:600}
-.bt-work-detail h1{flex:1;outline:none}.bt-work-detail h2{margin-block:8px 16px;white-space:pre-wrap}
+.bt-work-detail{display:flex;flex-direction:column;min-height:0;min-width:0;height:100%;width:100%;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-surface-raised);overflow-wrap:anywhere}
+.bt-work-detail>header{display:flex;align-items:center;gap:4px;min-height:52px;flex:none;padding-inline:20px 12px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
+.bt-work-detail h1,.bt-work-detail h2{margin:0;line-height:1.4;font-size:var(--bt-font-heading);font-weight:600}
+.bt-work-detail h1{flex:1;outline:none}
+.bt-work-detail h2{font-size:var(--bt-font-title);white-space:pre-wrap}
 .bt-work-detail>header button{display:grid;place-items:center;color:var(--bt-ink-2);background:transparent;min-width:32px;height:32px;border:0;cursor:pointer;border-radius:var(--bt-radius-input);transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast)}
 .bt-work-detail>header button:hover{color:var(--bt-ink);background:var(--bt-hover)}
 .bt-work-detail>header button[aria-pressed=true],.bt-work-open[aria-expanded=true]{background:var(--bt-active);color:var(--bt-accent-text)}
-.bt-detail-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px;flex:1;scrollbar-gutter:stable}
-.bt-detail-body>dl{display:grid;gap:16px;margin:0;padding-block:16px;border-block:1px solid var(--bt-line)}
+.bt-detail-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:20px;flex:1;scrollbar-width:thin;scroll-padding-block:16px}
+.bt-detail-facts{display:grid;gap:16px;margin:0;padding-block:16px;border-block:1px solid var(--bt-line)}
+.bt-detail-next{margin:16px 0 0}
+.bt-detail-next>div{display:flex;align-items:baseline;gap:12px}
+.bt-detail-next dt{flex:none;max-width:40%}
+.bt-detail-body>.bt-detail-next dd{margin:0}
 .bt-detail-body>dl dt,.bt-detail-note,.bt-detail-body>p{color:var(--bt-ink-2);font-size:13px;line-height:20px}
 .bt-detail-note{padding:8px 16px;margin:0;background:var(--bt-sidebar)}
-.bt-detail-body>dl dd{margin:4px 0 0;white-space:pre-wrap}.bt-detail-status{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;font-weight:500;color:var(--bt-accent-text)}
+.bt-detail-body>dl dd{margin:4px 0 0;white-space:pre-wrap}
+.bt-detail-status{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:var(--bt-font-small);font-weight:500;color:var(--bt-accent-text)}
+.bt-detail-status::before{content:'';width:6px;height:6px;border-radius:var(--bt-radius-round);background:currentColor}
+.bt-detail-status[data-mark=done]{color:var(--bt-green)}
+.bt-detail-status[data-mark=idle]{color:var(--bt-ink-2)}
+.bt-detail-status[data-mark=alert]{color:var(--bt-danger)}
+.bt-detail-status[data-mark=waiting]{color:var(--bt-warn)}
 .bt-detail-status span{margin-inline-start:auto;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-detail-body summary{cursor:pointer;font-size:13px;color:var(--bt-ink-2);padding-block:8px}
 .bt-detail-body pre{white-space:pre-wrap;font-size:12px}.bt-detail-body .bt-detail-original{margin-top:12px}
@@ -55955,8 +56885,11 @@ var WORK_DETAIL_CSS = WORK_DIRECTION_CSS + WORK_CONTROL_CSS + DELIVERY_REVIEW_CS
 @container bt-detail-frame (width < 900px){.bt-detail-column{position:absolute;inset:0 0 0 auto;width:var(--bt-detail-width);z-index:40;box-shadow:var(--bt-glass-shadow)}}
 @media(max-width:1279.98px){.bt-detail-column{position:absolute;inset:0 0 0 auto;width:var(--bt-detail-width);z-index:40;box-shadow:var(--bt-glass-shadow)}}
 @keyframes bt-detail-in{from{opacity:0;translate:12px 0}}
-body[data-bt-motion=quiet] .bt-work-detail{animation:none}
-@media(prefers-reduced-motion:reduce){.bt-work-detail{animation:none}}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-work-detail{animation:bt-detail-in var(--bt-duration-enter) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) [data-work-section] svg:last-child{transition:transform var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) [data-work-section][aria-expanded=true]+*{animation:bt-surface-enter var(--bt-duration-base) var(--bt-ease-out)}
+}
 `;
 
 // src/client/product-browser-import.js
@@ -59007,7 +59940,7 @@ var PRODUCT_SETTINGS_CSS = `
 .bt-ps-page > .bt-settings-scroll { min-height: 0; padding: 4px 24px 24px; gap: var(--bt-ps-gap); }
 :is(.bt-ps-page, .bt-superagent-settings) .bt-settings-scroll { container: bt-settings-content / inline-size; }
 .bt-superagent-settings .bt-settings-scroll { background: var(--bt-main); }
-.bt-set-part-body, .bt-set-effective { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.bt-set-part-body, .bt-set-effective { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
 .bt-set-part-body[hidden], .bt-set-palette .bt-set-search-list[hidden] { display: none; }
 .bt-set-part-body > .bt-ps-description, .bt-set-effective > .bt-ps-description { margin: 0; }
 .bt-set-effective { gap: 4px; }
@@ -59027,28 +59960,36 @@ var PRODUCT_SETTINGS_CSS = `
 
 .bt-ps-content { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--bt-ps-gap); min-width: 0; }
 .bt-ps-section, .bt-ps-content { font-size: var(--bt-ps-text); line-height: var(--bt-line-body); }
-.bt-ps-section { display: flex; flex-direction: column; gap: 8px; }
+.bt-ps-section { display: flex; flex-direction: column; gap: 4px; }
 .bt-ps-section > h3, .bt-set-part .bt-set-section > h3 {
   margin: 0; padding: 0; font-size: var(--bt-font-heading); line-height: var(--bt-line-control); font-weight: 600; color: var(--bt-ink);
 }
-.bt-set-part .bt-set-section:not(.bt-ps-section) > h3 { margin-bottom: 8px; }
-.bt-set-section:not(.bt-ps-section) > .bt-set-card + .bt-set-card { margin-block-start: 16px; }
+.bt-set-part .bt-set-section:not(.bt-ps-section) > h3 { margin-bottom: 4px; }
+.bt-set-section:not(.bt-ps-section) > .bt-set-card + .bt-set-card { margin-block-start: var(--bt-ps-gap); }
 .bt-ps-hint, .bt-ps-description, .bt-set-part .bt-set-hint {
   font-size: var(--bt-ps-small); line-height: 19px; color: var(--bt-ink-2); overflow-wrap: anywhere;
 }
 .bt-superagent-settings :where(details > summary) { min-height: 28px; cursor: pointer; }
 .bt-ps-section > .bt-ps-description { margin: 0 0 4px; }
-.bt-ps-section > h3 + .bt-ps-description { margin-top: -4px; }
-.bt-ps-card, .bt-set-part .bt-set-card {
+.bt-ps-card {
   min-width: 0; background: var(--bt-surface-raised); border: 1px solid var(--bt-line);
   border-radius: var(--bt-ps-radius-card); box-shadow: var(--bt-card-shadow);
 }
-.bt-set-part .bt-set-card .bt-set-card { background: var(--bt-surface-soft); border-radius: var(--bt-ps-radius-control); box-shadow: none; }
-.bt-ps-card > :not(.bt-set-row, .bt-ps-empty, .bt-ps-details, .bt-ps-notice) { padding: 12px 16px; }
+/* The settings sheet groups rows by whitespace. Independent role editors and
+   cards rendered outside the sheet still need their own edges. */
+.bt-set-part .bt-set-section:not(:where(.bt-role-editor *)) > .bt-set-card {
+  --bt-ps-inset: 0px;
+  background: none; border: 0; border-radius: var(--bt-radius-none); box-shadow: none;
+}
+.bt-ps-card > :not(.bt-set-row, .bt-ps-empty, .bt-ps-details, .bt-ps-notice) { padding: 12px var(--bt-ps-inset, 16px); }
 .bt-ps-card > p { margin: 0; }
-.bt-ps-card > button.bt-soft { margin: 8px 16px; align-self: flex-start; padding: 4px 12px; }
-.bt-ps-row.bt-set-row, .bt-set-part .bt-set-row { gap: 16px; min-height: 52px; padding: 12px 16px; line-height: 20px; overflow-wrap: anywhere; }
-.bt-set-part .bt-set-copy { gap: 4px; }
+.bt-ps-card > button.bt-soft { margin: 8px var(--bt-ps-inset, 16px); align-self: flex-start; padding: 4px 12px; }
+.bt-ps-row.bt-set-row, .bt-set-part .bt-set-row {
+  gap: 16px; min-height: 48px; padding: 8px var(--bt-ps-inset, 16px);
+  line-height: var(--bt-line-body); overflow-wrap: anywhere;
+}
+.bt-set-part .bt-set-copy { gap: 2px; }
+.bt-set-part .bt-set-section:not(:where(.bt-role-editor *)) > .bt-set-card > .bt-set-row { border-radius: var(--bt-radius-none); }
 .bt-set-part .bt-set-row:has(:focus-visible) { background: color-mix(in srgb, var(--bt-accent-soft) 35%, transparent); }
 .bt-ps-row.bt-ps-stack { align-items: stretch; flex-direction: column; gap: 8px; }
 .bt-ps-label { font-weight: 500; color: var(--bt-ink); }
@@ -59119,7 +60060,7 @@ var PRODUCT_SETTINGS_CSS = `
 .bt-ps-notice-copy strong { display: block; font-size: var(--bt-ps-text); line-height: 20px; font-weight: 600; }
 .bt-ps-notice-copy strong + .bt-ps-description { margin-top: 4px; }
 .bt-ps-details { margin: 0; }
-.bt-ps-detail { display: flex; align-items: baseline; gap: 12px; padding: 12px 16px; font-size: var(--bt-ps-text); line-height: 20px; overflow-wrap: anywhere; }
+.bt-ps-detail { display: flex; align-items: baseline; gap: 12px; padding: 12px var(--bt-ps-inset, 16px); font-size: var(--bt-ps-text); line-height: 20px; overflow-wrap: anywhere; }
 .bt-ps-detail + .bt-ps-detail { border-top: 1px solid var(--bt-line); }
 .bt-ps-detail dt { flex: 1; min-width: 0; }
 .bt-ps-detail dd { margin: 0; max-width: 70%; text-align: end; font-size: var(--bt-ps-small); line-height: 20px; color: var(--bt-ink-2); }
@@ -59130,7 +60071,10 @@ var PRODUCT_SETTINGS_CSS = `
 .bt-superagent-settings .bt-set-part :is(.bt-set-copy, .bt-set-control, .bt-ps-detail dd, .bt-main-settings-route) {
   min-width: 0; width: 100%; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
 }
-.bt-superagent-settings .bt-set-part .bt-set-control { flex-wrap: wrap; justify-content: flex-start; }
+.bt-superagent-settings .bt-set-part .bt-set-control { flex-wrap: wrap; justify-content: flex-end; }
+.bt-superagent-settings .bt-set-part .bt-set-control > .bt-choice:only-child { max-width: min(100%, 320px); }
+.bt-superagent-settings .bt-set-part .bt-ps-stack .bt-set-control { justify-content: flex-start; }
+.bt-superagent-settings .bt-set-part .bt-ps-stack .bt-set-control > .bt-choice:only-child { max-width: 100%; }
 .bt-superagent-settings .bt-set-control > :is(input:not([type=checkbox], [type=radio], [type=color]), textarea, select) {
   box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; min-height: 36px;
 }
@@ -59138,14 +60082,21 @@ var PRODUCT_SETTINGS_CSS = `
 .bt-superagent-settings .bt-set-part :is(.bt-set-section, .bt-set-card, .bt-ps-section, .bt-ps-content, fieldset, form) { box-sizing: border-box; min-width: 0; max-width: 100%; }
 .bt-superagent-settings .bt-set-part :is(pre, .bt-table-scroll) { max-width: 100%; overflow: auto; }
 .bt-superagent-settings .bt-set-part :is(code, .bt-set-hint, .bt-ps-description) { overflow-wrap: anywhere; white-space: pre-wrap; }
-.bt-superagent-settings .bt-set-part .bt-ps-detail dd { text-align: start; }
+.bt-superagent-settings .bt-set-part .bt-set-control > a { color: var(--bt-accent-text); text-underline-offset: 3px; }
+.bt-superagent-settings .bt-set-part .bt-choice-trigger {
+  background: var(--bt-surface-soft); border: 1px solid var(--bt-line); padding-inline: 12px 10px;
+}
+.bt-superagent-settings .bt-set-part .bt-choice-trigger:enabled:hover { background: var(--bt-surface-hover); }
+.bt-superagent-settings .bt-set-part .bt-choice-trigger[aria-expanded=true] {
+  background: var(--bt-active); border-color: var(--bt-focus);
+}
 .bt-superagent-settings .bt-settings-save { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding-block: 12px; border-top: 1px solid var(--bt-line); }
 .bt-settings-save [role=status] { margin-inline-end: auto; color: var(--bt-ink-2); font-size: var(--bt-ps-small); }
 .bt-superagent-settings button:is(.bt-soft, .bt-send, .bt-primary, .bt-bs-danger) {
   --bt-button-bg: var(--bt-surface-soft);
   --bt-button-hover: var(--bt-surface-hover);
   --bt-button-pressed: var(--bt-surface-pressed);
-  box-sizing: border-box; min-height: 36px; height: auto; max-width: 100%; padding: 6px 12px;
+  box-sizing: border-box; min-height: 34px; height: auto; max-width: 100%; padding: 6px 12px;
   font: 500 var(--bt-font-control)/var(--bt-line-heading) var(--bt-font); white-space: normal; overflow-wrap: anywhere;
   border: 1px solid var(--bt-line-2); border-radius: var(--bt-ps-radius-control); cursor: pointer;
   background: var(--bt-button-bg); color: var(--bt-ink);
@@ -59164,10 +60115,10 @@ var PRODUCT_SETTINGS_CSS = `
   color: var(--bt-danger); border-color: color-mix(in srgb, var(--bt-danger) 40%, transparent);
 }
 .bt-superagent-settings button:is(.bt-soft, .bt-send, .bt-primary, .bt-bs-danger):enabled:not([aria-disabled=true], [aria-busy=true]):hover {
-  background: var(--bt-button-hover); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
+  background: var(--bt-button-hover);
 }
 .bt-superagent-settings button:is(.bt-soft, .bt-send, .bt-primary, .bt-bs-danger):enabled:not([aria-disabled=true], [aria-busy=true]):active {
-  background: var(--bt-button-pressed); box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 32%, transparent);
+  background: var(--bt-button-pressed);
 }
 .bt-superagent-settings button:is(.bt-soft, .bt-send, .bt-primary, .bt-bs-danger):is(:disabled, [aria-disabled=true]) {
   background: var(--bt-surface-soft); color: var(--bt-ink-2); border-color: var(--bt-line); cursor: not-allowed; opacity: 1;
@@ -59184,7 +60135,7 @@ var PRODUCT_SETTINGS_CSS = `
   flex: 1 1 auto; min-height: 32px; height: auto; padding: 4px 10px; line-height: var(--bt-line-heading);
 }
 .bt-superagent-settings .bt-seg button:enabled:hover { color: var(--bt-ink); background: var(--bt-surface-hover); }
-.bt-superagent-settings .bt-seg button[aria-pressed=true] { color: var(--bt-accent-text); font-weight: 600; }
+.bt-superagent-settings .bt-seg button[aria-pressed=true] { color: var(--bt-ink); font-weight: 500; }
 .bt-superagent-settings .bt-seg button:enabled:active { background: var(--bt-surface-pressed); }
 .bt-superagent-settings .bt-soft[aria-pressed=true]:enabled {
   --bt-button-bg: var(--bt-active); border-color: var(--bt-focus); color: var(--bt-accent-text); font-weight: 600;
@@ -59211,6 +60162,9 @@ var PRODUCT_SETTINGS_CSS = `
 @keyframes bt-settings-busy { to { rotate: 1turn; } }
 @container bt-settings-content (width < 640px) {
   .bt-superagent-settings .bt-set-part :is(.bt-set-row:has(> .bt-set-copy):has(> .bt-set-control), .bt-ps-detail) { grid-template-columns: minmax(0, 1fr); }
+  .bt-superagent-settings .bt-set-part .bt-set-control { justify-content: flex-start; }
+  .bt-superagent-settings .bt-set-part .bt-set-control > .bt-choice:only-child { max-width: 100%; }
+  .bt-superagent-settings .bt-set-part .bt-ps-detail dd { text-align: start; }
   .bt-superagent-settings .bt-main-settings-use { grid-template-columns: auto minmax(0, 1fr); }
   .bt-superagent-settings .bt-main-settings-use :is(time, .bt-main-settings-use-session) { grid-column: 1 / -1; }
   .bt-ps-row.bt-set-row { align-items: stretch; flex-direction: column; gap: 8px; }
@@ -59225,10 +60179,10 @@ var PRODUCT_SETTINGS_CSS = `
   body:not([data-bt-motion=quiet]) .bt-set-part .bt-set-row,
   body:not([data-bt-motion=quiet]) .bt-ps-control > .bt-switch { transition: background-color var(--bt-duration-fast); }
   body:not([data-bt-motion=quiet]) .bt-ps-control .bt-switch-knob {
-    transition: transform var(--bt-duration-base) var(--bt-ease-spring), width var(--bt-duration-fast) var(--bt-ease-out);
+    transition: transform var(--bt-duration-base) var(--bt-ease-spring);
   }
-  body:not([data-bt-motion=quiet]) .bt-ps-control > .bt-switch:active:not(:disabled) .bt-switch-knob { width: 20px; }
-  body:not([data-bt-motion=quiet]) .bt-ps-control > .bt-switch[aria-checked=true]:active:not(:disabled) .bt-switch-knob { transform: translateX(12px); }
+  body:not([data-bt-motion=quiet]) .bt-ps-control > .bt-switch:active:not(:disabled) .bt-switch-knob { transform: translateX(2px) scaleX(1.25); }
+  body:not([data-bt-motion=quiet]) .bt-ps-control > .bt-switch[aria-checked=true]:active:not(:disabled) .bt-switch-knob { transform: translateX(14px) scaleX(1.25); }
   @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
     body:not([data-bt-motion=quiet]) .bt-set-part details::details-content {
       interpolate-size: allow-keywords; block-size: 0; overflow: clip; opacity: 0;
@@ -61691,7 +62645,8 @@ function ProviderRow(props) {
         "span",
         { className: "bt-set-control" },
         (0, import_react143.createElement)(UsedBy, { roles: users }),
-        state ? (0, import_react143.createElement)("span", { className: "bt-provider-state", "data-state": state[0] }, state[1]) : null
+        state ? (0, import_react143.createElement)("span", { className: "bt-provider-state", "data-state": state[0] }, state[1]) : null,
+        (0, import_react143.createElement)(ChevronDownIcon, { className: "bt-provider-chevron" })
       )
     ),
     open && (0, import_react143.createElement)(
@@ -62210,33 +63165,37 @@ ${PLAN_SETTINGS_CSS}
 .bt-pv-page .bt-la-sec-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .bt-pv-uses{overflow-wrap:anywhere;display:grid;gap:4px}
 
-.bt-provider-settings{gap:20px}
+.bt-provider-settings{gap:var(--bt-ps-gap)}
 .bt-provider-controls{min-width:0;margin:0;padding:0;border:0}
 .bt-provider-settings :is(button,input,select,summary):focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
-.bt-provider-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 4px}
-.bt-provider-section-head>h3{margin:0;font-size:13px;line-height:18px;font-weight:600}
+.bt-provider-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.bt-provider-section-head>h3{margin:0;font-size:var(--bt-font-heading);line-height:var(--bt-line-control);font-weight:600}
+.bt-provider-section .bt-ps-card>.bt-provider{padding:0}
 .bt-provider{border-top:.5px solid var(--bt-line)}
 .bt-provider:first-of-type{border-top:0}
-.bt-provider-summary{width:100%}
+.bt-provider-summary{width:100%;cursor:pointer}
+.bt-provider-chevron{flex:none;color:var(--bt-ink-2)}
+.bt-provider-summary[aria-expanded=true] .bt-provider-chevron{transform:rotate(180deg);color:var(--bt-accent-text)}
+.bt-provider-summary .bt-set-control{gap:12px}
 .bt-provider-title{display:flex;align-items:center;gap:8px;min-width:0;font-weight:500}
 .bt-provider .bt-set-hint[data-error]{color:var(--bt-danger)}
 .bt-provider-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
 .bt-provider-state::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--bt-ink-3)}
 .bt-provider-state[data-state=set]::before{background:var(--bt-green)}
-.bt-provider-edit{padding:0 16px 14px;display:flex;flex-direction:column;gap:12px;background:color-mix(in srgb,var(--bt-hover) 35%,transparent)}
+.bt-provider-edit{padding:8px 0 16px;display:flex;flex-direction:column;gap:12px}
 .bt-provider-route,.bt-provider-destination{overflow-wrap:anywhere;color:var(--bt-ink);font-size:var(--bt-ps-caption);line-height:16px}
 .bt-provider-route{display:grid;gap:4px}
 .bt-provider-settings .bt-secret-edit-block{display:flex;flex-direction:column;gap:6px;min-width:0}
 .bt-provider-settings [data-key-idle]:not(:focus-within) .bt-provider-destination{display:none}
 .bt-provider-check{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .bt-provider-check .bt-choice{min-width:0;max-width:100%;flex:1 1 180px}
-.bt-provider-role{padding:1px 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:18px}
+.bt-provider-role{color:var(--bt-ink-2);font-size:var(--bt-ps-small);line-height:18px;overflow-wrap:anywhere}
 .bt-provider-key-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bt-provider-key-row .bt-secret-field{flex:1 1 260px;min-width:0;display:flex;align-items:center;gap:8px;min-height:32px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:var(--bt-radius-input);background:var(--bt-card)}
 .bt-provider-key-row .bt-secret-input{border:0;padding:0;background:none}
 .bt-provider-models{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .bt-provider-models .bt-tag{max-width:220px}
-.bt-provider-models-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-provider-models-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .bt-provider-add{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border-top:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-hover) 35%,transparent);animation:bt-page-up ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards}
 .bt-provider-add>.bt-seg{align-self:flex-start}
 .bt-provider-add .bt-seg button{flex:none;padding:0 14px;white-space:nowrap}
@@ -62258,6 +63217,10 @@ ${PLAN_SETTINGS_CSS}
 .bt-provider-actions .bt-set-hint{margin-right:auto}
 body[data-bt-motion=quiet] .bt-provider-add{animation:none}
 @media(prefers-reduced-motion:reduce){.bt-provider-add{animation:none}}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-provider-chevron{transition:transform var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-provider-edit{animation:bt-settings-enter var(--bt-duration-enter) var(--bt-ease-out)}
+}
 `;
 
 // src/client/product.js
@@ -62271,7 +63234,7 @@ var modelRoute = (ref) => {
 var focusMainInput = () => document.getElementById("main-message")?.focus();
 var focusAvailable = (element) => {
   if (!element?.isConnected || element.matches(":disabled") || element.closest("[hidden], [inert]")) return false;
-  element.focus();
+  element.focus({ preventScroll: true });
   return element.ownerDocument.activeElement === element;
 };
 var returnTo = (trigger) => {
@@ -62359,7 +63322,6 @@ function applyProduct(ctx) {
   const useView = () => (0, import_react144.useSyncExternalStore)(view.subscribe, view.getSnapshot);
   ctx.effect(() => ctx.on?.("locale/change", () => view.set((current) => ({ ...current }))), "superagent: update interface language");
   let settingsTrigger;
-  let settingsOrigin;
   let guideAction;
   let restoreSettingsDrawer;
   const settingsLeaveRequest = { current: null };
@@ -63983,8 +64945,9 @@ function applyProduct(ctx) {
       window.speechSynthesis?.cancel();
     }, [composerOnly, input]);
     (0, import_react144.useEffect)(() => {
+      if (state.settingsOpen) return;
       const acknowledge = () => {
-        if (!document.hasFocus() || document.visibilityState === "hidden") return;
+        if (!document.hasFocus() || document.visibilityState === "hidden" || view.getSnapshot().settingsOpen) return;
         view.set((current) => {
           const readReplyId = current.messages.findLast((message) => message.role === "main")?.id ?? null;
           return current.readReplyId === readReplyId ? current : { ...current, readReplyId };
@@ -63997,7 +64960,7 @@ function applyProduct(ctx) {
         window.removeEventListener("focus", acknowledge);
         document.removeEventListener("visibilitychange", acknowledge);
       };
-    }, []);
+    }, [state.settingsOpen]);
     const scroll = (0, import_react144.useRef)(null);
     const follow = (0, import_react144.useRef)(true);
     const restoreHeight = (0, import_react144.useRef)(null);
@@ -64107,7 +65070,7 @@ function applyProduct(ctx) {
     const statuses6 = (0, import_react144.useSyncExternalStore)(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents);
     const status3 = statuses6?.get(state.binding?.mainSessionId);
     const historyReady = composerOnly ? emptyNativeMain(session, sessionEvents, state.binding?.mainSessionId) : !nativeSession || usesProductHistory(state);
-    const showWelcome = input && historyReady && emptyMainHistory(state) && !degraded && !state.modelSettingsError && !status3?.pendingInteraction && !status3?.running && !compose.error && !compose.lastAccepted && !compose.receipts.length && state.surface === "product" && state.route === "main" && !state.settingsOpen && !state.connectOpen && !state.signInOpen;
+    const showWelcome = input && historyReady && emptyMainHistory(state) && !degraded && !state.modelSettingsError && !status3?.pendingInteraction && !status3?.running && !compose.error && !compose.lastAccepted && !compose.receipts.length && state.surface === "product" && state.route === "main" && !state.connectOpen && !state.signInOpen;
     const blank5 = showWelcome ? (0, import_react144.createElement)(MainWelcome, {
       key: "blank:" + input.key,
       input,
@@ -65102,10 +66065,14 @@ function applyProduct(ctx) {
       ) : null,
       (0, import_react144.createElement)(RoleEditors, {
         snapshot,
+        base,
         draft,
         modelOptions,
         efforts,
         saving,
+        instanceId: binding2.instanceId,
+        call: productCall,
+        remote,
         mainModelField,
         updateModel,
         updateEffort,
@@ -65594,7 +66561,6 @@ function applyProduct(ctx) {
   function ProductSurface() {
     const state = useView();
     if (!ctx.layout?.selectPanel) {
-      if (state.settingsOpen) return (0, import_react144.createElement)(SettingsPanel);
       if (state.route === "health") return (0, import_react144.createElement)(HealthPage);
       if (state.route === "work" || state.route === "collaboration") return (0, import_react144.createElement)(WorkPage);
       if (state.route !== "main") return (0, import_react144.createElement)(ActivityPage);
@@ -65761,10 +66727,8 @@ function applyProduct(ctx) {
     if (!state.settingsOpen) return;
     const trigger = settingsTrigger;
     const restoreDrawer = restoreSettingsDrawer;
-    const origin = settingsOrigin;
-    settingsTrigger = restoreSettingsDrawer = settingsOrigin = void 0;
+    settingsTrigger = restoreSettingsDrawer = void 0;
     view.set({ ...state, settingsOpen: false, settingsPage: null, nativeModelsOpen: false, settingsFromModelGuide: false });
-    ctx.layout?.selectPanel?.(origin ?? null);
     if (refreshModels) void refreshModelSettings();
     if (!restoreFocus2) {
       guideAction = void 0;
@@ -65775,19 +66739,20 @@ function applyProduct(ctx) {
       if (stopped2 || current.settingsOpen || current.settingsVisit !== state.settingsVisit) return;
       const guide = guideAction && !trigger?.disabled && [...document.querySelectorAll(".bt-superagent-model-dock button")].find((button6) => button6.textContent === guideAction.label);
       guideAction = void 0;
-      if (current.route === "health" && trigger?.dataset?.healthCard) return;
       if (!restoreDrawer?.()) returnTo(guide || trigger);
-      const history = document.querySelector("[data-conversation-scroll]");
-      if (history && !rememberedMainFollow) history.scrollTop = rememberedMainScrollTop;
     };
     if (window.requestAnimationFrame) window.requestAnimationFrame(restore2);
     else setTimeout(restore2, 0);
   }
-  function SettingsPanel({ renderSlot }) {
-    useModelSlots();
-    const state = useView();
-    if (!state.settingsOpen || !state.binding) return null;
-    return (0, import_react144.createElement)(ProductSettings, {
+  function SettingsPanel({ renderSlot, state }) {
+    (0, import_react144.useLayoutEffect)(() => {
+      const background = [...document.body.children].filter((node) => !node.hasAttribute("inert") && node.querySelector(".bt-product-side, .bt-product-footer, .bt-workbench-panel, .bt-island"));
+      for (const node of background) node.setAttribute("inert", "");
+      return () => {
+        for (const node of background) node.removeAttribute("inert");
+      };
+    }, []);
+    return (0, import_react144.createElement)("div", { inert: state.signInOpen || state.connectOpen }, (0, import_react144.createElement)(ProductSettings, {
       key: JSON.stringify([state.binding.instanceId, state.settingsVisit]),
       binding: state.binding,
       initialPage: state.settingsPage,
@@ -65799,7 +66764,7 @@ function applyProduct(ctx) {
           closeSettings({ refreshModels: false });
         }
       } : void 0
-    });
+    }));
   }
   function Overlay({ renderSlot }) {
     useModelSlots();
@@ -65811,6 +66776,7 @@ function applyProduct(ctx) {
     return (0, import_react144.createElement)(
       import_react144.Fragment,
       null,
+      state.settingsOpen && state.binding ? (0, import_react144.createElement)(SettingsPanel, { renderSlot, state }) : null,
       (0, import_react144.createElement)(ConversationSearch, {
         search,
         view,
@@ -65954,7 +66920,6 @@ function applyProduct(ctx) {
     return (0, import_react144.createElement)(ClassicReturn, { wide, onReturn: () => void setSurface("product"), busy: state.surfaceChanging });
   }
   const panelIds = {
-    settings: "superagent-settings",
     health: "superagent-health",
     work: "superagent-work",
     collaboration: "superagent-work",
@@ -66331,13 +67296,7 @@ function applyProduct(ctx) {
         if (current.binding?.instanceId !== state.binding.instanceId || current.connectionGeneration !== state.connectionGeneration) return;
         if (!current.settingsOpen) {
           settingsTrigger = trigger;
-          settingsOrigin = ctx.layout?.panelInfo?.getSnapshot().activePanelId ?? panelIds[current.route];
           guideAction = trigger?.closest?.(".bt-superagent-model-dock") ? { label: trigger.textContent, expanded: Boolean(trigger.closest("[role=group]")) } : void 0;
-          const history = document.querySelector("[data-conversation-scroll]");
-          if (history) {
-            rememberedMainScrollTop = history.scrollTop;
-            rememberedMainFollow = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
-          }
           restoreSettingsDrawer = leaveSidebarDrawer(ctx.layout, trigger);
         }
         view.set({
@@ -66351,7 +67310,6 @@ function applyProduct(ctx) {
           settingsFromModelGuide: modelGuide,
           restoreMainFocus: false
         });
-        if (!current.settingsOpen) ctx.layout?.selectPanel?.(panelIds.settings);
       };
       if (state.settingsOpen && settingsLeaveRequest.current) settingsLeaveRequest.current(nativeModels || modelGuide || initialProvider ? open : settingsPage, trigger);
       else open();
@@ -66453,7 +67411,7 @@ function applyProduct(ctx) {
     WorkDirectory: MainWorkDirectory,
     ConversationNav: ConversationNav2,
     RoleCards: RoleCardList,
-    overlayChildren: { ...!ctx.layout?.selectPanel ? SETTINGS_CHILDREN : {}, [DEEPSEEK_SIGN_IN_SLOT]: { kind: "single", scope: "root" } },
+    overlayChildren: { ...SETTINGS_CHILDREN, [DEEPSEEK_SIGN_IN_SLOT]: { kind: "single", scope: "root" } },
     useShell() {
       useModelSlots();
       const state = useView();
@@ -66492,7 +67450,7 @@ function applyProduct(ctx) {
       return {
         conversation,
         views: views2,
-        inSettings: state.settingsOpen,
+        remote: Boolean(state.connection?.connected),
         runtimeHealth: state.route === "health",
         healthLabel: healthIndicator(state.runtime, state.health),
         roleNavigation: state.roleNavigation,
@@ -66533,7 +67491,6 @@ function applyProduct(ctx) {
   const conversationSteps = [() => installCompiledStyles(SHELL_CSS + NOTIFICATION_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + CONNECTOR_SETTINGS_CSS2 + IM_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_CELL_CSS + MAIN_CHAT_CSS + MAIN_INPUT_CSS + WORKER_PROFILE_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + ROLE_SETTINGS_CSS + CAPABILITY_SETTINGS_CSS + AUTOMATION_SETTINGS_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS2 + COLLABORATION_OVERVIEW_CSS2 + DASHBOARD_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + WORKER_OBSERVATION_CSS2 + ROLE_CONTEXT_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, "main")];
   conversationSteps.push(() => installWorkDetails(ctx, workDetails));
   if (ctx.layout?.selectPanel) conversationSteps.push(
-    () => register("main", SettingsPanel, { key: panelIds.settings, children: SETTINGS_CHILDREN }),
     () => register("main", WorkPage, { key: panelIds.work }),
     () => register("main", HealthPage, { key: panelIds.health }),
     () => register("main", ActivityPage, { key: panelIds.observe }),
@@ -66542,11 +67499,6 @@ function applyProduct(ctx) {
       const active2 = () => info?.getSnapshot().activePanelId;
       const sync = () => {
         const state = view.getSnapshot();
-        if (state.settingsOpen && active2() !== panelIds.settings) {
-          ctx.layout.selectPanel(panelIds.settings);
-          leaveSettingsFor(shellActions.openMain);
-          return;
-        }
         if (active2() !== null && active2() !== "conversation") return;
         if (state.surface === "product" && state.route !== "main") {
           view.set({ ...state, ...noObservationState(), route: "main", restoreMainFocus: true });

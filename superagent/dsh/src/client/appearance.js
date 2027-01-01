@@ -1,9 +1,14 @@
 import { createElement as h, useCallback, useState, useSyncExternalStore } from 'react'
+import { MAIN_LOOK } from './characters.js'
+import { CheckIcon } from './icons.js'
 import { t } from './i18n.js'
 import { ACCENT_INKS, INKS, inkFill, isHex } from './inks.js'
+import { BotMark } from './mark.js'
 import { MenuSelect } from './menu-select.js'
 import { MOTION_LEVELS, Segmented } from './motion.js'
 import { notificationPreferences, saveNotificationPreference, subscribeNotifications } from './notification-preferences.js'
+import { PERSONAL_SETTINGS_CSS } from './personal-settings-css.js'
+import { ROLE_IDS, roleName } from './roles.js'
 import { createSource } from './sources.js'
 import { installStyles } from './styles.js'
 import { allThemes, registry, shellTokens, themeCss } from './themes.js'
@@ -43,6 +48,7 @@ export function setAppearance(patch) {
 export function installAppearance(hostTheme) {
   mountedTheme = hostTheme
   appearance.set(readAppearance(() => window.localStorage.getItem(STORAGE_KEY)))
+  const controls = installStyles(PERSONAL_SETTINGS_CSS, 'personal-settings')
   const style = installStyles('', 'appearance')
   const body = document.body
   const previousMotion = body.getAttribute('data-bt-motion')
@@ -73,6 +79,7 @@ export function installAppearance(hostTheme) {
     stop()
     stopRegistry()
     window.removeEventListener('storage', syncStorage)
+    controls.remove()
     style.remove()
     if (previousMotion === null) body.removeAttribute('data-bt-motion')
     else body.setAttribute('data-bt-motion', previousMotion)
@@ -93,11 +100,41 @@ function useHostTheme(ctx) {
   return [service, useSyncExternalStore(subscribe, getSnapshot)]
 }
 
-function ChoiceRow({ label, value, labels, onChange }) {
+function ChoiceRow({ label, value, labels, onChange, target }) {
   return h(AppearanceRow, { label }, h(Segmented, { label, value },
     Object.entries(labels).map(([id, text]) => h('button', {
-      key: id, type: 'button', 'data-choice': id, 'aria-pressed': value === id, onClick: () => onChange(id),
+      key: id, type: 'button', 'data-choice': id, 'aria-pressed': value === id,
+      'data-settings-target': value === id ? target : undefined, onClick: () => onChange(id),
     }, t(text)))))
+}
+
+function AppearancePreview({ size }) {
+  return h('div', { className: 'bt-look-preview', role: 'group', 'aria-label': t('Preview') },
+    h('div', { className: 'bt-look-roles', 'aria-hidden': true },
+      ROLE_IDS.map(id => h('span', { key: id },
+        h(BotMark, { size: 24, look: id === 'main' ? MAIN_LOOK : undefined, bot: { id, color: id === 'router' ? 'cyan' : undefined } }),
+        roleName(id)))),
+    h('div', { className: 'bt-look-dialogue', style: { fontSize: size } },
+      h('div', { className: 'bt-look-user' }, t('Make a mobile preview of the album.')),
+      h('div', { className: 'bt-look-reply' }, h('strong', null, roleName('main')), t('The preview is ready. I kept the original page order.')),
+      h('div', { className: 'bt-look-delivery' },
+        h(BotMark, { bot: { id: 'worker' }, size: 20 }), t('Winter album.pdf'),
+        h('span', null, t('Ready for review')))))
+}
+
+function ThemeSamples({ themes, selected, onChange }) {
+  return h('div', { className: 'bt-theme-samples', role: 'group', 'aria-label': t('Theme') },
+    Object.entries(themes).map(([id, theme]) => h('button', {
+      key: id, type: 'button', 'aria-pressed': id === selected, 'data-theme-id': id,
+      onClick: () => onChange(id),
+    },
+    ['light', 'dark'].map(mode => {
+      const palette = theme[mode]
+      return h('span', { key: mode, 'aria-hidden': true, className: 'bt-theme-sample', 'data-mode': mode,
+        style: { background: palette.bg, borderInlineStartColor: palette.sidebar } },
+      h('span', { style: { background: palette.bubble } }), h('span', { style: { background: palette.accent } }))
+    }),
+    h('span', { className: 'bt-theme-caption' }, t(theme.label), id === selected && h(CheckIcon)))))
 }
 
 function FontSizeRow({ service, size }) {
@@ -134,6 +171,7 @@ export function AppearanceSettings({ ctx }) {
   useSyncExternalStore(registry.subscribe, registry.getSnapshot)
   const themes = allThemes()
   const theme = Object.hasOwn(themes, prefs.theme) ? prefs.theme : DEFAULTS.theme
+  const selectTheme = id => setAppearance({ theme: id })
   const custom = prefs.accent !== null && !ACCENT_INKS.some(ink => INKS[ink][0] === prefs.accent)
   const accentButton = (color, label, ink) => h('button', {
     key: label, type: 'button', className: ink ? 'bt-swatch' : 'bt-swatch bt-swatch-default',
@@ -142,24 +180,27 @@ export function AppearanceSettings({ ctx }) {
     onClick: () => setAppearance({ accent: color }),
   })
   return h('section', { className: 'bt-set-section bt-appearance' },
-    h('h3', null, t('Display appearance')),
+    h(AppearancePreview, { size: hostSnapshot.fontSizes.text }),
     h('div', { className: 'bt-set-card' },
-      languages?.locales?.length && locale.setLocale ? h(AppearanceRow, { label: t('Language') }, h(MenuSelect, {
-        'data-choice': 'language', label: t('Language'), value: language, onChange: id => locale.setLocale(id),
-        options: languages.locales.map(({ id, label }) => ({ value: id, label: label ?? id, lang: id })),
-      })) : null,
       h(ChoiceRow, { label: t('Color mode'), value: hostSnapshot.preference, labels: MODE_LABELS, onChange: id => hostTheme.setTheme(id) }),
       h(AppearanceRow, { label: t('Theme') }, h(MenuSelect, {
-        'data-choice': 'theme', label: t('Theme'), value: theme, onChange: id => setAppearance({ theme: id }),
+        'data-choice': 'theme', label: t('Theme'), value: theme, onChange: selectTheme,
         options: Object.entries(themes).map(([id, palette]) => ({ value: id, label: t(palette.label) })),
       })),
+      h(ThemeSamples, { themes, selected: theme, onChange: selectTheme }),
       h(AppearanceRow, { label: t('Accent') }, h('div', { className: 'bt-swatches', role: 'group', 'aria-label': t('Accent') },
         accentButton(null, t('Theme accent')),
         ACCENT_INKS.map(ink => accentButton(INKS[ink][0], t(ink === 'deepseek' ? 'DeepSeek' : ink[0].toUpperCase() + ink.slice(1)), ink)),
         h('label', { className: 'bt-swatch bt-swatch-custom', title: t('Custom accent'), 'data-on': custom },
           h('input', { type: 'color', value: prefs.accent ?? themes[theme].light.accent, 'aria-label': t('Custom accent'),
             onChange: event => setAppearance({ accent: event.target.value }) })))),
-      h(ChoiceRow, { label: t('Animation'), value: prefs.motion, labels: MOTION_LABELS, onChange: motion => setAppearance({ motion }) }),
-      h(FontSizeRow, { service: hostTheme, size: hostSnapshot.fontSizes.text })),
+      h(ChoiceRow, { label: t('Animation'), value: prefs.motion, labels: MOTION_LABELS, target: 'animation',
+        onChange: motion => setAppearance({ motion }) }),
+      h(FontSizeRow, { service: hostTheme, size: hostSnapshot.fontSizes.text }),
+      languages?.locales?.length && locale.setLocale ? h(AppearanceRow, { label: t('Language') }, h(MenuSelect, {
+        'data-choice': 'language', label: t('Language'), value: language, onChange: id => locale.setLocale(id),
+        options: languages.locales.map(({ id, label }) => ({ value: id, label: label ?? id, lang: id })),
+      })) : null),
+    h('h3', null, t('Notifications')),
     h(NotificationSettings))
 }

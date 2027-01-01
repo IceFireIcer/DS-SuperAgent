@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useState } from 'react'
 import { t } from './i18n.js'
 import { activityAccessError } from './return-summary.js'
-import { workStatusCopy } from './work-feedback.js'
+import { workStatusCopy, workStatusMark } from './work-feedback.js'
 
 const recentCriteria = { scope: 'conversation', sort: 'recent' }
 const sections = [
@@ -37,20 +37,20 @@ function progressTotals(summary, { instanceId, conversationId }) {
   })
 }
 
-const rowStyle = { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }
-const titleStyle = { minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }
 const note = text => h('span', { className: 'bt-health-note' }, text)
 
 function recentRows(tasks) {
   if (!tasks.length) return note(t('No tasks yet'))
-  return tasks.map(({ id, title, status }) => h('span', { key: id, style: rowStyle },
-    h('span', { style: titleStyle, title }, title || t('Work item')),
-    h('span', { className: 'bt-health-note', style: { maxWidth: '55%' } }, status === 'paused' ? t('Paused') : workStatusCopy(status))))
+  return tasks.map(({ id, title, status }) => h('span', { key: id, className: 'bt-health-row',
+    'data-alert': workStatusMark(status) === 'alert' ? '' : undefined },
+  h('span', { title }, title || t('Work item')), note(status === 'paused' ? t('Paused') : workStatusCopy(status))))
 }
 
 function progressRows(totals) {
   if (!totals.some(Boolean)) return note(t('No tasks in progress'))
-  return sections.map(([id, label], index) => h('span', { key: id, style: rowStyle }, note(t(label)), h('span', null, totals[index])))
+  return sections.map(([id, label], index) => h('span', { key: id, className: 'bt-health-count',
+    'data-alert': totals[index] && (id === 'decisions' || id === 'blocked') ? '' : undefined },
+  note(t(label)), h('b', null, totals[index])))
 }
 
 export function useDashboardWork({ instanceId, conversationId, mainId, scopeKey, call, allowed, offline, onRevoked,
@@ -107,7 +107,7 @@ export function useDashboardWork({ instanceId, conversationId, mainId, scopeKey,
     const status = [source?.failed && t(failure), data && (source.failed || offline) && t('Out of date'),
       !reason && !data && !source?.failed && t('Loading…')].filter(Boolean).join(' · ')
     return { onOpen: reason ? undefined : onOpen, disabledReason: reason ? t(reason) : null,
-      children: h('span', { style: { display: 'grid', gap: 8 }, 'aria-busy': Boolean(!reason && source?.loading) },
+      children: h('span', { className: 'bt-health-work', 'aria-busy': Boolean(!reason && source?.loading) },
         data ? render(data) : null, status ? note(status) : null) }
   }
   return { loading, cards: {

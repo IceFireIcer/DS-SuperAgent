@@ -141,16 +141,22 @@ function PlatformTile({ platform, count, onOpen, disabled = false }) {
 
 function ImPage({ accounts, platforms, busy, clock, open }) {
   const list = accounts.filter(account => account.configured)
-  const waiting = list.filter(account => account.pairing?.proposalId && account.pairing.expiresAt > clock)
-  const row = conn => h(BotRow, { key: conn.id, conn, waiting: Number(waiting.includes(conn)), busy,
-    onOpen: () => open({ id: conn.id, platform: conn.platform }) })
+  const waiting = []
+  const attention = []
+  const others = []
+  for (const account of list) {
+    if (account.pairing?.proposalId && account.pairing.expiresAt > clock) waiting.push(account)
+    else if (stateOf(account) === 'error') attention.push(account)
+    else others.push(account)
+  }
+  const section = (title, rows, pending = false) => rows.length ? h('section', { className: 'bt-set-section' },
+    h('h3', null, t(title)),
+    h('div', { className: 'bt-set-card' }, rows.map(conn => h(BotRow, { key: conn.id, conn, waiting: Number(pending), busy,
+      onOpen: () => open({ id: conn.id, platform: conn.platform }) })))) : null
   return h('div', { className: 'bt-apps bt-im-page' },
-    waiting.length > 0 ? h('section', { className: 'bt-set-section' },
-      h('h3', null, t('Waiting for approval')),
-      h('div', { className: 'bt-set-card bt-im-attn' }, waiting.map(row))) : null,
-    list.length > 0 ? h('section', { className: 'bt-set-section' },
-      h('h3', null, t('Your IM bots')),
-      h('div', { className: 'bt-set-card' }, list.map(row))) : null,
+    section('Waiting for approval', waiting, true),
+    section('Needs attention', attention),
+    section('Your IM bots', others.toSorted((a, b) => Number(b.state === 'connected') - Number(a.state === 'connected'))),
     h('section', { className: 'bt-app-section', 'data-tour': 'im-platforms' },
       h('div', { className: 'bt-app-section-head' }, h('h3', null, list.length > 0 ? t('Add an IM bot') : t('Choose a platform'))),
       h('div', { className: 'bt-app-grid' }, platforms.map(id => h(PlatformTile, {
@@ -168,10 +174,16 @@ const accountKey = account => JSON.stringify([account.id, account.revision, acco
 
 function accountRows(result, readOnly) {
   const counts = new Map()
+  const seen = new Set()
   const rows = []
   for (const item of result.accounts) {
     const platform = normalizePlatform(item.platform)
     if (!Object.hasOwn(names, platform)) continue
+    if (item.accountId) {
+      const key = JSON.stringify([platform, item.accountId])
+      if (seen.has(key)) continue
+      seen.add(key)
+    }
     const index = (counts.get(platform) ?? 0) + 1
     counts.set(platform, index)
     const row = readOnly || result.readOnly || item.readOnly || !Array.isArray(item.fields)
@@ -501,7 +513,7 @@ function DetailView({ account, call, busy, clock, run, onBack, children }) {
 }
 
 export const IM_CSS = `
-.bt-im-page{gap:20px}
+.bt-im-page{gap:var(--bt-ps-gap)}
 .bt-superagent-settings .bt-set-part .bt-set-row:is(.bt-im-head,.bt-im-request){display:flex;flex-wrap:wrap;gap:10px}
 .bt-superagent-settings .bt-set-part :is(.bt-im-head,.bt-im-request) .bt-set-control{width:auto}
 .bt-im-sub .bt-app-sub-head h3{overflow-wrap:anywhere}
@@ -510,18 +522,15 @@ export const IM_CSS = `
 .bt-im-sub .bt-im-hero .bt-connector-link{overflow-wrap:anywhere}
 .bt-im-sub .bt-im-error{color:var(--bt-danger)}
 body[data-bt-motion=quiet] .bt-im-dot,body[data-bt-motion=quiet] .bt-im-qr{animation:none}
-.bt-im-page .bt-app-section{margin-top:0;gap:6px}
-.bt-im-page .bt-app-section-head h3{font-size:13px;line-height:18px;padding:0 4px}
+.bt-im-page .bt-app-main:disabled{cursor:default}
 .bt-im-icon{overflow:hidden}
 .bt-im-icon svg{width:22px;height:22px}
 .bt-im-icon[data-small] svg{width:16px;height:16px}
 .bt-im-mono{display:inline-flex;align-items:center;justify-content:center;width:62%;height:62%;border-radius:6px;color:var(--bt-accent-ink);font-size:13px;line-height:1;font-weight:600}
 .bt-im-icon[data-small] .bt-im-mono{font-size:10px;border-radius:4px}
-.bt-im-mono{transition:filter .6s ease,opacity .6s ease}
-.bt-app:not([data-state=ready]) .bt-im-mono{filter:grayscale(1);opacity:.5}
 .bt-im-title{font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-im-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.bt-im-status{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-im-status{display:flex;align-items:center;gap:6px;min-width:0;font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 [data-state=error]>.bt-set-copy>.bt-im-status{color:var(--bt-danger);white-space:normal}
 .bt-im-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-im-dot[data-state=ready]{background:var(--bt-green)}
@@ -530,10 +539,9 @@ body[data-bt-motion=quiet] .bt-im-dot,body[data-bt-motion=quiet] .bt-im-qr{anima
 .bt-im-dot[data-state=off]{background:none;box-shadow:inset 0 0 0 1.5px var(--bt-ink-3)}
 .bt-im-dot[data-state=connecting]{animation:bt-im-breathe 1.4s ease-in-out infinite}
 @keyframes bt-im-breathe{50%{opacity:.35}}
-.bt-im-bot{gap:12px;padding:12px}
+.bt-im-bot{gap:12px;padding:10px var(--bt-ps-inset,12px)}
 .bt-im-bot .bt-chevron svg{width:14px;height:14px}
 .bt-im-count{flex:none;min-width:20px;height:20px;padding:0 6px;box-sizing:border-box;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:11px;line-height:20px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
-.bt-im-attn{border-color:color-mix(in srgb,var(--bt-accent) 35%,var(--bt-line));background:color-mix(in srgb,var(--bt-accent) 4%,var(--bt-card))}
 .bt-im-request{gap:12px}
 .bt-im-initial{flex:none;width:28px;height:28px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-hover);color:var(--bt-ink-2);font-size:12px;font-weight:600}
 .bt-im-sub{gap:16px}
@@ -544,15 +552,16 @@ body[data-bt-motion=quiet] .bt-im-dot,body[data-bt-motion=quiet] .bt-im-qr{anima
 .bt-im-guide li{counter-increment:bt-im-step;display:flex;gap:10px}
 .bt-im-guide li::before{content:counter(bt-im-step);flex:none;width:20px;height:20px;margin-top:0;border-radius:50%;corner-shape:round;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:20px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
 .bt-im-guide .bt-connector-link{align-self:flex-start;margin-left:30px}
-.bt-im-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px}
+.bt-im-foot{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:10px var(--bt-ps-inset,12px)}
+.bt-im-foot>:first-child{margin-inline-end:auto}
 .bt-im-qr-box{display:flex;flex-direction:column;align-items:center;gap:12px}
 .bt-im-qr-frame{position:relative;width:184px;height:184px;padding:8px;box-sizing:border-box;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line)}
-.bt-im-qr{display:block;width:100%;height:100%;animation:bt-veil-in .22s ease-out}
+.bt-im-qr{display:block;width:100%;height:100%;animation:bt-veil-in var(--bt-duration-enter) var(--bt-ease-out)}
 .bt-im-qr-done{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;border-radius:12px;background:color-mix(in srgb,var(--bt-card) 82%,transparent);color:var(--bt-green)}
 .bt-im-qr-done svg{width:40px;height:40px}
 .bt-im-qr-caption{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-align:center}
 .bt-im-chat .bt-set-control{gap:8px}
 .bt-im-remove{justify-content:center;color:var(--bt-danger)}
 .bt-im-remove[data-confirm]{background:var(--bt-danger-soft)}
-@media (prefers-reduced-motion:reduce){.bt-im-dot,.bt-im-qr{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-im-dot[data-state=connecting],.bt-im-qr{animation:none}}
 `

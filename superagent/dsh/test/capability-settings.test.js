@@ -253,6 +253,36 @@ test('capability settings save scoped rules, select work and display the recorde
   }
 })
 
+test('the library distinguishes approval and binding, prioritizes pending decisions and filters locally', async context => {
+  const items = Array.from({ length: 7 }, (_, index) => ({ id: 'skill-' + index, name: 'Review ' + index,
+    revision: 1, definition: { kind: 'skill', instructions: 'Review.' }, approved: index !== 6,
+    bindings: index === 6 ? [{ role: 'worker' }] : [] }))
+  const request = { candidate: { kind: 'agent-plugin', name: 'Export', version: '1', source: 'npm', dependencies: [] },
+    stages: { installation: 'pending', enablement: 'pending', resourceGrant: 'pending', actionGrant: 'pending' },
+    permissions: [], purpose: 'Export', environment: 'host', requiresRestart: false }
+  const { document, click, fill, findButton, requests } = await mountProduct(context, { responses: {
+    'capability-list': () => ({ items }),
+    'capability-request-list': () => ({ requests: [
+      { ...request, id: 'old', decision: 'rejected' }, { ...request, id: 'new', decision: 'pending' },
+    ] }),
+    'mcp-status': () => ({ configured: false }),
+  } })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=tools]'))
+  assert.deepEqual([...document.querySelectorAll('[data-extension-id]')].map(node => node.dataset.extensionId), ['new', 'old'])
+  const rows = () => [...document.querySelectorAll('[data-cap-trigger^="access:"]')].map(control => control.closest('.bt-set-row').textContent)
+  assert.match(rows()[0], /Review 6.*Binding · Worker.*Needs approval/u)
+  assert.match(rows()[1], /Review 0.*No execution bindings.*Approved/u)
+  const search = document.querySelector('input[aria-label="Search capabilities"]')
+  await fill(search, 'REVIEW 0')
+  assert.equal(rows().length, 1)
+  assert.ok(rows()[0].startsWith('Review 0'))
+  await fill(search, 'unavailable')
+  assert.equal(rows().length, 0)
+  assert.ok(document.querySelector('.bt-capabilities').textContent.includes('No results'))
+  assert.equal(requests.filter(row => row.endpoint === 'capability-list').length, 1)
+})
+
 test('bundle edits use consecutive checks, preserve disabled members and save on leave', async context => {
   const member = id => ({ id, name: id, revision: 1, definition: { kind: 'skill', instructions: 'Review.' }, bindings: [] })
   const members = [member('first'), { ...member('locked'), disabled: true }, member('last')]

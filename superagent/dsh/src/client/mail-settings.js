@@ -194,7 +194,7 @@ export function MailForm({ mail, actions, onClose, custom, disabled }) {
       google ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || busy, onClick: signInWithGoogle }, t('Sign in with Google')) : null,
       h('span', { className: 'bt-set-hint' }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || busy && !pending.current, onClick: () => busy ? actions.cancel(pending.current) : onClose() }, t('Cancel')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || busy || !fields.address.includes('@'), onClick: add }, busy ? t('Verifying…') : t('Add'))))
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-send', disabled: disabled || busy || !fields.address.includes('@'), onClick: add }, busy ? t('Verifying…') : t('Add'))))
 }
 
 const MailIcon = () => h('svg', { width: 14, height: 14, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
@@ -439,11 +439,19 @@ export function MailConfirmations({ works, instanceId, call, openConnectors }) {
 }
 
 export const MAIL_CSS = `
-.bt-mail-form{gap:10px}
-.bt-mail-seg{align-self:flex-start}
-.bt-mail-guide{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--bt-hover);font-size:12px;line-height:18px;color:var(--bt-ink-2)}
+.bt-mail-form{gap:12px;padding-inline-start:0;min-width:0;container-type:inline-size}
+.bt-mail-form .bt-secret-row-actions,.bt-mail-rule{flex-wrap:wrap}
+.bt-mail-form .bt-secret-field{min-width:0;max-width:100%}
+.bt-mail-seg{align-self:flex-start;max-width:100%;box-sizing:border-box}
+.bt-mail-seg button{padding-inline:10px;min-width:0}
+.bt-mail-guide{display:flex;flex-direction:column;gap:8px;font-size:var(--bt-ps-small);line-height:20px;color:var(--bt-ink-2)}
 .bt-mail-guide ol{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px}
-.bt-mail-links{display:flex;gap:16px}
+.bt-mail-links{display:flex;flex-wrap:wrap;gap:8px 16px}
+@container (width < 420px){
+  .bt-mail-form .bt-mail-seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+  .bt-mail-form .bt-mail-seg .bt-thumb{display:none}
+  .bt-mail-form .bt-mail-seg button[aria-pressed=true]{background:var(--bt-card);box-shadow:var(--bt-shadow-sm)}
+}
 .bt-mail-error{font-size:12px;line-height:16px;color:var(--bt-danger)}
 .bt-q-fields{display:flex;flex-direction:column;gap:8px;min-width:0}
 .bt-q-fields-dense{gap:6px}
@@ -456,7 +464,6 @@ export const MAIL_CSS = `
 .bt-q-field-textarea{width:100%;min-height:66px;max-height:240px;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13.5px;line-height:20px;resize:vertical;box-sizing:border-box;outline:none}
 .bt-q-field-textarea:focus{border-color:var(--bt-accent)}
 .bt-q-field-err{font-size:12px;line-height:16px;color:var(--bt-danger)}
-.bt-mail-seg{max-width:100%;flex-wrap:wrap}
 .bt-mail-card .bt-mail-attachments{display:grid;gap:4px}
 .bt-mail-card .bt-q-foot-split,.bt-mail-card .bt-q-foot-end{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .bt-mail-card .bt-q-foot-start{margin-inline-end:auto}

@@ -6,6 +6,7 @@ import { ROLE_IDS, roleName } from './roles.js'
 import { McpResourceField, ProductMcpSettings } from './product-mcp-settings.js'
 import { useSettingsEdit } from './settings-edits.js'
 import { CopyText } from './copy-text.js'
+import { SearchIcon } from './icons.js'
 
 export { CAPABILITY_SETTINGS_CSS } from './capability-settings-styles.js'
 
@@ -157,6 +158,7 @@ function capabilityName(value) {
 }
 
 const requestDecision = { approved: 'Approved', rejected: 'Rejected', pending: 'Needs approval' }
+const decisionOrder = { pending: 0, approved: 1, rejected: 2 }
 const stepName = { installation: 'Installation', enablement: 'Activation', resourceGrant: 'Resource grant', actionGrant: 'Action permission' }
 const stepState = { complete: 'Complete', pending: 'Pending', blocked: 'Blocked' }
 
@@ -211,17 +213,21 @@ function ExtensionRequests({ call, instanceId }) {
     }
   }
   if (!requests.length && !error) return null
+  const ordered = requests.toSorted((a, b) => decisionOrder[a.decision] - decisionOrder[b.decision])
   return h('div', { ref: section, 'data-extension-requests': '', 'aria-busy': busy },
     error ? h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft',
       onClick: () => { setError(''); reload(value => value + 1) } }, t('Retry')) }, hostText(error)) : null,
-    requests.length ? h(SectionCard, { title: t('Extension requests') }, requests.map(request => {
+    requests.length ? h(SectionCard, { title: t('Extension requests') }, ordered.map(request => {
       const { id, candidate, decision, purpose, environment, permissions, stages, blocker, requiresRestart } = request
       const canInstall = candidate.kind === 'agent-plugin' && decision === 'approved'
       const installed = stages.installation === 'complete'
-      const button = (label, action, approved) => h('button', { type: 'button', disabled: busy, className: 'bt-soft',
+      const button = (label, action, approved) => h('button', { type: 'button', disabled: busy,
+        className: approved || action === 'install' || action === 'enable' ? 'bt-soft bt-send' : 'bt-soft',
         'data-extension-action': action, onClick: () => update(request, action, approved) }, t(label))
       return h('details', { key: id, className: 'bt-extension-request' },
-        h('summary', { 'data-extension-id': id }, candidate.name + ' @ ' + candidate.version + ' · ' + t(requestDecision[decision])),
+        h('summary', { 'data-extension-id': id }, h('span', { className: 'bt-extension-title' },
+          h('span', null, candidate.name + ' @ ' + candidate.version),
+          h(StatusChip, { tone: decision === 'pending' ? 'warn' : 'neutral' }, t(requestDecision[decision])))),
         h(DetailList, { items: [
           { label: t('Source'), value: candidate.source }, { label: t('Purpose'), value: purpose },
           { label: t('Execution environment'), value: environment },
@@ -248,6 +254,7 @@ export function CapabilitySettings(props) {
 function CapabilityLibrary({ binding, call, works, environments, readOnly = false }) {
   const instanceId = binding.instanceId
   const [items, setItems] = useState(null)
+  const [query, setQuery] = useState('')
   const [page, setPage] = useState('list')
   const [hasHostTool, setHasHostTool] = useState(null)
   const [editingHost, setEditingHost] = useState(false)
@@ -343,8 +350,10 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
         choose('list')
       } else {
         setItems(previous => [...previous.filter(item => item.id !== result.id), result])
-        if (endpoint === 'capability-save') choose('list')
-        else setOriginal(result)
+        if (endpoint === 'capability-save') {
+          if (!capabilityName(result.name).includes(capabilityName(query))) setQuery('')
+          choose('list')
+        } else setOriginal(result)
       }
       return true
     } catch (failure) {
@@ -399,23 +408,32 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
     const add = restricted || (!items.length && hasHostTool === null) ? null : action('Add capability', () => choose('edit'), hostBusy,
       { 'data-cap-trigger': 'add', className: 'bt-send bt-soft' })
     const empty = !items.length && (restricted || hasHostTool === false)
+    const phrase = capabilityName(query)
+    const searchable = items.length > 6 || Boolean(query)
+    const matches = items.filter(item => capabilityName(item.name).includes(phrase))
+      .sort((a, b) => Number(a.approved === true) - Number(b.approved === true) || a.name.localeCompare(b.name))
     return h('div', pageProps,
       !editingHost ? h(Fragment, null, messages,
+        restricted ? null : h(ExtensionRequests, { call, instanceId }),
         empty ? h(EmptyState, { title: t('No capabilities yet.'), action: add })
-          : add ? h('div', { className: 'bt-ps-actions' }, add) : null,
-        items.length ? h(SectionCard, null,
-          items.toSorted((a, b) => a.name.localeCompare(b.name)).map(item => {
+          : add || searchable ? h('div', { className: 'bt-ps-actions bt-cap-toolbar' },
+            searchable ? h('label', { className: 'bt-app-search' }, h(SearchIcon),
+              h('input', { type: 'search', value: query, onChange: event => setQuery(event.target.value),
+                'aria-label': t('Search capabilities'), placeholder: t('Search capabilities') })) : null, add) : null,
+        items.length && !matches.length ? h(EmptyState, { title: t('No results') }) : null,
+        matches.length ? h(SectionCard, null,
+          matches.map(item => {
             const kind = kindLabels[item.kind ?? item.definition?.kind] ?? 'Capability'
-            const scope = restricted ? null : item.bindings?.map(scopeLabel).join(' / ') || t('No execution bindings')
+            const scope = restricted ? null : item.bindings?.length
+              ? t('Binding') + ' · ' + item.bindings.map(scopeLabel).join(' / ') : t('No execution bindings')
             return h(FieldRow, { key: item.id, label: item.name, hint: [t(kind), scope].filter(Boolean).join(' · '),
               control: h(Fragment, null,
-                h(StatusChip, { tone: item.approved ? 'success' : 'neutral' }, t(item.approved ? 'Approved' : 'Needs approval')),
+                h(StatusChip, { tone: item.approved ? 'success' : 'warn' }, t(item.approved ? 'Approved' : 'Needs approval')),
                 restricted ? null : action('Access', () => choose('access', item), hostBusy,
                   { 'aria-label': t('Access for {name}', { name: item.name }), 'data-cap-trigger': `access:${item.id}` }),
                 restricted ? null : action('Edit', () => choose('edit', item), hostBusy,
                   { 'aria-label': t('Edit {name}', { name: item.name }), 'data-cap-trigger': `edit:${item.id}` })) })
           })) : null) : null,
-      restricted || editingHost ? null : h(ExtensionRequests, { call, instanceId }),
       restricted ? null : h(ProductMcpSettings, { binding, call, onConfigured: setHasHostTool, onEditing: setEditingHost,
         onBusy: setHostBusy }))
   }

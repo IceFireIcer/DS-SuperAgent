@@ -1,4 +1,9 @@
 export const accountSettingsZh = {
+  'Make a mobile preview of the album.': '帮我做一份适合手机查看的图册预览。',
+  'The preview is ready. I kept the original page order.': '预览已导出，页序和原稿一致。',
+  'Winter album.pdf': '冬季图册.pdf',
+  'Notifications': '通知',
+  'Quick access': '常用设置',
   'Model details': '模型详情',
   'DeepSeek account': 'DeepSeek 账号',
   'Signed in to DeepSeek': '已登录 DeepSeek',
@@ -18,6 +23,11 @@ export const accountSettingsZh = {
 }
 
 export const accountSettingsZhTw = {
+  'Make a mobile preview of the album.': '幫我做一份適合手機瀏覽的圖冊預覽。',
+  'The preview is ready. I kept the original page order.': '預覽已匯出，頁序和原稿一致。',
+  'Winter album.pdf': '冬季圖冊.pdf',
+  'Notifications': '通知',
+  'Quick access': '常用設定',
   'Model details': '模型詳細資料',
   'Main model': 'Main 模型',
   'DeepSeek account': 'DeepSeek 帳戶',

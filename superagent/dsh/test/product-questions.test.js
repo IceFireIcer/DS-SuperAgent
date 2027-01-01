@@ -116,6 +116,37 @@ test('a connector card grants only the selected work and keeps the original conv
   assert.match(panel.textContent, /Connected/u)
 })
 
+test('IME confirmation and cancellation keep a work answer separate from the Main draft', async t => {
+  const work = question('edition')
+  const { act, card, document, fill, key, sent, window } = await fixture(t, [work], {
+    'work-answer': ({ text }) => answered(work, { answerText: text }),
+  })
+  const composer = document.getElementById('main-message')
+  const answer = card('edition').querySelector('textarea')
+  await fill(composer, '保留另一份草稿')
+  await act(async () => { answer.focus() })
+  await fill(answer, '继续校对')
+  const composition = name => act(async () => { answer.dispatchEvent(new window.CompositionEvent(name, { bubbles: true })) })
+  const checkImeKeys = async input => {
+    for (const value of ['Enter', 'Escape']) {
+      const event = new window.KeyboardEvent('keydown', { key: value, ...input, bubbles: true, cancelable: true })
+      await act(async () => { answer.dispatchEvent(event) })
+      assert.equal(event.defaultPrevented, false)
+      assert.equal(document.activeElement, answer)
+    }
+  }
+  await composition('compositionstart')
+  await checkImeKeys()
+  await composition('compositionend')
+  await checkImeKeys({ keyCode: 229 })
+  await checkImeKeys({ isComposing: true })
+  assert.equal(sent('work-answer').length, 0)
+  await key(answer, 'Enter')
+  assert.deepEqual(sent('work-answer').map(({ text }) => text), ['继续校对'])
+  assert.equal(sent('send').length, 0)
+  assert.equal(document.getElementById('main-message').value, '保留另一份草稿')
+})
+
 test('parallel questions preserve the Main text, file and focus while the first answer is in flight', async t => {
   const alpha = question('alpha', { reason: 'Two editions exist.', impact: 'Only the note will change.', evidence: 'Draft revision 3.' })
   const beta = question('beta', { view: { title: 'Choose sections', view: { type: 'options', id: 'sections', multi: true,

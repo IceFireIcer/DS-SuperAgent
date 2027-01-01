@@ -13,6 +13,7 @@ const messages = {
   'Installation verified. Enable the reviewed bundle, then verify its live tools after any required restart.': ['已核验安装。启用后按需重启，再核对可用工具。', '已查驗安裝。啟用後視需要重新啟動，再核對可用工具。'],
   'Restart the isolated product Profile, then verify this original installation request.': ['重启当前产品配置后，重新核验这次安装。', '重新啟動目前的產品設定檔後，再次查驗這次安裝。'],
   'No capabilities yet.': ['暂无能力。', '尚無能力。'],
+  'Search capabilities': ['搜索能力', '搜尋能力'],
   'No execution bindings': ['尚未绑定执行范围', '尚未綁定執行範圍'],
   Access: ['授权', '授權'],
   'Access for {name}': ['查看「{name}」的授权', '查看「{name}」的授權'],

@@ -4,7 +4,7 @@ import { createElement as h, Fragment, useEffect, useId, useRef, useState } from
 import { KeyIcon, MaskedInput } from './chat-secrets.js'
 import { ProviderPage, PROVIDERS_CSS, ReferenceList, SponsoredTag } from './providers-page.js'
 import { PlanSettings, PLAN_SETTINGS_CSS } from './provider-plans.js'
-import { CheckIcon, PlusIcon, TrashIcon } from './icons.js'
+import { CheckIcon, ChevronDownIcon, PlusIcon, TrashIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
 import { selectableModels } from './model-readiness.js'
@@ -376,7 +376,8 @@ function ProviderRow(props) {
           provider.sponsored ? h(SponsoredTag) : null),
         h('span', { className: 'bt-set-hint', 'data-error': problem ? '' : undefined }, providerHint(provider, problem))),
       h('span', { className: 'bt-set-control' }, h(UsedBy, { roles: users }),
-        state ? h('span', { className: 'bt-provider-state', 'data-state': state[0] }, state[1]) : null)),
+        state ? h('span', { className: 'bt-provider-state', 'data-state': state[0] }, state[1]) : null,
+        h(ChevronDownIcon, { className: 'bt-provider-chevron' }))),
     open && h('div', { className: 'bt-provider-edit' },
       account ? h(AccountModels, { provider, mainRef, onChooseMain, refreshCatalog })
         : h(ConnectionEditor, { ...props, key: JSON.stringify([provider.api, provider.endpoint]), users }),
@@ -707,33 +708,37 @@ ${PLAN_SETTINGS_CSS}
 .bt-pv-page .bt-la-sec-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .bt-pv-uses{overflow-wrap:anywhere;display:grid;gap:4px}
 
-.bt-provider-settings{gap:20px}
+.bt-provider-settings{gap:var(--bt-ps-gap)}
 .bt-provider-controls{min-width:0;margin:0;padding:0;border:0}
 .bt-provider-settings :is(button,input,select,summary):focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
-.bt-provider-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 4px}
-.bt-provider-section-head>h3{margin:0;font-size:13px;line-height:18px;font-weight:600}
+.bt-provider-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.bt-provider-section-head>h3{margin:0;font-size:var(--bt-font-heading);line-height:var(--bt-line-control);font-weight:600}
+.bt-provider-section .bt-ps-card>.bt-provider{padding:0}
 .bt-provider{border-top:.5px solid var(--bt-line)}
 .bt-provider:first-of-type{border-top:0}
-.bt-provider-summary{width:100%}
+.bt-provider-summary{width:100%;cursor:pointer}
+.bt-provider-chevron{flex:none;color:var(--bt-ink-2)}
+.bt-provider-summary[aria-expanded=true] .bt-provider-chevron{transform:rotate(180deg);color:var(--bt-accent-text)}
+.bt-provider-summary .bt-set-control{gap:12px}
 .bt-provider-title{display:flex;align-items:center;gap:8px;min-width:0;font-weight:500}
 .bt-provider .bt-set-hint[data-error]{color:var(--bt-danger)}
 .bt-provider-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
 .bt-provider-state::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--bt-ink-3)}
 .bt-provider-state[data-state=set]::before{background:var(--bt-green)}
-.bt-provider-edit{padding:0 16px 14px;display:flex;flex-direction:column;gap:12px;background:color-mix(in srgb,var(--bt-hover) 35%,transparent)}
+.bt-provider-edit{padding:8px 0 16px;display:flex;flex-direction:column;gap:12px}
 .bt-provider-route,.bt-provider-destination{overflow-wrap:anywhere;color:var(--bt-ink);font-size:var(--bt-ps-caption);line-height:16px}
 .bt-provider-route{display:grid;gap:4px}
 .bt-provider-settings .bt-secret-edit-block{display:flex;flex-direction:column;gap:6px;min-width:0}
 .bt-provider-settings [data-key-idle]:not(:focus-within) .bt-provider-destination{display:none}
 .bt-provider-check{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .bt-provider-check .bt-choice{min-width:0;max-width:100%;flex:1 1 180px}
-.bt-provider-role{padding:1px 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:18px}
+.bt-provider-role{color:var(--bt-ink-2);font-size:var(--bt-ps-small);line-height:18px;overflow-wrap:anywhere}
 .bt-provider-key-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bt-provider-key-row .bt-secret-field{flex:1 1 260px;min-width:0;display:flex;align-items:center;gap:8px;min-height:32px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:var(--bt-radius-input);background:var(--bt-card)}
 .bt-provider-key-row .bt-secret-input{border:0;padding:0;background:none}
 .bt-provider-models{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .bt-provider-models .bt-tag{max-width:220px}
-.bt-provider-models-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-provider-models-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .bt-provider-add{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border-top:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-hover) 35%,transparent);animation:bt-page-up ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards}
 .bt-provider-add>.bt-seg{align-self:flex-start}
 .bt-provider-add .bt-seg button{flex:none;padding:0 14px;white-space:nowrap}
@@ -755,4 +760,8 @@ ${PLAN_SETTINGS_CSS}
 .bt-provider-actions .bt-set-hint{margin-right:auto}
 body[data-bt-motion=quiet] .bt-provider-add{animation:none}
 @media(prefers-reduced-motion:reduce){.bt-provider-add{animation:none}}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-provider-chevron{transition:transform var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-provider-edit{animation:bt-settings-enter var(--bt-duration-enter) var(--bt-ease-out)}
+}
 `

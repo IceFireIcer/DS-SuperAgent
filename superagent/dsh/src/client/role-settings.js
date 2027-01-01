@@ -3,6 +3,7 @@ import { instructionProblem } from '../../../src/instruction-history.ts'
 import { resolveRoleModels } from '../../../src/role-models.ts'
 import { MAIN_LOOK } from './characters.js'
 import { dateLocale, t } from './i18n.js'
+import { ChevronDownIcon } from './icons.js'
 import { BotMark } from './mark.js'
 import { MenuSelect } from './menu-select.js'
 import { roleModelReady } from './model-readiness.js'
@@ -134,6 +135,7 @@ function RoleEditor({ role, snapshot, profile, mainModel, modelOptions, efforts,
       h(BotMark, { bot, look: main && !appearance ? MAIN_LOOK : undefined, size: 28 }), label) },
     h(Row, { label: t('Model'), stack: true },
       h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} model', { role: label }),
+        'data-settings-target': role + '-model',
         value: follows ? 'main' : ref, options: [...options, ...modelOptions], ref: main ? mainModelField : undefined,
         minWidth: 320, disabled: saving || main && !modelOptions.some(option => !option.disabled),
         'aria-invalid': invalidModel || undefined, 'aria-describedby': invalidModel ? id : id + '-route',
@@ -157,10 +159,95 @@ function RoleEditor({ role, snapshot, profile, mainModel, modelOptions, efforts,
     ))
 }
 
-export function RoleEditors({ snapshot, draft, problem, ...controls }) {
-  return h('div', { className: 'bt-role-editors' }, h('div', { className: 'bt-role-grid' },
-    ROLE_IDS.map(role => draft[role] && h(RoleEditor, { key: role, role, snapshot, profile: draft[role],
-      mainModel: draft.main?.model, problem: problem?.role === role ? problem : null, ...controls }))))
+function ModelImpact({ base, draft }) {
+  const before = resolveRoleModels(base)
+  const after = resolveRoleModels(draft)
+  const changed = role => before[role]?.modelSource !== after[role]?.modelSource
+    || before[role]?.model?.provider !== after[role]?.model?.provider
+    || before[role]?.model?.model !== after[role]?.model?.model
+  if (!ROLE_IDS.some(changed)) return null
+  const route = (role, profile) => h('td', null, modelLabel(profile?.model),
+    role !== 'main' && profile && h('span', { className: 'bt-ps-hint' }, sourceLabel(profile)))
+  return h('table', { className: 'bt-role-table bt-model-impact', 'aria-label': t('Model changes') },
+    h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('Model changes')),
+      h('th', { scope: 'col' }, t('Saved configuration')), h('th', { scope: 'col' }, t('Current draft')))),
+    h('tbody', null, ROLE_IDS.map(role => {
+      const affected = changed(role)
+      return h('tr', { key: role, 'data-changed': affected || undefined },
+        h('th', { scope: 'row' }, roleName(role), !affected && h('span', { className: 'bt-ps-hint' }, t('Unchanged'))),
+        route(role, before[role]), route(role, after[role]))
+    })))
+}
+
+const engineNames = { dsh: 'DSH', 'dsh-sdk': 'DSH SDK', 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi' }
+const engineBlockers = {
+  PACKAGE_UNAVAILABLE: 'Package information unavailable', PROVIDER_UNAVAILABLE: 'Execution service unavailable',
+  DELEGATION_DISABLED: 'Delegation disabled', UNVERIFIED_PLATFORM: 'Unverified platform',
+  UNVERIFIED_API_VERSION: 'Unverified package or API version', AGENT_RUNTIME_UNAVAILABLE: 'Agent runtime unavailable',
+  TOOL_SCOPE_UNAVAILABLE: 'Tool and path limits unavailable', USAGE_UNAVAILABLE: 'Usage and budget tracking unavailable',
+  DEPTH_SCOPE_UNAVAILABLE: 'Delegation depth limit unavailable', WORKER_LIFECYCLE_UNAVAILABLE: 'Worker lifecycle unsupported',
+}
+
+function Admission({ value }) {
+  if (value?.status === 'available') return h(StatusChip, { tone: 'success' }, t('Available'))
+  if (value?.status !== 'blocked') return t('Unknown')
+  const reasons = Array.isArray(value.blockers) ? value.blockers.filter(item => typeof item?.code === 'string') : []
+  if (!reasons.length) return t('Blocked')
+  return h('details', null, h('summary', null, t('Blocked')),
+    h('ul', { className: 'bt-ps-hint' }, reasons.map(({ code }) =>
+      h('li', { key: code }, Object.hasOwn(engineBlockers, code) ? t(engineBlockers[code]) : code))))
+}
+
+function EngineList({ instanceId, call }) {
+  const [engines, setEngines] = useState(null)
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    async function load() {
+      try {
+        const result = await call('worker-engine-status', { instanceId }, controller.signal)
+        if (controller.signal.aborted) return
+        const valid = Array.isArray(result?.engines) && result.engines.every(item => typeof item?.engine === 'string')
+        setEngines(valid ? result.engines : undefined)
+      } catch (error) {
+        if (!controller.signal.aborted) setEngines(error?.code === 'SOURCE_NOT_AUTHORIZED' ? 'denied' : undefined)
+      }
+    }
+    void load()
+    return () => controller.abort()
+  }, [instanceId, call, attempt])
+  if (engines === null) return h('span', { role: 'status' }, t('Loading…'))
+  if (engines === 'denied') return h('span', { role: 'alert' }, t('Access denied.'))
+  if (!engines) return h('div', { className: 'bt-ps-actions' }, h('span', { role: 'alert' }, t('Capability status unavailable')),
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
+      onClick: () => { setEngines(null); setAttempt(attempt + 1) } }, t('Retry')))
+  if (!engines.length) return h('span', { role: 'status' }, t('No engines reported by this Host.'))
+  return h('table', { className: 'bt-role-table bt-engine-status', 'aria-label': t('Agent engine status') },
+    h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('Agent engine')),
+      h('th', { scope: 'col' }, t('Delegation')), h('th', { scope: 'col' }, t('Independent Worker')))),
+    h('tbody', null, engines.map(({ engine, version, registered, delegation, worker }) => h('tr', { key: engine },
+      h('th', { scope: 'row' }, Object.hasOwn(engineNames, engine) ? engineNames[engine] : engine,
+        h('span', { className: 'bt-ps-hint' }, [registered === true ? t('Registered') : registered === false ? t('Not registered') : t('Unknown'),
+          version].filter(Boolean).join(' · '))),
+      h('td', null, h(Admission, { value: delegation })), h('td', null, h(Admission, { value: worker }))))))
+}
+
+function AgentEngines({ instanceId, call }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  return h('div', { className: 'bt-agent-engines' },
+    h('button', { type: 'button', className: 'bt-set-row', 'data-settings-target': 'agent-engines', 'aria-expanded': open, 'aria-controls': id,
+      onClick: () => setOpen(!open) }, t('Agent engine status'), h(ChevronDownIcon)),
+    h('div', { id, hidden: !open }, open && h(EngineList, { instanceId, call })))
+}
+
+export function RoleEditors({ snapshot, base = snapshot.roles, draft, problem, instanceId, call, remote, ...controls }) {
+  return h('div', { className: 'bt-role-editors' },
+    h('div', { className: 'bt-role-grid' }, ROLE_IDS.map(role => draft[role] && h(RoleEditor, {
+      key: role, role, snapshot, profile: draft[role], mainModel: draft.main?.model,
+      problem: problem?.role === role ? problem : null, ...controls }))),
+    base && h(ModelImpact, { base, draft }),
+    !remote && instanceId && call && h(AgentEngines, { key: instanceId, instanceId, call }))
 }
 
 const fields = [
@@ -225,12 +312,14 @@ export function RoleChangeReview({ snapshot, review, instanceId, call, blocked, 
 }
 
 export const ROLE_SETTINGS_CSS = `
-.bt-role-editors{container:role-editors / inline-size;min-width:0}
+.bt-role-editors{container:role-editors / inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--bt-ps-gap);min-width:0}
 .bt-role-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:16px}
 @container role-editors (width < 744px){.bt-role-grid{grid-template-columns:minmax(0,1fr)}}
-.bt-role-editor{min-width:0;overflow-wrap:anywhere}
+.bt-role-editor{min-width:0;overflow-wrap:anywhere;--bt-ps-inset:12px}
+.bt-role-editor .bt-ps-card{box-shadow:none}
+.bt-role-editor .bt-ps-card:focus-within{border-color:var(--bt-control-edge)}
 .bt-role-editor-title{display:flex;align-items:center;gap:8px}
-.bt-role-editor .bt-ps-card>.bt-role-route{padding:0 16px 12px;margin-top:-6px;border-top:0;min-width:0;overflow-wrap:anywhere}
+.bt-role-editor .bt-ps-card>.bt-role-route{padding:0 var(--bt-ps-inset) 12px;margin-top:-4px;border-top:0;min-width:0;overflow-wrap:anywhere}
 .bt-role-route .bt-ps-chip{justify-content:center;text-align:center}
 /* Share row heights across the three cards when a provider name or route wraps. */
 @container role-editors (width >= 744px){
@@ -247,7 +336,7 @@ export const ROLE_SETTINGS_CSS = `
   .bt-role-editor .bt-role-expand{grid-row:6/-1}
 }
 .bt-role-editor .bt-role-expand{border-top:1px solid var(--bt-line);font-size:var(--bt-font-body)}
-.bt-role-editor .bt-ps-card>.bt-role-expand{padding:0 16px}
+.bt-role-editor .bt-ps-card>.bt-role-expand{padding:0 var(--bt-ps-inset)}
 .bt-role-editor summary{cursor:pointer;line-height:20px;padding:10px 0;font-weight:500}
 .bt-role-expand>.bt-role-instructions{padding-bottom:12px}
 .bt-role-editor .bt-main-error{padding-top:0}
@@ -255,6 +344,22 @@ export const ROLE_SETTINGS_CSS = `
 .bt-role-table :is(th,td){padding:10px 12px;vertical-align:top;overflow-wrap:anywhere;border-bottom:1px solid var(--bt-line)}
 .bt-role-table th:first-child{width:18%;color:var(--bt-ink-2)}
 .bt-role-table thead{background:var(--bt-sidebar)}
+.bt-role-editors .bt-role-table thead{background:none;color:var(--bt-ink-2);font-size:var(--bt-ps-small)}
+.bt-role-editors .bt-role-table :is(th,td){padding:8px 8px 8px 0;vertical-align:middle}
+.bt-role-editors .bt-role-table th{font-weight:500}
+.bt-role-editors .bt-role-table .bt-ps-hint{display:block;font-weight:400;font-size:var(--bt-ps-caption)}
+.bt-role-editors .bt-role-table tbody th,.bt-role-editors .bt-model-impact thead th:first-child{color:var(--bt-ink);font-weight:600}
+.bt-model-impact tr[data-changed] td:last-child,.bt-model-impact tr[data-changed] td:last-child .bt-ps-hint{color:var(--bt-accent-text)}
+.bt-model-impact tr[data-changed] td:last-child{font-weight:500}
+.bt-agent-engines .bt-set-row{justify-content:space-between;font-weight:500;cursor:pointer;--bt-ps-inset:0px}
+.bt-agent-engines .bt-set-row:hover,.bt-engine-status summary:hover{color:var(--bt-accent-text)}
+.bt-agent-engines button[aria-expanded=true] svg{transform:rotate(180deg)}
+.bt-agent-engines .bt-engine-status th:first-child{width:36%}
+.bt-engine-status ul{margin:4px 0 0;padding-inline-start:16px}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-agent-engines button svg{transition:transform var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) :is(.bt-model-impact,.bt-engine-status){animation:bt-settings-enter var(--bt-duration-enter) var(--bt-ease-out)}
+}
 .bt-role-values,.bt-role-review{display:grid;gap:6px;min-width:0;overflow-wrap:anywhere}
 .bt-role-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-role-values details>div,.bt-role-use>.bt-role-values{padding:6px 0;color:var(--bt-ink-2)}

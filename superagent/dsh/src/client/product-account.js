@@ -13,7 +13,7 @@ const destinations = [
   ['Settings', GearIcon, 'overview'],
 ]
 
-export function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, openSettings }) {
+export function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, openSettings, remote }) {
   const menuId = useId()
   const [drawer, setDrawer] = useState(null)
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu({
@@ -50,12 +50,13 @@ export function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, 
   h(Icon), wide ? h('span', null, t(label)) : null)
   const shortcuts = t('Right-click or press Shift+F10 for account shortcuts')
 
-  return h('div', { className: 'bt-product-footer', 'data-rail': !wide || undefined },
+  return h('div', { className: 'bt-product-footer', role: 'group', 'aria-label': t('Account'), 'data-rail': !wide || undefined },
     launcher('Settings', GearIcon, 'overview', {
       ref: button, 'data-superagent-settings-trigger': '', title: `${t('Settings')} · ${shortcuts}`,
-      'aria-description': shortcuts, 'aria-keyshortcuts': 'Shift+F10', 'aria-expanded': isOpen,
+      'aria-description': shortcuts, 'aria-keyshortcuts': 'Shift+F10 ContextMenu ArrowDown', 'aria-expanded': isOpen,
       'aria-controls': isOpen ? menuId : undefined, onContextMenu: showMenu,
       onKeyDown: event => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
         if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10') || event.key === 'ArrowDown') showMenu(event)
       },
     }),
@@ -65,7 +66,8 @@ export function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, 
     shownPlace ? createPortal(h('div', { ref: menu, id: menuId, className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu',
       'aria-label': t('Account'), inert: leaving, 'aria-hidden': leaving || undefined,
       'data-leaving': leaving ? '' : undefined, style: shownPlace, onKeyDown },
-    destinations.map(([label, Icon, page]) => item(label, Icon, () => openSettings(page, { trigger: button.current }))),
+    destinations.filter(([, , page]) => !remote || !['usage-overview', 'scheduled-tasks'].includes(page))
+      .map(([label, Icon, page]) => item(label, Icon, () => openSettings(page, { trigger: button.current }))),
     openClassic || signIn ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
     openClassic ? item('Classic Agent mode', SwitchIcon, openClassic) : null,
     signIn ? item('Sign in to DeepSeek', SlidersIcon, signIn) : null), drawer ?? document.body) : null)

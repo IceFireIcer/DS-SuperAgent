@@ -17,10 +17,9 @@ function statusLabel(label, stale) {
   return stale ? t('Last known · {status}', { status: t(label) }) : t(label)
 }
 
-const rowStyle = { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', columnGap: 8 }
-
 function summaryRow(name, label, stale) {
-  return h('span', { key: name, style: rowStyle }, h('span', null, name),
+  const alert = !stale && ['Unavailable', 'Reception failed', 'Setup required'].includes(label)
+  return h('span', { key: name, className: 'bt-health-row', 'data-alert': alert ? '' : undefined }, h('span', null, name),
     h('span', { className: 'bt-health-note' }, statusLabel(label, stale)))
 }
 

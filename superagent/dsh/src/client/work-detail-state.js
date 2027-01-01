@@ -306,7 +306,7 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
   function present(reveal = false) {
     const state = view.getSnapshot()
     if (!active || !canRead(state)) return
-    if (state.route !== 'main' || state.settingsOpen || state.connection?.connected || state.binding.mainSessionMode === 'product-history'
+    if (state.route !== 'main' || state.connection?.connected || state.binding.mainSessionMode === 'product-history'
       || !state.binding.mainSessionId || sidebar?.mounted?.getSnapshot() !== state.binding.mainSessionId) {
       if (mode) {
         releaseTab()
@@ -314,7 +314,8 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
       }
       return
     }
-    if (!reveal && tab && !tab.visible) return
+    // Keep the current dock and its reading position under the settings overlay.
+    if (state.settingsOpen || !reveal && tab && !tab.visible) return
     const center = document.querySelector('[data-conversation-scroll]')?.clientWidth
     const expanded = sidebar.isExpanded?.()
     // Moving the tab to a float widens the conversation again. Wait for room to dock before moving it back.

@@ -192,18 +192,20 @@ function Budgets({ instanceId, call, readOnly, works, onViewWork, onNavigate }) 
   const notice = error ? h(InlineNotice, { tone: 'danger', action: refresh }, conflict
     ? t('This rule changed. Reload and review the latest version before trying again.') : hostText(error.message ?? String(error))) : null
   if (!data) return notice ?? h(InlineNotice, { tone: 'neutral' }, t('Loading…'))
-  return h('div', { className: 'bt-ps-content' }, notice,
+  return h('div', { className: 'bt-ps-content bt-usage-budgets' }, notice,
     h(SectionCard, { description: t('Each request must fit every matching budget, with daily and monthly limits resetting at midnight UTC and foreground reserves reducing background capacity.') },
-      data.at ? h('p', { className: 'bt-set-hint' }, t('Last checked {time}', { time: new Date(data.at).toLocaleString(dateLocale()) })) : null,
-      data.pending ? h('p', { className: 'bt-set-hint' }, t('Pending reservations: {count}', { count: data.pending })) : null,
+      h('div', { className: 'bt-product-operations-toolbar' },
+        h('div', { className: 'bt-product-operations-summary' },
+          data.pending ? h('span', null, t('Pending reservations: {count}', { count: data.pending })) : null,
+          data.at ? h('span', { className: 'bt-set-hint' }, t('Last checked {time}', { time: new Date(data.at).toLocaleString(dateLocale()) })) : null),
+        !editor && h('div', { className: 'bt-product-operations-actions' },
+          onNavigate && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('usage-overview') }, t('Usage')),
+          error ? null : refresh,
+          !readOnly && h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', onClick: () => setEditor(blank), disabled: busy }, t('Add budget')))),
       editor && !readOnly ? h(BudgetEditor, { rule: editor, busy, save, conflict, cancel: () => {
         if (conflict) reload()
         else { setEditor(null); setError(null) }
-      } })
-        : h('div', { className: 'bt-ps-actions' },
-          !readOnly && h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', onClick: () => setEditor(blank), disabled: busy }, t('Add budget')),
-          onNavigate && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('usage-overview') }, t('Usage')),
-          error ? null : refresh),
+      } }) : null,
       !editor && !data.budgets.length ? h(EmptyState, { title: t('No usage budgets configured.') }) : null),
     h(BackgroundCheckpoints, { data, onViewWork }),
     data.budgets.map(rule => h(BudgetRow, { key: `${rule.id}:${rule.revision}`, rule, busy: busy || !!editor || conflict,

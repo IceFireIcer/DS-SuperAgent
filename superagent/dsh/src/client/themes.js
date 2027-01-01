@@ -11,8 +11,8 @@ const THEME_KEYS = ['bg', 'sidebar', 'bubble', 'card', 'text', 'user', 'userText
 const THEMES = {
   deepseek: {
     label: 'DeepSeek',
-    light: { bg: '#fafbfd', sidebar: '#f1f4f9', bubble: '#f1f4f9', card: '#ffffff', text: '#192132', user: '#e8efff', userText: '#192132', accent: '#395fea' },
-    dark: { bg: '#181b21', sidebar: '#12151a', bubble: '#242933', card: '#20242d', text: '#eef1f7', user: '#293959', userText: '#eef1f7', accent: '#91abff' },
+    light: { bg: '#fcfcfc', sidebar: '#f7f7f7', bubble: '#f0f0f2', card: '#ffffff', text: '#191919', user: '#cedcff', userText: '#141414', accent: '#405ff0' },
+    dark: { bg: '#141414', sidebar: '#1b1b1b', bubble: '#272729', card: '#1f1f1f', text: '#f3f3f3', user: '#2a406d', userText: '#f3f3f3', accent: '#91abff' },
   },
   mono: {
     label: 'Mono',
@@ -53,12 +53,12 @@ function readable(color, surfaces, ratio, fallback) {
 }
 const rgba = (hex, alpha) => `rgba(${[1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)).join(',')},${alpha})`
 function themeVars(mode, dark, accent = mode.accent) {
-  const active = mix(mode.card, accent, dark ? 0.2 : 0.1)
+  const active = mix(mode.card, accent, dark ? 0.16 : 0.075)
   const soft = mix(mode.card, mode.text, dark ? 0.05 : 0.035)
   const hover = mix(mode.card, mode.text, dark ? 0.085 : 0.06)
   const pressed = mix(mode.card, mode.text, dark ? 0.13 : 0.1)
-  const surfaces = [mode.bg, mode.sidebar, mode.card, active, soft, hover, pressed]
-  const secondary = readable(dark ? '#b0b9ca' : '#626b79', surfaces, 4.5, mode.text)
+  const surfaces = [mode.bg, mode.sidebar, mode.card, mode.bubble, active, soft, hover, pressed]
+  const secondary = readable(mix(mode.card, mode.text, 0.64), surfaces, 4.5, mode.text)
   const focus = readable(accent, surfaces, 3, mode.text)
   const foreground = accentInk(accent)
   // Deepen a light-on-dark button and lighten a dark-on-light one without losing text contrast.
@@ -68,13 +68,13 @@ function themeVars(mode, dark, accent = mode.accent) {
     '--bt-bubble': mode.bubble, '--bt-sidebar': mode.sidebar, '--bt-main': mode.bg, '--bt-card': mode.card,
     '--bt-surface-raised': mode.card,
     '--bt-surface-soft': soft, '--bt-surface-hover': hover, '--bt-surface-pressed': pressed,
-    '--bt-shadow-sm': dark ? '0 1px 3px rgba(0,0,0,.28)' : '0 1px 3px rgba(28,43,67,.07)',
-    '--bt-shadow-md': dark ? '0 4px 18px -4px rgba(0,0,0,.46)' : '0 4px 18px -5px rgba(28,43,67,.13),0 1px 3px rgba(28,43,67,.04)',
-    '--bt-shadow-lg': dark ? '0 16px 48px -8px rgba(0,0,0,.58)' : '0 16px 48px -8px rgba(28,43,67,.17),0 2px 6px rgba(28,43,67,.05)',
+    '--bt-shadow-sm': dark ? '0 1px 3px rgba(0,0,0,.28)' : '0 1px 3px rgba(0,0,0,.06)',
+    '--bt-shadow-md': dark ? '0 4px 18px -4px rgba(0,0,0,.46)' : '0 6px 18px -5px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.04)',
+    '--bt-shadow-lg': dark ? '0 16px 48px -8px rgba(0,0,0,.58)' : '0 16px 48px -8px rgba(0,0,0,.15),0 2px 6px rgba(0,0,0,.05)',
     '--bt-line': rgba(mode.text, 0.08), '--bt-line-2': rgba(mode.text, 0.15), '--bt-line-weak': rgba(mode.text, 0.1),
     '--bt-hover': dark ? 'rgba(160,160,160,.12)' : 'rgba(119,119,119,.09)',
     '--bt-active': active, '--bt-focus': focus,
-    '--bt-control-edge': readable(dark ? '#909bac' : '#818a99', surfaces, 3, mode.text),
+    '--bt-control-edge': readable(mix(mode.card, mode.text, 0.5), surfaces, 3, mode.text),
     '--bt-accent-text': readable(accent, surfaces, 4.5, mode.text),
     '--bt-accent': accent, '--bt-accent-ink': foreground,
     '--bt-accent-hover': mix(accent, tint, 0.12), '--bt-accent-pressed': mix(accent, tint, 0.23),
@@ -197,7 +197,7 @@ export const FOUNDATION_TOKENS_CSS = `
   --bt-recording-ring:color-mix(in srgb,var(--bt-recording) 35%,transparent);
   --bt-hairline:rgba(228,228,228,.04);
   --bt-shadow-ink:#000;
-  --bt-scrim:rgba(0,0,0,.32);
+  --bt-scrim:rgba(0,0,0,.17);
   --bt-font-fallback:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   --bt-font:var(--dsw-font-family,var(--bt-font-fallback));
   --bt-font-hidden:0;

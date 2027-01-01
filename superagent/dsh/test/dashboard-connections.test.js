@@ -86,7 +86,7 @@ test('restricted connections preserve only authorized readouts and explain unava
   assert.equal(cards.models.disabledReason, null)
 })
 
-test('Dashboard keeps a native button per settings card and restores its focus and scroll without a conversation', async context => {
+test('dashboard settings cards pass their native trigger without recording a route change', async context => {
   const { window } = new JSDOM('<main></main>', { url: 'https://dashboard.test/', pretendToBeVisual: true })
   const { document } = window
   const globals = { window, document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true }
@@ -122,11 +122,11 @@ test('Dashboard keeps a native button per settings card and restores its focus a
     const [trigger, destination] = opened.pop()
     assert.equal(trigger, button)
     assert.equal(destination, target)
-    assert.equal(position.returnTo.card, id)
-    await act(async () => root.render(null))
+    assert.equal(position.returnTo, null)
     await show()
-    assert.equal(document.activeElement, document.querySelector(selector))
-    assert.equal(document.querySelector('.bt-runtime-health').scrollTop, 146)
+    assert.equal(document.activeElement, button)
+    assert.equal(document.querySelector('.bt-runtime-health'), page)
+    assert.equal(page.scrollTop, 146)
   }
   assert.match(DASHBOARD_CSS, /\.bt-health-grid\{[^}]*grid-template-columns:repeat\(3,/u)
   assert.match(DASHBOARD_CSS, /\[data-health-card=channels\]\{[^}]*grid-column:span 2/u)

@@ -552,9 +552,15 @@ test('the mounted account menu opens existing settings and returns focus to its 
 test('a paired viewer can open settings and connection details without access to local setup', async context => {
   const connection = { connected: true, address: 'https://fixture.invalid', instanceId: 'fixture', client: { id: 'viewer', label: 'Viewer' },
     capabilities: ['read'] }
-  const { act, click, document, findButton, requests, window } = await mountProduct(context, { connection })
+  const { act, click, document, findButton, key, requests, window } = await mountProduct(context, { connection })
   const footer = document.querySelector('.bt-product-footer')
-  assert.ok(findButton('Settings', footer))
+  const settings = findButton('Settings', footer)
+  await key(settings, 'ContextMenu')
+  const menu = document.getElementById(settings.getAttribute('aria-controls'))
+  assert.ok(findButton('Connectors', menu))
+  assert.ok(!findButton('Usage', menu))
+  assert.ok(!findButton('Automation tasks', menu))
+  await key(menu, 'Escape')
   assert.ok(findButton('Connectors', footer))
   assert.ok(!findButton('Enter a DeepSeek API key'))
   assert.ok(document.querySelector('#main-message').disabled)

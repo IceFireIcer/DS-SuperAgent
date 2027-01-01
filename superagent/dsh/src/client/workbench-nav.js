@@ -45,11 +45,14 @@ function useHeaderSpace(bar, title, location, children, total) {
       frame.style.setProperty('--bt-caption-inset', Math.max(0, inset - trailing) + 'px')
       const width = node.clientWidth
       if (!width) return
-      const label = Math.min(168, [...heading.children].reduce((sum, item) => sum + item.scrollWidth, 0))
+      const label = [...heading.children].reduce((sum, item) => sum + item.scrollWidth, 0)
       const utilities = [...tools.children].reduce((sum, item) => sum + Math.min(96, item.scrollWidth) + 4, 0)
-      const side = Math.max(72, label, utilities) + 12
-      const fits = count => width >= count * step + 2 * (side + (total > count ? scrollEdge : edge))
-      setSlots(fits(5) ? 5 : fits(3) ? 3 : 2)
+      // Shorten a long title before removing a primary seat. Keep room for the host controls.
+      const fits = (count, titleWidth) => {
+        const side = Math.max(72, Math.min(titleWidth, label), utilities) + 12
+        return width >= count * step + 2 * (side + (total > count ? scrollEdge : edge))
+      }
+      setSlots(fits(5, 168) ? 5 : fits(3, 128) ? 3 : 2)
     }
     measure()
     const observer = window.ResizeObserver && new window.ResizeObserver(measure)
@@ -98,7 +101,8 @@ function PageHint({ button, page, expanded }) {
   useLayoutEffect(() => {
     const place = () => {
       const rect = button.getBoundingClientRect()
-      hint.current.style.left = rect.left + rect.width / 2 + 'px'
+      const inset = hint.current.offsetWidth / 2 + 8
+      hint.current.style.left = Math.max(inset, Math.min(rect.left + rect.width / 2, window.innerWidth - inset)) + 'px'
       hint.current.style.top = rect.bottom + 8 + 'px'
     }
     place()
@@ -108,7 +112,7 @@ function PageHint({ button, page, expanded }) {
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
-  }, [button, expanded])
+  }, [button, expanded, page.name, page.status])
   return createPortal(h('div', { ref: hint, className: 'bt-island-hint', role: 'tooltip' },
     page.name, page.status && h('span', null, page.status)), document.body)
 }
@@ -184,6 +188,9 @@ function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger
   const size = expanded ? count : compact.length
   const expandedPages = wings ? entries : [...compact, ...entries.filter(page => !compact.includes(page))]
   const pages = expanded ? expandedPages : compact
+  // A pair of wings changes the track's origin. Keep the highlight relative to its centre.
+  const current = pages.indexOf(selected)
+  const offset = (current - (size - 1) / 2) * step
   const hinted = !held && pages.find(page => page.id === tip?.dataset.page)
   const overflow = expanded && entries.length > count
   const fullWidth = count * step + 2 * (entries.length > count ? scrollEdge : edge)
@@ -222,7 +229,8 @@ function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger
       }
     },
   }, overflow && scrollButton(-1, t('Scroll left'), ChevronLeftIcon),
-  h('div', { className: 'bt-island-track', ref: track, style: { width: size * step },
+  h('div', { className: 'bt-island-track', ref: track,
+    style: { width: size * step, '--bt-current-offset': current >= 0 ? offset + 'px' : undefined },
     onKeyDown: navigateByKey,
     onScroll: () => {
       setInteraction(previous => previous.tip === previous.focus ? previous : { ...previous, tip: previous.focus })
@@ -247,13 +255,14 @@ function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger
             showMenu(page, event.currentTarget)
           }
         },
-      }, h(page.icon), page.status && !badge && h('span', { className: 'bt-island-dot', 'aria-hidden': true })),
+      }, h(page.icon), page.status && !badge && h('span', { className: 'bt-island-dot', 'aria-hidden': true },
+        page.count ? (page.count > 99 ? '99+' : page.count) : null)),
       badge ? h(NotificationList, { ...notices, onExpandedChange: setNoticesOpen }) : null)
   })), overflow && scrollButton(1, t('Scroll right'), ChevronRightIcon),
   hinted && h(PageHint, { button: tip, page: hinted, expanded }))
 }
 
-function PageBar({ actions, current, title, unread, pending, workPending, healthLabel, conversationCreating,
+function PageBar({ actions, current, title, unread, pending, workPending, decisionCount, healthLabel, conversationCreating,
   modalOpen, children, conversation, views, notices }) {
   const [pinned, setPinned] = useState(readPins)
   const [editing, setEditing] = useState(false)
@@ -266,8 +275,8 @@ function PageBar({ actions, current, title, unread, pending, workPending, health
       status: pending && t('Needs your decision') },
     { id: 'main', name: t('Conversation'), icon: ChatsIcon, open: actions.openMain, compact: true,
       status: unread && t('Unread activity') },
-    { id: 'work', name: t('Work'), icon: FolderIcon, open: actions.openWork, compact: true,
-      status: workPending && t('Needs attention') },
+    { id: 'work', name: t('Work'), icon: FolderIcon, open: actions.openWork, compact: true, count: decisionCount,
+      status: decisionCount ? t('Pending decisions · {count}', { count: decisionCount }) : workPending && t('Needs attention') },
     { id: 'health', name: t('Dashboard'), icon: GaugeIcon, open: actions.openHealth, compact: true, status: healthLabel },
     { id: 'new', name: t('New conversation'), icon: PlusIcon, open: actions.createConversation,
       busy: conversationCreating, status: conversationCreating && t('Creating…') },
@@ -357,7 +366,6 @@ export const WORKBENCH_CSS = `
 .bt-workbench-nav :is(button,input,.bt-conversation-edit,.bt-island){-webkit-app-region:no-drag}
 .bt-workbench-nav>.bt-pages{margin-inline:var(--bt-leading-inset,0px) var(--bt-caption-inset,0px)}
 .bt-workbench-panel>.bt-workbench-nav{min-height:54px;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--bt-line);background:var(--bt-main)}
-.bt-workbench-panel>:not(.bt-workbench-nav,.bt-collab-nav){animation:bt-surface-enter var(--bt-duration-enter) var(--bt-ease-out)}
 .bt-pages{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:12px;min-width:0;flex:1;width:100%}
 .bt-pages button,.bt-pages-menu button{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:7px;min-height:35px;min-width:34px;max-width:100%;padding:6px 11px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:inherit;font-weight:500;cursor:pointer;-webkit-app-region:no-drag;transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-spring)}
 .bt-pages button>svg,.bt-pages-menu button>svg{width:17px;height:17px;flex:none}
@@ -371,7 +379,7 @@ export const WORKBENCH_CSS = `
 .bt-page-location+.bt-page-title{font-weight:400;color:var(--bt-ink-2)}
 .bt-page-heading>.bt-conversation-edit{flex:1;min-width:0}
 .bt-island{position:relative;isolation:isolate;display:flex;align-items:center;padding:2px var(--bt-island-edge);-webkit-app-region:no-drag}
-.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:0 auto 0 50%;width:var(--bt-island-width);translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
+.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:2px auto 2px 50%;width:var(--bt-island-width);translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:var(--bt-radius-pill);corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-md)}
 .bt-island[data-overflow=true]::before{
   --bt-fade-low:color-mix(in srgb,var(--bt-ink) 18%,transparent);
   --bt-fade-high:color-mix(in srgb,var(--bt-ink) 65%,transparent);
@@ -382,25 +390,32 @@ export const WORKBENCH_CSS = `
 .bt-island .bt-island-scroll:first-child{left:0}
 .bt-island .bt-island-scroll:last-child{right:0}
 .bt-island .bt-island-scroll>svg{width:18px;height:18px;pointer-events:none}
-.bt-island-track{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-snap-type:x mandatory}
+.bt-island-track{position:relative;display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-snap-type:x mandatory}
+.bt-island-track:has([data-page][aria-current])::before{content:'';position:absolute;pointer-events:none;inset-block:4px;left:50%;width:calc(var(--bt-island-step) - 6px);transform:translateX(calc(var(--bt-current-offset) - 50%));border-radius:var(--bt-radius-pill);corner-shape:round;background:var(--bt-active)}
 .bt-island-item{position:relative;flex:none;width:var(--bt-island-step);height:44px;scroll-snap-align:start}
-.bt-pages .bt-island button[data-page]{position:relative;box-sizing:border-box;width:100%;height:100%;padding:0;border-radius:999px;corner-shape:round}
-.bt-island button[data-page]>svg{width:24px;height:24px;pointer-events:none}
+.bt-pages .bt-island button[data-page]{position:relative;box-sizing:border-box;width:100%;height:100%;padding:0;border-radius:var(--bt-radius-pill);corner-shape:round;background:transparent}
+.bt-island button[data-page]:enabled:is(:hover,:focus-visible,[aria-expanded=true]):not([aria-current])::before{content:'';position:absolute;inset:4px 3px;background:var(--bt-surface-hover);border-radius:inherit;corner-shape:round}
+.bt-island button[data-page]>svg{position:relative;width:20px;height:20px;pointer-events:none}
 .bt-island button:disabled{cursor:default;color:var(--bt-ink-3)}
 .bt-island button[aria-busy=true]{cursor:progress}
-.bt-island-dot{position:absolute;top:4px;right:6px;width:8px;height:8px;border-radius:999px;corner-shape:round;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-surface-raised);pointer-events:none}
+.bt-island-dot{position:absolute;top:4px;right:6px;width:8px;height:8px;border-radius:var(--bt-radius-pill);corner-shape:round;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-surface-raised);pointer-events:none}
 .bt-island :is([data-page=collaboration],[data-page=work]) .bt-island-dot{background:var(--bt-warn)}
+.bt-island [data-page=work] .bt-island-dot:not(:empty){display:grid;place-items:center;box-sizing:border-box;top:1px;right:0;width:auto;min-width:16px;height:16px;padding-inline:4px;font:600 var(--bt-font-caption)/1 var(--bt-font);font-variant-numeric:tabular-nums;color:var(--bt-card)}
 .bt-island [data-page=health] .bt-island-dot{background:var(--bt-danger)}
-.bt-island-hint{position:fixed;z-index:1000;translate:-50% 0;pointer-events:none;max-width:240px;padding:5px 10px;border-radius:var(--bt-radius-input);background:var(--bt-ink);color:var(--bt-main);box-shadow:var(--bt-shadow-md);font:500 var(--bt-font-small)/1.5 var(--bt-font);text-align:center;overflow-wrap:anywhere}
-.bt-island-hint span{display:block;font-weight:400}
+.bt-island-hint{position:fixed;z-index:1000;translate:-50% 0;pointer-events:none;width:max-content;max-width:min(240px,calc(100vw - 40px));padding:6px 10px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-surface-raised);color:var(--bt-ink);box-shadow:var(--bt-shadow-md);font:500 var(--bt-font-small)/1.5 var(--bt-font);text-align:center;overflow-wrap:anywhere}
+.bt-island-hint span{display:block;color:var(--bt-ink-2);font-weight:400}
 @media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-workbench-panel>:not(.bt-workbench-nav,.bt-collab-nav){animation:bt-surface-enter var(--bt-duration-enter) var(--bt-ease-out)}
   body:not([data-bt-motion=quiet]) .bt-island::before{transition:${spring(SPRING_SHAPE, 'scale')}}
+  body:not([data-bt-motion=quiet]) .bt-island-track::before{transition:${spring(SPRING_TAP, 'transform')}}
+  body:not([data-bt-motion=quiet]) .bt-island-hint{animation:bt-island-hint-in var(--bt-duration-fast) var(--bt-ease-out)}
   .bt-island[data-wings=true] .bt-island-item:first-child{--bt-enter-from:20px}
   .bt-island[data-wings=true] .bt-island-item:nth-child(5){--bt-enter-from:-20px}
   body:not([data-bt-motion=quiet]) .bt-island[data-wings=true] .bt-island-item:is(:first-child,:nth-child(5)) button>:is(svg,.bt-island-dot),
   body:not([data-bt-motion=quiet]) .bt-island-scroll>svg{animation:bt-island-enter ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 }
 @keyframes bt-island-enter{from{opacity:0;transform:translateX(var(--bt-enter-from,0px))}to{opacity:1;transform:none}}
+@keyframes bt-island-hint-in{from{opacity:0;transform:translateY(-4px)}}
 .bt-workbench-tools{grid-column:3;grid-row:1;justify-content:flex-end;gap:4px}
 @container (max-width:360px){
   .bt-pages .bt-workbench-tools:not(:empty){grid-row:2;grid-column:1/-1;justify-content:flex-start;margin-right:0}
@@ -408,13 +423,17 @@ export const WORKBENCH_CSS = `
   .bt-pages:has(.bt-conversation-edit) .bt-island{grid-column:2;grid-row:1}
   .bt-pages:has(.bt-conversation-edit) .bt-workbench-tools:not(:empty){grid-row:3}
 }
-.bt-pages-menu{position:fixed;z-index:1000;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-lg);font:var(--bt-font-body)/1.4 var(--bt-font);transform-origin:top center;animation:bt-menu-enter var(--bt-duration-base) var(--bt-ease-spring)}
+.bt-pages-menu{position:fixed;z-index:1000;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-lg);font:var(--bt-font-body)/1.4 var(--bt-font);transform-origin:top center}
 .bt-pages-menu-group{display:flex;flex-direction:column;gap:2px;min-width:0}
 .bt-pages-menu [role=menuitem]{flex:1;min-width:0;justify-content:flex-start;gap:10px;overflow-wrap:anywhere;color:var(--bt-ink)}
 .bt-pages-menu [role=menuitem] span{min-width:0;overflow-wrap:anywhere;text-align:start}
 .bt-pages-menu [role=menuitemcheckbox]{min-width:34px;padding-inline:8px}
 .bt-pages-menu [data-separator-before]{margin-top:4px;border-top:1px solid var(--bt-line)}
-.bt-pages-menu[data-leaving]{opacity:0;scale:.985;transition:opacity var(--bt-duration-fast),scale var(--bt-duration-fast);pointer-events:none}
+.bt-pages-menu[data-leaving]{opacity:0;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-pages-menu{animation:bt-menu-enter var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) .bt-pages-menu[data-leaving]{scale:.985;transition:opacity var(--bt-duration-fast),scale var(--bt-duration-fast)}
+}
 /* Use the same leading seat at every Session width. The native utilities and corner retain their own controls. */
 [data-slot="conversation.header"] header:has(.bt-pages){display:flex;align-items:center;gap:8px;min-height:54px;box-sizing:border-box;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));background:var(--bt-main);border-bottom:1px solid var(--bt-line)}
 [data-slot="conversation.header"] header:has(.bt-pages)>:has(>[data-slot="conversation.header.leading"]){flex:1;min-width:0;display:flex}
@@ -426,7 +445,7 @@ export const WORKBENCH_CSS = `
 [data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"] :has(>nav){flex:0 1 auto;min-width:0}
 /* An empty Environment section still leaves a docked panel frame in the host. */
 [data-slot="conversation.chat.aside"] [data-session-panel]:has(>[data-session-panel-section]:only-child [data-slot="conversation.session.panel.environment.row"]):not(:has([data-slot="conversation.session.panel.environment.row"]>[data-slot-item]>*)){display:none}
-body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}
-@media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}}
+body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu button,.bt-soft){transition:none}
+@media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu button,.bt-soft){transition:none}}
 @media(max-width:1151px){.bt-workbench-nav{gap:8px}.bt-pages{gap:8px}.bt-pages button{padding-inline:8px}}
 `

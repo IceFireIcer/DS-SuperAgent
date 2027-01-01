@@ -49,7 +49,7 @@ const productEndpoints = new Set(`
   usage-breakdown
   phone-status phone-set phone-pair phone-pair-cancel phone-remove
   capability-list capability-resolve capability-save capability-delete capability-approve capability-bind capability-policy capability-select
-  worker-profile-list worker-profile-create worker-profile-update capability-request-list
+  worker-engine-status worker-profile-list worker-profile-create worker-profile-update capability-request-list
   capability-request-review capability-request-install capability-request-verify capability-request-enable
   operation-policy-list operation-policy-save operation-policy-delete operation-authorization
   operation-approval-list operation-approval-decide operation-approval-revoke

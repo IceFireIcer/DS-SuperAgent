@@ -1,19 +1,12 @@
 import { createElement as h } from 'react'
-import { AccountModelOverview } from './account-settings.js'
+import { AccountModelOverview, RoleCard } from './account-settings.js'
 import { getAppearance } from './appearance.js'
 import {
   CalendarIcon, ChevronRightIcon, ConnectorIcon, FolderIcon, GaugeIcon, PeopleIcon,
   SideIcon, SlidersIcon, TerminalIcon,
 } from './icons.js'
 import { t } from './i18n.js'
-import { roleName } from './roles.js'
 import { allThemes } from './themes.js'
-
-function RoleCard({ role, loading, onOpen }) {
-  return h('button', { type: 'button', className: 'bt-ov-bot', onClick: onOpen },
-    h('span', { className: 'bt-ov-bot-name' }, roleName(role.id)),
-    h('span', { className: 'bt-ov-bot-model', title: role.model }, role.model || (loading ? t('Loading…') : t('No model selected'))))
-}
 
 function Tile({ icon: Icon, title, onOpen, value }) {
   return h('button', { type: 'button', className: 'bt-ov-tile', onClick: onOpen },
@@ -48,7 +41,8 @@ export function SettingsOverview({ overview = {}, onNavigate, available = () => 
   const rolesSection = showAccount ? h(AccountModelOverview, { overview, onNavigate, canEdit }) : canEdit('roles') ? h('section', { className: 'bt-ov-section' },
     h('h3', null, t('Roles')),
     h('div', { className: 'bt-ov-roles' },
-      roles.map(role => h(RoleCard, { key: role.id, role, loading: overview.loading, onOpen: () => onNavigate('roles') })),
+      roles.map(role => h(RoleCard, { key: role.id, id: role.id, title: role.model,
+        model: role.model || (overview.loading ? t('Loading…') : t('No model selected')), onOpen: () => onNavigate('roles') })),
       !roles.length ? h('button', { type: 'button', className: 'bt-ov-bot', onClick: () => onNavigate('roles') },
         t('Open role settings')) : null,
       showModelCount ? h('button', { type: 'button', className: 'bt-ov-bot', onClick: () => onNavigate('providers') },
@@ -76,10 +70,11 @@ export function SettingsOverview({ overview = {}, onNavigate, available = () => 
     ['usage-overview', GaugeIcon, 'Usage'],
   ].filter(([id]) => canOpen(id))
   return h('div', { className: 'bt-settings-page bt-ov-page', 'data-page': 'overview' }, attention, rolesSection,
-    tiles.length ? h('section', { className: 'bt-ov-tiles', 'aria-label': t('Overview'),
-      style: { '--bt-ov-columns': tiles.length } }, tiles) : null,
-    links.length ? h('nav', { className: 'bt-ov-links', 'aria-label': t('Settings pages') },
-      links.map(([id, Icon, label]) => h('button', { key: id, type: 'button', className: 'bt-settings-item',
-        onClick: () => onNavigate(id) }, h(Icon), h('span', { className: 'bt-settings-label' }, t(label)),
-      h(ChevronRightIcon)))) : null)
+    tiles.length || links.length ? h('section', { className: 'bt-ov-section' },
+      h('h3', null, t('Quick access')),
+      tiles.length ? h('div', { className: 'bt-ov-tiles', style: { '--bt-ov-columns': tiles.length } }, tiles) : null,
+      links.length ? h('nav', { className: 'bt-ov-links', 'aria-label': t('Settings pages') },
+        links.map(([id, Icon, label]) => h('button', { key: id, type: 'button', className: 'bt-settings-item',
+          onClick: () => onNavigate(id) }, h(Icon), h('span', { className: 'bt-settings-label' }, t(label)),
+        h(ChevronRightIcon)))) : null) : null)
 }

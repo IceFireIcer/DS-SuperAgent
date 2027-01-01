@@ -258,13 +258,14 @@ test('leaving a changed Roles form asks before losing the draft or its destinati
   const field = () => dialog().querySelector('[aria-label="Main instructions"]')
   await click(field().closest('details').querySelector('summary'))
   await fill(field(), 'Review the draft before leaving.')
+  assert.ok(launcher.closest('[inert]'), 'the workbench cannot receive input behind settings')
   for (const leave of [
     () => click(findButton('Back to workbench', dialog())),
-    () => click(findButton('Connectors', document.querySelector('.bt-product-footer'))),
+    () => click(document.querySelector('.bt-superagent-settings-layer > .bt-scrim')),
     () => key(field(), 'Escape'),
     () => click(findButton('Cancel', dialog())),
     () => openGroup('Models'),
-    () => click(launcher),
+    () => openGroup('Connect'),
   ]) {
     await leave()
     const confirm = document.querySelector('[role=alertdialog]')

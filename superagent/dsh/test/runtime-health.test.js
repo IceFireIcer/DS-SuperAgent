@@ -159,6 +159,32 @@ test('the default usage page and dashboard agree on 53 Monday weeks, UTC totals,
   await compare(usageReport([], { status: 'partial', missingTimeCalls: 2 }), 'Active days unavailable')
 })
 
+test('the full heatmap links square selection and keyboard navigation to the UTC date without filling gaps in partial usage', async context => {
+  const { document, show } = await mountPage(context)
+  const rows = [row(day - 7 * 24 * hour, 12), row(day, 0), row(day + hour, 2)]
+  const report = usageReport(rows, { status: 'partial' })
+  await show(h(ProductOperationsSettings, { binding, section: 'usage', call: async () => report }))
+  const heat = document.querySelector('.bt-us-heat')
+  const input = heat.querySelector('input[type=date]')
+  const plot = heat.querySelector('.bt-us-heat-scroll')
+  const cells = plot.querySelector('[role=img]').children
+  const move = key => act(async () => plot.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true })))
+  await act(async () => cells[366].click())
+  assert.equal(input.value, '2025-01-08')
+  assert.equal(heat.querySelector('output').textContent, '2 tokens')
+  await move('ArrowRight')
+  assert.equal(input.value, '2025-01-08')
+  await move('ArrowLeft')
+  assert.equal(input.value, '2025-01-01')
+  assert.equal(heat.querySelector('[data-selected]'), cells[359])
+  assert.equal(heat.querySelector('output').textContent, '12 tokens')
+  await move('ArrowDown')
+  assert.equal(input.value, '2025-01-02')
+  assert.equal(heat.querySelector('output').textContent, 'Usage unavailable.')
+  await act(async () => cells[367].click())
+  assert.equal(input.value, '2025-01-02')
+})
+
 test('a late bridge response cannot replace a fresh snapshot after a timeout and retry', async context => {
   context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: checkedAt })
   const { monitor, calls, apply, runtime } = monitorFixture()
@@ -302,14 +328,20 @@ async function visitCard(app, id, checkDestination) {
   const trigger = card()
   assert.ok(trigger?.matches('button:enabled'), id)
   assert.equal(trigger.querySelector('button, a, input, [tabindex]'), null)
-  document.querySelector('.bt-runtime-health').scrollTop = 178
+  const dashboard = document.querySelector('.bt-runtime-health')
+  dashboard.scrollTop = 178
   await click(trigger)
-  assert.equal(document.querySelector('.bt-runtime-health'), null)
+  if (id === 'models' || id === 'channels') {
+    assert.ok(dashboard === document.querySelector('.bt-runtime-health'))
+    assert.ok(dashboard.closest('[inert]'))
+    assert.equal(layout.panelInfo.getSnapshot().activePanelId, 'superagent-health')
+  } else assert.equal(document.querySelector('.bt-runtime-health'), null)
   await checkDestination()
   await click(findButton('Back to dashboard'))
   // Settings also schedules focus restoration on the next frame.
   await app.act(async () => new Promise(resolve => app.window.requestAnimationFrame(resolve)))
   assert.equal(layout.panelInfo.getSnapshot().activePanelId, 'superagent-health')
+  assert.ok(!card().closest('[inert]'))
   assert.ok(document.activeElement === card(), id + ' regains focus')
   assert.equal(document.querySelector('.bt-runtime-health').scrollTop, 178)
 }
@@ -450,6 +482,10 @@ test('a card has one target and restores scroll and focus on return, with conver
     assert.equal(card(id).querySelector('button, a'), null)
     await act(async () => card(id).click())
     assert.equal(opened, card(id))
+    if (id === 'models' || id === 'channels') {
+      assert.equal(position.returnTo, null)
+      continue
+    }
     await show(h(DashboardReturn, { onReturn: () => { opened = null } }))
     const back = document.querySelector('.bt-health-return button')
     assert.equal(back.textContent, 'Back to dashboard')

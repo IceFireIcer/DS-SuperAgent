@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { productCall } from './api.js'
 import { hostText, t } from './i18n.js'
+import { ChevronRightIcon } from './icons.js'
 import { ResultReviewSummary } from './result-review.js'
 import { currentAssignment, groupDelegations, workPhase } from './delegation-state.js'
 import { CopyText, ProductChatRow } from './product-chat.js'
@@ -104,8 +105,9 @@ function WorkItem({ work, onRole, renderItem, renderDetails }) {
     || work.outcome?.reportId && work.outcome.reportId !== work.progress.report.id)) phase = 'unconfirmed'
   return h('details', { className: 'bt-brief-item', onToggle: event => setExpanded(event.currentTarget.open), 'data-work-item-id': brief.workItemId ?? brief.id,
     'data-ticket-id': receipt.ticketId, 'data-direction-version': control?.ticketVersion, tabIndex: -1 },
-    h('summary', null, h('span', { className: 'bt-brief-goal' }, brief.goal || t('Work item')),
-      control?.ticketVersion ? h('span', null, t('Direction v{version}', { version: control.ticketVersion })) : null,
+    h('summary', null, h(ChevronRightIcon),
+      h('span', { className: 'bt-brief-goal' }, brief.goal || t('Work item')),
+      control?.ticketVersion ? h('span', { className: 'bt-brief-version' }, t('Direction v{version}', { version: control.ticketVersion })) : null,
       h('span', { className: 'bt-brief-phase', role: 'status', 'data-phase': phase }, phaseLabel(phase))),
     h('div', { className: 'bt-brief-body' },
       receipt.reason ? h('p', { className: 'bt-main-error' }, receipt.reason) : null,
@@ -198,9 +200,9 @@ function Delegation({ group, updates, receipts, onQuote, onRole, renderItem, ren
         requested.map((intent, index) => h(Requirements, { key: index, intent }))) : null,
       updates?.length ? h(WorkUpdates, { updates, onQuote }) : null,
       h('details', null, h('summary', null, t('Technical details')),
-        h('pre', null, ids), h(CopyText, { text: ids, label: t('Copy details') }),
+        h('pre', { tabIndex: 0 }, ids), h(CopyText, { text: ids, label: t('Copy details') }),
         receipts?.map((detail, index) => h('div', { key: index }, h('strong', null, t('Tool output')),
-          h('pre', null, detail.text), detail.truncated ? h('p', null, t('Only the first part of this turn is available here.')) : null)))))
+          h('pre', { tabIndex: 0 }, detail.text), detail.truncated ? h('p', null, t('Only the first part of this turn is available here.')) : null)))))
 }
 
 export function DelegationCards({ works, history, ...props }) {
@@ -213,33 +215,73 @@ export const DELEGATION_CSS = `
 .bt-native-message-actions{display:flex;gap:4px 20px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--bt-ink-2)}
 .bt-native-message-actions .bt-message-actions+ .bt-message-actions{border-inline-start:1px solid var(--bt-line);padding-inline-start:12px}
 .bt-brief-updates button[aria-pressed=true]{background:var(--bt-active);color:var(--bt-ink)}
-.bt-main-work.bt-delegation{width:100%;margin:12px auto 0;padding:0 16px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);font:14px/20px var(--bt-font);color:var(--bt-ink);overflow-wrap:anywhere;min-width:0}
+.bt-main-work.bt-delegation{
+  width:100%;max-width:100%;min-width:0;margin:8px auto 0;padding:0;border:0;background:transparent;
+  font:400 var(--dsh-content-font-size,var(--bt-font-body))/1.55 var(--bt-font);color:var(--bt-ink);overflow-wrap:anywhere
+}
 .bt-delegation>header,.bt-delegation>footer,.bt-brief-links,.bt-message-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--bt-ink-2);font-size:13px;line-height:20px}
-.bt-delegation>header{padding:8px 0}.bt-delegation>header strong{color:var(--bt-ink);font-size:14px;font-weight:600}.bt-delegation>header button{margin-inline-start:auto}
-.bt-delegation button.bt-soft,.bt-message-actions button.bt-soft{min-height:34px;height:auto;white-space:normal;overflow-wrap:anywhere;max-width:100%;padding:4px 8px;border-radius:8px}
-.bt-delegation :is(button,summary,details):focus-visible,.bt-message-actions button:focus-visible,.bt-message-extra summary:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+.bt-delegation>header{padding:0 8px 4px 12px}
+.bt-delegation>header strong{color:var(--bt-ink);font-size:var(--bt-font-body);font-weight:600}
+.bt-delegation button.bt-soft,.bt-message-actions button.bt-soft{min-height:32px;height:auto;white-space:normal;overflow-wrap:anywhere;max-width:100%;padding:4px 8px;border-radius:var(--bt-radius-input)}
+.bt-delegation>header button.bt-soft{margin-inline-start:auto;border:0;background:transparent;font-size:inherit;color:var(--bt-ink-2)}
+.bt-delegation>header button.bt-soft:hover{background:var(--bt-surface-hover);color:var(--bt-ink)}
+.bt-delegation :is(button,summary,details,pre):focus-visible,.bt-message-actions button:focus-visible,.bt-message-extra summary:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-delegation summary,.bt-message-extra summary{cursor:pointer;min-height:34px;line-height:20px;padding:8px 0;box-sizing:border-box}
 .bt-delegation summary::marker,.bt-message-extra summary::marker{color:var(--bt-ink-2)}.bt-delegation summary:hover{color:var(--bt-accent)}
-.bt-brief-item,.bt-delegation>footer{border-top:1px solid var(--bt-line-2)}
-.bt-brief-item{padding-inline:12px;margin-inline:-12px}
-.bt-brief-item>summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 0;list-style:none}
+.bt-brief-item{padding-inline:12px;background:var(--bt-surface-raised)}
+.bt-brief-item:first-of-type{border-start-start-radius:var(--bt-radius-card);border-start-end-radius:var(--bt-radius-card)}
+.bt-brief-item:last-of-type{border-end-start-radius:var(--bt-radius-card);border-end-end-radius:var(--bt-radius-card)}
+.bt-brief-item+.bt-brief-item>summary{border-block-start:1px solid var(--bt-line)}
+.bt-brief-item:not([open]):hover{background:var(--bt-surface-hover)}
+.bt-brief-item>summary{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:10px 4px;line-height:1.5;list-style:none}
 .bt-brief-item>summary::-webkit-details-marker{display:none}
-.bt-brief-item>summary:before{content:'';width:6px;height:6px;margin:0 4px;transform:rotate(-45deg);border-right:1.5px solid var(--bt-ink-2);border-bottom:1.5px solid var(--bt-ink-2)}
-.bt-brief-item[open]>summary:before{transform:rotate(45deg)}.bt-brief-goal{flex:1 1 160px;min-width:0;white-space:pre-wrap}
-.bt-brief-phase{color:var(--bt-ink-2);font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:8px}
-.bt-brief-phase:before{content:'';background:currentColor;border-radius:50%;width:6px;height:6px;flex:none}
-.bt-brief-phase[data-phase=running]:before{background:var(--bt-accent)}.bt-brief-phase:is([data-phase=waiting],[data-phase=environment-waiting],[data-phase=blocked]):before{border-radius:0;transform:rotate(45deg);background:var(--bt-warn)}
-.bt-brief-phase:is([data-phase=failed],[data-phase=rejected]):before{border-radius:0;background:var(--bt-danger)}
-.bt-brief-body{padding:0 0 16px}.bt-brief-body :is(.bt-main-work-detail,.bt-main-work-id){margin-top:8px;line-height:20px;white-space:pre-wrap}
+.bt-brief-item>summary>svg{flex:none;width:16px;height:16px;color:var(--bt-ink-2)}
+.bt-brief-item[open]>summary>svg{transform:rotate(90deg)}
+.bt-brief-goal{flex:1 1 160px;min-width:0;white-space:pre-wrap;color:var(--bt-ink);font-weight:500}
+.bt-brief-version{font-size:var(--bt-font-small);color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
+.bt-brief-phase{min-width:0;margin-inline-start:auto;color:var(--bt-ink-2);font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:8px}
+.bt-brief-phase:before{content:'';background:currentColor;border-radius:var(--bt-radius-round);width:6px;height:6px;flex:none}
+.bt-brief-phase[data-phase=running]{color:var(--bt-accent-text)}
+.bt-brief-phase[data-phase=reported]{color:var(--bt-green)}
+.bt-brief-phase:is([data-phase=waiting],[data-phase=environment-waiting],[data-phase=blocked]){color:var(--bt-warn)}
+.bt-brief-phase:is([data-phase=waiting],[data-phase=environment-waiting],[data-phase=blocked]):before{border-radius:0;transform:rotate(45deg)}
+.bt-brief-phase:is([data-phase=failed],[data-phase=rejected]){color:var(--bt-danger)}
+.bt-brief-phase:is([data-phase=failed],[data-phase=rejected]):before{border-radius:0}
+.bt-brief-body{padding:0 4px 16px}.bt-brief-body :is(.bt-main-work-detail,.bt-main-work-id){margin-top:8px;line-height:20px;white-space:pre-wrap}
 .bt-brief-body .bt-main-work-handoff-actions label{min-width:0;max-width:100%}.bt-brief-body select{max-width:100%}
-.bt-brief-facts{margin:0 0 8px;padding:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:12px;border-radius:8px;background:var(--bt-main);font-size:13px}
+.bt-brief-facts{margin:0 0 8px;padding:8px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:12px;font-size:13px}
 .bt-brief-facts dt,.bt-brief-requirements span{color:var(--bt-ink-2);font-size:12px}.bt-brief-facts dd{margin:4px 0 0}
-.bt-delegation>footer{gap:0 16px;padding:4px 0}.bt-delegation>footer details[open]{flex-basis:100%;min-width:0;max-width:100%;padding-bottom:8px}
+.bt-delegation>footer{gap:0 16px;padding:0 12px;font-size:var(--bt-font-small)}
+.bt-delegation>footer details{min-width:0;max-width:100%}
+.bt-delegation>footer details[open]{flex-basis:100%;padding-bottom:8px}
 .bt-brief-requirements{margin:8px 0;color:var(--bt-ink);white-space:pre-wrap}.bt-brief-requirements p{margin:4px 0}.bt-brief-requirements span{margin-inline-end:8px}
 .bt-delegation pre,.bt-message-extra pre{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;font-size:12px;line-height:20px;color:var(--bt-ink)}
 .bt-message-extra{font-size:13px;color:var(--bt-ink-2)}.bt-product-message .bt-bubble{min-width:0;overflow-wrap:anywhere}.bt-product-message pre{overflow:auto;max-width:100%}
 .bt-message-actions{gap:4px}.bt-product-message-user+.bt-message-actions{justify-content:flex-end}
 .bt-message-actions button.bt-soft{margin:0;color:var(--bt-ink-2);background:transparent;font-size:13px}
 .bt-message-actions button.bt-soft:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-main-messages:has(>[data-main-message-id]){gap:8px}
 .bt-main-messages .bt-product-message{margin:0 0 4px}.bt-message-extra+.bt-product-message{margin-top:4px}
+:where(body:not([data-bt-layout=flat])) .bt-main-messages .bt-product-message[data-main-chat=bot]>.bt-bubble{
+  padding:8px 16px;background:var(--bt-bubble);border-radius:var(--bt-radius-popover);border-end-start-radius:var(--bt-radius-menu-item)
+}
+.bt-main-messages .bt-product-message .bt-bubble :is(pre,table){max-width:100%;overflow:auto;scrollbar-width:thin}
+.bt-main-messages .bt-product-message .bt-bubble:has(table){overflow-x:auto}
+.bt-main-messages .bt-main-error{white-space:pre-wrap;overflow-wrap:anywhere}
+:is(.bt-main-messages,.bt-native-turn-cards) .bt-main-message-attachments button.bt-soft{
+  min-width:0;height:auto;white-space:normal;text-align:start;overflow-wrap:anywhere;
+  color:var(--bt-ink);font-size:13px;border:0;background:var(--bt-surface-soft)
+}
+:is(.bt-main-messages,.bt-native-turn-cards) .bt-main-message-attachments button.bt-soft:enabled:hover{background:var(--bt-surface-hover)}
+.bt-main-messages .bt-product-message-user~.bt-main-message-attachments{justify-content:flex-end}
+@media(hover:hover) and (pointer:fine){
+  .bt-main-messages .bt-message-actions[data-message-role] button.bt-soft{min-height:28px;font-size:var(--bt-font-small)}
+  .bt-main-messages>[data-main-message-id]:has(+[data-main-message-id])>div:not(:hover,:focus-within)>
+    .bt-message-actions:not(:has(.bt-message-feedback,[aria-expanded=true])){opacity:0}
+}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-main-messages .bt-message-actions{transition:opacity var(--bt-duration-fast) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-brief-item>summary>svg{transition:transform var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-brief-item[open]>.bt-brief-body{animation:bt-main-reveal var(--bt-duration-base) var(--bt-ease-out)}
+}
 `

@@ -1,8 +1,10 @@
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
+import { Segmented } from './motion.js'
 import { ChannelAccess, ConnectorPage, SensitiveField, settingsConflict, takeSecret } from './connector-settings-access.js'
 import { useSettingsForm } from './settings-edits.js'
+import { SettingsSectionContext } from './settings-sections.js'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 
 import { CONNECTOR_SETTINGS_CSS as ACCESS_CSS } from './connector-settings-access.js'
@@ -14,6 +16,7 @@ import { MailForm, MailPending, MailRules, MAIL_CSS } from './mail-settings.js'
 export const CONNECTOR_SETTINGS_CSS = ACCESS_CSS + CONNECTOR_CSS + CONNECTORS_PAGE_CSS + MAIL_CSS
 
 const connectorNames = { github: 'GitHub', feishu: 'Feishu' }
+const sourceNames = { github: 'GitHub source', feishu: 'Feishu source' }
 const connectorStates = {
   'not-configured': 'Not configured', configured: 'Ready to authorize', authorized: 'Authorized',
   expired: 'Authorization expired', 'credential-unavailable': 'Credential unavailable',
@@ -119,7 +122,7 @@ function OAuthForm({ item, disabled, save }) {
     h(FieldRow, { label: t('Save OAuth settings'), control: h(Action, { label: 'Save', submit: true, disabled: disabled || changed }) }))
 }
 
-function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login, run, invoke, reload, afterSave, setLogin,
+function OAuthApp({ provider, item, compact, canStore, canImport, readOnly, locked, login, run, invoke, reload, afterSave, setLogin,
   credentialImportBridge, call, instanceId, recheck, onOpenReceipts, editing, setEditor }) {
   const [batch, setBatch] = useState(null)
   const [selected, setSelected] = useState('')
@@ -149,7 +152,6 @@ function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login
   }, 'Provider disconnected.')
   const save = fields => run(async () => {
     await invoke('connector-save', { provider, commandId: crypto.randomUUID(), ...fields })
-    setEditor(null)
     await afterSave(reload)
   }, 'OAuth app saved.')
   const pick = () => run(async () => {
@@ -185,10 +187,12 @@ function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login
   const disabled = locked || authorizing || readOnly
   const audience = provider === 'github' ? t('Configured repository participants') : t('Authorized Feishu conversations')
 
-  return h(SectionCard, { title: t(connectorNames[provider]) },
-    h(FieldRow, { label: t('Connection status'), control: h(StatusChip,
-      { tone: item.state === 'authorized' ? 'success' : item.state === 'expired' ? 'warn' : 'neutral' },
-      t(connectorStates[item.state] ?? 'Unavailable')) }),
+  const signingIn = authorizing && login.provider === provider
+  const needsAttention = signingIn || item.state === 'expired' || item.state === 'credential-unavailable'
+  const status = h(StatusChip, { tone: needsAttention ? 'warn' : item.state === 'authorized' ? 'success' : 'neutral' },
+    t(signingIn ? 'Authorization pending' : connectorStates[item.state] ?? 'Unavailable'))
+  const fields = h(SectionCard, { title: compact ? null : t(connectorNames[provider]) },
+    compact ? null : h(FieldRow, { label: t('Connection status'), control: status }),
     h(ChannelAccess, { audience: item.sourceConfigured ? audience : t('No configured source'), readOnly: readOnly || !canStore,
       target: item.sourceConfigured ? { instanceId, channel: provider } : null, onOpenReceipts }),
     !readOnly && item.repository ? h(FieldRow, { label: t('GitHub source repository'), hint: item.repository,
@@ -204,7 +208,7 @@ function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login
         h(Action, { label: 'Authorize', action: start, disabled: disabled || editing || !canStore || !item.hasClientSecret }),
         item.authorization ? h(Action, { label: 'Disconnect', action: disconnect, disabled: disabled || !canStore, danger: true }) : null) }) : null,
     editing && canStore && !readOnly ? h(OAuthForm, { item, disabled, save }) : null,
-    !readOnly && authorizing && login.provider === provider ? h(InlineNotice, { title: t('Authorization pending'), action: [
+    !readOnly && signingIn ? h(InlineNotice, { title: t('Authorization pending'), action: [
       trustedLink ? h('a', { href: trustedLink, 'data-sensitive': '', target: '_blank', rel: 'noreferrer', className: 'bt-soft', key: 'open' },
         t('Open provider authorization')) : null,
       h(Action, { key: 'cancel', label: 'Cancel', action: cancel, disabled: locked }),
@@ -216,6 +220,9 @@ function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login
       selectControl(selected, setSelected, batch.entries.map(entry => [entry.id, entry.label]), disabled, t('Exported token')),
       h(Action, { label: 'Verify and import', action: importSelected, disabled }),
       h(Action, { label: 'Cancel', action: closeImport, disabled })) }) : null)
+  if (!compact) return fields
+  return h('details', { className: 'bt-source-access' },
+    h('summary', null, h('span', null, t(sourceNames[provider]), status)), fields)
 }
 
 function draftAccount(account) {
@@ -458,6 +465,7 @@ function MailboxSettings({ state, readOnly: pageReadOnly, invoke, run, locked, r
 
 function ConnectorContent({ instanceId, call, readOnly, onOpenReceipts,
   credentialImportBridge = globalThis.dsSuperagentApp?.browser?.credentialImport, initialSection = 'connectors' }) {
+  const workspace = useContext(SettingsSectionContext)
   const [section, setSection] = useState(initialSection)
   const [editor, setEditor] = useState(null)
   const [registry, setRegistry] = useState(null)
@@ -590,18 +598,27 @@ function ConnectorContent({ instanceId, call, readOnly, onOpenReceipts,
     finally { pending.current = false; setLocked(false) }
     return false
   }
+  const leaveEditor = change => {
+    if (workspace?.requestLeave) return workspace.requestLeave(change)
+    change()
+  }
   const switchTo = next => {
     if (section === next) return
-    readGeneration.current++
-    setError(null); setNotice(null); setRefreshPending(false); setLogin(null); setEditor(null)
-    setMailboxes(null); setRegistry(null); setSection(next)
+    leaveEditor(() => {
+      readGeneration.current++
+      setError(null); setNotice(null); setRefreshPending(false); setLogin(null); setEditor(null)
+      setMailboxes(null); setRegistry(null); setSection(next)
+    })
   }
   const current = section === 'connectors' ? registry : mailboxes
+  const hasFrames = typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function'
+  const group = hasFrames ? { value: section, className: 'bt-connector-sections', label: t('Connection settings') }
+    : { role: 'group', className: 'bt-seg bt-connector-sections', 'aria-label': t('Connection settings') }
   return h('div', { className: 'bt-ps-content' },
-    h('div', { className: 'bt-ps-actions', 'aria-label': t('Connection settings') },
-      h('button', { type: 'button', className: 'bt-soft', 'aria-pressed': section === 'connectors', disabled: locked,
+    h(hasFrames ? Segmented : 'div', group,
+      h('button', { type: 'button', 'aria-pressed': section === 'connectors', disabled: locked,
         onClick: () => switchTo('connectors') }, t('Connectors')),
-      h('button', { type: 'button', className: 'bt-soft', 'aria-pressed': section === 'mailboxes', disabled: locked,
+      h('button', { type: 'button', 'data-settings-target': 'mailbox', 'aria-pressed': section === 'mailboxes', disabled: locked,
         onClick: () => switchTo('mailboxes') }, t('Mailbox'))),
     error ? h(InlineNotice, { tone: 'danger', action: !current ? h(Action, { label: 'Retry', disabled: locked,
       action: () => run(() => (section === 'connectors' ? loadRegistry() : loadMailboxes())) }) : null }, error) : null,
@@ -615,12 +632,14 @@ function ConnectorContent({ instanceId, call, readOnly, onOpenReceipts,
     !error && !current && !refreshPending ? h('p', { role: 'status' }, t('Loading connection settings…')) : null,
     current && !current.canStoreCredentials ? h(InlineNotice, { tone: 'warn' }, t(readOnly || current.readOnly
       ? 'Open these settings on the Host to continue.' : 'This Host has no secure credential store.')) : null,
+    section === 'connectors' && registry?.items?.length ? h('div', { className: registry.catalog ? 'bt-source-list' : 'bt-ps-content' },
+      registry.items.map(item => h(OAuthApp, { key: item.provider, provider: item.provider,
+        item, compact: Boolean(registry.catalog), canStore: registry.canStoreCredentials, canImport: registry.canImport,
+        readOnly: readOnly || registry.readOnly, locked, login, run, invoke, call, instanceId, recheck, onOpenReceipts,
+        editing: editor === item.provider, setEditor: next => leaveEditor(() => setEditor(next)),
+        reload: loadRegistry, afterSave, setLogin, credentialImportBridge }))) : null,
     section === 'connectors' && registry?.catalog ? h(ServiceCatalog, { catalog: registry.catalog, call,
       readOnly: readOnly || registry.readOnly || locked, reload: loadRegistry, openMail: () => switchTo('mailboxes') }) : null,
-    section === 'connectors' && registry ? registry.items.map(item => h(OAuthApp, { key: item.provider, provider: item.provider,
-      item, canStore: registry.canStoreCredentials, canImport: registry.canImport, readOnly: readOnly || registry.readOnly,
-      locked, login, run, invoke, call, instanceId, recheck, onOpenReceipts, editing: editor === item.provider, setEditor,
-      reload: loadRegistry, afterSave, setLogin, credentialImportBridge })) : null,
     section === 'mailboxes' && mailboxes ? h(MailboxSettings, { state: mailboxes, readOnly, invoke, run, locked, reload: loadMailboxes,
       afterSave, instanceId, onOpenReceipts, recheck }) : null)
 }

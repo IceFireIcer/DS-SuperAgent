@@ -91,6 +91,70 @@ test('read-only connector and IM views expose only permitted summaries and scope
   })
 })
 
+test('connector directory prioritizes pending and connected services once, keeping separate identities and Main access', async () => {
+  await withDom(async ({ window, document, root }) => {
+    const service = (id, state, extra = {}) => ({ id, name: id, category: 'dev', state, revision: 2, auth: { kind: 'none' }, ...extra })
+    const catalog = [service('github', 'ready', { name: 'GitHub', account: 'Private team' }),
+      service('mail', 'off'), service('github', 'ready'), service('custom-1', 'off', { name: 'GitHub', custom: true }),
+      service('retry', 'error'), service('client', 'needs-client'), service('sign', 'needs-sign-in'),
+      service('authorizing', 'connecting', { pending: { kind: 'browser' } }), service('other', 'off', { category: 'new' }),
+      ...Array.from({ length: 7 }, (_, i) => service('extra-' + i, 'off'))]
+    const writes = []
+    const call = async (endpoint, payload) => {
+      assert.equal(payload.instanceId, 'profile')
+      assert.deepEqual(payload.scope, { role: 'main' })
+      if (endpoint === 'connector-registry') return { catalog, items: [{ provider: 'github', state: 'not-configured' }], canStoreCredentials: true }
+      if (endpoint === 'mailbox-account') return { items: [], canStoreCredentials: true }
+      assert.equal(endpoint, 'connector-service')
+      writes.push(payload)
+      catalog.find(item => item.id === payload.id).state = 'ready'
+      return {}
+    }
+    const props = { binding: { instanceId: 'profile' }, call }
+    await act(async () => root.render(h(ConnectorSettings, props)))
+    const ids = () => [...document.querySelectorAll('[data-service]')].map(row => row.dataset.service)
+    assert.deepEqual(ids().slice(0, 7), ['retry', 'client', 'sign', 'authorizing', 'github', 'custom-1', 'mail'])
+    assert.equal(ids().length, new Set(ids()).size)
+    assert.ok(ids().includes('other'))
+    assert.ok(!ids().includes('extra-6'))
+    assert.equal(document.querySelectorAll('.bt-app[data-signing]').length, 1)
+    assert.equal(document.querySelector('.bt-app-summary > span:last-of-type').textContent, '1 connected')
+    const source = document.querySelector('.bt-source-access')
+    assert.match(source.querySelector('summary').textContent, /GitHub source.*Not configured/u)
+    await act(async () => source.querySelector('summary').click())
+    assert.equal(source.open, true)
+    assert.ok(source.textContent.includes('Configure OAuth'))
+    const search = document.querySelector('.bt-app-search input')
+    await enter(window, search, 'GitHub')
+    assert.deepEqual(ids(), ['github', 'custom-1'])
+    await enter(window, search, 'Private team')
+    assert.deepEqual(ids(), ['github'])
+    await enter(window, search, '')
+    await click(document, 'See all')
+    assert.ok(ids().includes('extra-6'))
+    assert.ok(ids().includes('github'))
+    await click(document, 'All')
+    const retry = document.querySelector('[data-service=retry] .bt-app-btn')
+    await act(async () => retry.click())
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].action, 'retry')
+    assert.equal(writes[0].expectedRevision, 2)
+    assert.equal(writes[0].id, 'retry')
+    assert.equal(document.querySelector('.bt-app-summary > span:last-of-type').textContent, '2 connected')
+    assert.equal(document.querySelector('[data-service=retry] .bt-app-btn'), retry)
+    assert.equal(document.querySelector('.bt-source-access').open, true)
+    const mailbox = document.querySelector('[data-settings-target=mailbox]')
+    await act(async () => mailbox.click())
+    assert.equal(mailbox.getAttribute('aria-pressed'), 'true')
+    assert.ok(document.body.textContent.includes('No mailbox accounts'))
+    await act(async () => root.render(h(ConnectorSettings, { ...props, remote: true })))
+    assert.equal(document.querySelector('.bt-app-pill').disabled, true)
+    assert.equal(document.querySelector('[data-service=mail] .bt-app-btn').disabled, true)
+    assert.equal(document.querySelector('.bt-app[data-signing]'), null)
+    assert.equal(writes.length, 1)
+  })
+})
+
 test('reopening a link discards its old response and keeps the current content, count and focus', async () => {
   await withDom(async ({ document, root }) => {
     let finishOld
@@ -282,6 +346,21 @@ test('source status and controls recheck the bound source and use the Host field
     await click(document, 'Start source')
     assert.deepEqual(calls.slice(0, 5), ['connector-registry', 'github-status', 'connector-registry', 'github-status', 'github-start'])
     assert.match(document.body.textContent, /Receiving messages.*Stop source/u)
+  })
+})
+
+test('IM puts approval requests and errors first without duplicating accounts or merging platforms', async () => {
+  await withDom(async ({ document, root }) => {
+    const account = (platform, accountId, state, extra = {}) => ({ platform, accountId, state, fields: [],
+      configured: true, paired: false, label: 'Team', ...extra })
+    const waiting = account('wechat', 'one', 'connected', { pairing: { proposalId: 'proposal', expiresAt: Date.now() + 60_000 } })
+    const accounts = [account('telegram', 'two', 'paused'), account('telegram', 'one', 'connected'),
+      waiting, { ...waiting, platform: 'weixin' }, account('slack', 'one', 'login-expired')]
+    await act(async () => root.render(h(ProductImSettings, { binding: { instanceId: 'local' }, call: async () => ({ accounts }) })))
+    const visible = [...document.querySelectorAll('.bt-im-bot')].map(row => JSON.parse(row.dataset.account))
+    assert.deepEqual(visible, [['wechat', 'one'], ['slack', 'one'], ['telegram', 'one'], ['telegram', 'two']])
+    assert.equal(document.querySelectorAll('.bt-im-count').length, 1)
+    assert.equal(document.querySelectorAll('[data-platform=wechat]').length, 1)
   })
 })
 

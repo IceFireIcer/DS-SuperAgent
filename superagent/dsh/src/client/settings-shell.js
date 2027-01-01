@@ -1,12 +1,12 @@
 import { createElement as h, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { SettingsEdits, useSettingsEdit } from './settings-edits.js'
 import {
-  CalendarIcon, ChevronLeftIcon, CloseIcon, ConnectorIcon, FolderIcon, GaugeIcon,
+  CalendarIcon, CloseIcon, ConnectorIcon, FolderIcon, GaugeIcon,
   GearIcon, GlobeIcon, InfoIcon, MemoryIcon, PeopleIcon, PlugIcon, SearchIcon, SideIcon, SlidersIcon,
   TerminalIcon,
 } from './icons.js'
-import { t } from './i18n.js'
-import { reducedMotion, useLinger } from './motion.js'
+import { language, t } from './i18n.js'
+import { useGlide } from './motion.js'
 import { ABOUT_SETTINGS_SECTION } from './settings-about.js'
 import { SETTINGS_GROUPS, searchSettings, settingsParts, settingsTarget } from './settings-navigation.js'
 import { SettingsOverview } from './settings-overview.js'
@@ -61,7 +61,7 @@ function canFocus(node) {
 }
 
 function keepFocusInDialog(event) {
-  const dialog = event.target.closest('[role=alertdialog], [role=dialog]') ?? event.currentTarget
+  const dialog = event.target.closest('dialog, [role=alertdialog], [role=dialog]') ?? event.currentTarget
   const candidates = [...dialog.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
     .filter(node => node.tabIndex >= 0)
   if (event.shiftKey) candidates.reverse()
@@ -73,7 +73,7 @@ function keepFocusInDialog(event) {
 }
 
 function moveFocus(event, previous, next) {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   const buttons = [...event.currentTarget.querySelectorAll('button')].filter(canFocus)
   const current = buttons.indexOf(event.target)
   if (current < 0) return
@@ -85,6 +85,40 @@ function moveFocus(event, previous, next) {
   else return
   event.preventDefault()
   buttons[index].focus()
+}
+
+function GlidingNav({ axis, active, children, ...props }) {
+  const positions = [language(), active, ...children.map(button => button.key)].join(':')
+  const glide = useGlide(positions, { axis, selector: '[aria-current]' })
+  return h('nav', { ...props, ref: glide.box }, h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }), children)
+}
+
+function SettingsNav({ axis, active, ...props }) {
+  return typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function'
+    ? h(GlidingNav, { ...props, axis, active }) : h('nav', props)
+}
+
+function focusSearchControl(part, control) {
+  const locate = () => {
+    if (!part.isConnected || part.ownerDocument.activeElement !== part) return true
+    const target = part.querySelector(`[data-settings-target="${control}"]`)
+    if (!canFocus(target)) return false
+    target.focus({ preventScroll: true })
+    if (control === 'mailbox' && target.getAttribute('aria-pressed') !== 'true') target.click()
+    if (control === 'agent-engines' && target.getAttribute('aria-expanded') === 'false') target.click()
+    target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    return true
+  }
+  if (locate()) return
+  // A lazy slot can render its controls after the search has already closed.
+  const observer = new window.MutationObserver(() => { if (locate()) observer.disconnect() })
+  observer.observe(part, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'] })
+  const stop = () => observer.disconnect()
+  part.addEventListener('blur', stop, { once: true })
+  return () => {
+    stop()
+    part.removeEventListener('blur', stop)
+  }
 }
 
 function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavigate, returnFocus, backLabel, roleDraft,
@@ -104,12 +138,14 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
   const [saveFailed, setSaveFailed] = useState(false)
   const savingRequest = useRef(null)
   const [palette, setPalette] = useState(false)
-  const [keptPalette, paletteLeaving] = useLinger(palette, 120)
+  const [landing, setLanding] = useState(null)
+  const [direction, setDirection] = useState(null)
   const [query, setQuery] = useState('')
   const [hitAt, setHitAt] = useState(0)
   const [pendingLeave, setConfirmation] = useState(null)
   const id = useId()
   const dialog = useRef(null)
+  const partRef = useRef(null)
   const scroll = useRef(null)
   const selectedGroup = useRef(null)
   const searchButton = useRef(null)
@@ -188,13 +224,15 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
   })
   useLayoutEffect(() => {
     if (!palette || confirmation) return
-    if (!paletteInput.current?.closest('.bt-set-palette')?.contains(document.activeElement)) {
+    const owner = paletteInput.current?.closest('.bt-set-palette')
+    if (document.activeElement === searchButton.current || !owner?.contains(document.activeElement)) {
       paletteInput.current?.focus({ preventScroll: true })
     }
     if (hitId) document.getElementById(hitId)?.scrollIntoView?.({ block: 'nearest' })
   }, [hitId, palette, confirmation])
   useLayoutEffect(() => {
     const box = scroll.current
+    dialog.current.querySelector('.bt-anchor[aria-current=location]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     const desired = positions.current.get(activePart) ?? 0
     box.scrollTop = desired
     // Sections can briefly shrink to their loading state on remount.
@@ -215,6 +253,10 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
       box.removeEventListener('keydown', stop)
     }
   }, [activePart])
+  useLayoutEffect(() => {
+    if (landing?.id !== activePart || palette || confirmation || !requested) return
+    return focusSearchControl(partRef.current, landing.control)
+  }, [landing, activePart, palette, confirmation, editable])
   useLayoutEffect(() => {
     if (!leaveRequest) return
     // Sidebar shortcuts can switch sections within the visit. Callbacks leave the workspace.
@@ -290,13 +332,19 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
     setPalette(false)
   }
   const openPalette = event => {
+    if (confirmation) return
+    if (palette) {
+      paletteInput.current?.focus()
+      return
+    }
     const trigger = event?.currentTarget ?? dialog.current.ownerDocument.activeElement
     paletteTrigger.current = dialog.current.contains(trigger) && trigger !== dialog.current ? trigger : searchButton.current
     setPalette(true)
+    setLanding(null)
     setQuery('')
     setHitAt(0)
   }
-  const navigateTo = (targetId, { fromPalette = false, fromRail = false, trigger, onArrive } = {}) => {
+  const navigateTo = (targetId, { fromPalette = false, fromRail = false, trigger, onArrive, control } = {}) => {
     if (confirmation) return
     const next = resolveTarget(targetId)
     setUnavailable(!next)
@@ -304,10 +352,16 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
     const part = next.section.id
     const move = () => {
       setSaveFailed(false)
+      setLanding(control ? { id: part, control } : null)
       focusPart.current = fromPalette && 'page'
       focusNav.current = !fromPalette && (next.group !== group || fromRail)
       if (fromPalette) setPalette(false)
       if (part !== activePart) {
+        if (next.group === group) {
+          const order = parts.map(item => item.id)
+          setDirection(order.indexOf(part) > order.indexOf(activePart) ? 'right' : 'left')
+        } else setDirection(groups.indexOf(next.group) > groups.indexOf(group) ? 'down' : 'up')
+        if (control) positions.current.delete(part)
         positions.current.set(activePart, scroll.current.scrollTop)
         onNavigate?.(activePart, part)
         setDestination(part)
@@ -319,7 +373,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
   }
   const pickHit = hit => {
     if (!hit) return
-    navigateTo(hit.id, { fromPalette: true })
+    navigateTo(hit.id, { fromPalette: true, control: hit.control })
   }
   const onSearchKeyDown = event => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -335,8 +389,8 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
   const onKeyDown = event => {
     if (event.defaultPrevented || confirmation || event.nativeEvent.isComposing || event.keyCode === 229) return
     // A section can open its own dialog, including through a portal outside the list item.
-    const owner = event.target.closest('[role=alertdialog], [role=dialog]')
-    if (event.key === 'Tab' && owner) return keepFocusInDialog(event)
+    const owner = event.target.closest('dialog, [role=alertdialog], [role=dialog]')
+    if (event.key === 'Tab') return keepFocusInDialog(event)
     if (owner && owner !== event.currentTarget && !palette) return
     const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
     if (modifier && !event.altKey && !event.shiftKey && String(event.key).toLowerCase() === 'k') {
@@ -352,7 +406,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
       else requestLeave(onClose)
     }
   }
-  const pageBody = h('section', { key: activePart, className: 'bt-set-part', 'data-part': activePart,
+  const pageBody = h('section', { key: activePart, ref: partRef, className: 'bt-set-part', 'data-part': activePart, 'data-move': direction,
     tabIndex: -1, 'aria-label': t(target.section.label) },
   h('div', { id: partId, className: 'bt-set-part-body' },
     activePart === 'overview' ? h(SettingsOverview, { overview, available, isReadOnly, onNavigate: navigateTo })
@@ -362,7 +416,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
         h(SettingsSectionOutlet, { id: activePart, section, readOnly, renderSlot,
           close: () => requestLeave(onClose), navigate: navigateTo }))))
   const anchors = parts.length > 1
-    ? h('nav', { className: 'bt-settings-anchors', 'aria-label': t('On this page'),
+    ? h(SettingsNav, { axis: 'x', active: activePart, className: 'bt-settings-anchors', 'aria-label': t('On this page'),
       onKeyDown: event => moveFocus(event, 'ArrowLeft', 'ArrowRight') },
       parts.map(part => h('button', { key: part.id, type: 'button', className: 'bt-anchor',
         'aria-current': activePart === part.id ? 'location' : undefined, 'data-target': part.id, 'aria-controls': activePart === part.id ? partId : undefined,
@@ -385,45 +439,59 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
     nextGroup.id === 'models' && overview?.needsModel && available({ id: 'providers' }) && !isReadOnly('providers')
       ? h('span', { className: 'bt-settings-dot', 'data-tone': 'warn' }) : null))
 
-  return h(SettingsSectionContext.Provider, { value: { sections, readOnly, navigate: navigateTo } },
-    h('section', { ref: dialog, className: 'bt-superagent-settings',
+  const closeLabel = backLabel ?? t('Back to workbench')
+  const toolbar = h('div', { className: palette ? 'bt-settings-top bt-set-palette' : 'bt-settings-top',
+    role: palette ? 'dialog' : undefined, 'aria-modal': palette ? !confirmation : undefined,
+    'aria-label': palette ? t('Search settings') : undefined },
+  h('div', { className: 'bt-set-palette-head' },
+    h('button', { ref: searchButton, type: 'button', className: 'bt-set-search', 'aria-label': t('Search'),
+      tabIndex: -1, onClick: openPalette }, h(SearchIcon)),
+    h('input', { ref: paletteInput, className: 'bt-set-search-input', type: 'search', value: palette ? query : '', role: 'combobox',
+      placeholder: t('Search settings'), 'aria-label': t('Search settings'), 'aria-expanded': Boolean(hits.length),
+      'aria-keyshortcuts': mac ? 'Meta+K' : 'Control+K',
+      'aria-controls': `${id}-results`, 'aria-autocomplete': 'list', 'aria-activedescendant': hitId,
+      onClick: openPalette, onInput: event => {
+        if (!palette) openPalette(event)
+        setQuery(event.currentTarget.value)
+        setHitAt(0)
+      }, onKeyDown: onSearchKeyDown }),
+    !palette ? h('kbd', { className: 'bt-set-kbd' }, searchShortcut) : null,
+    palette && query ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => {
+      setQuery(''); setHitAt(0); paletteInput.current?.focus()
+    } }, t('Clear search')) : null,
+    palette ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close search'), onClick: closePalette }, h(CloseIcon))
+      : h('button', { className: 'bt-settings-back bt-settings-close', type: 'button', 'aria-label': closeLabel, title: closeLabel,
+        onClick: event => requestLeave(onClose, event.currentTarget) }, h(CloseIcon))),
+  h('div', { className: 'bt-set-search-list', role: 'listbox', id: `${id}-results`, 'aria-label': t('Search settings'), hidden: !hits.length },
+    hits.map((hit, index) => h('button', { key: `${hit.group}:${hit.id}`, type: 'button', role: 'option',
+      id: `${id}-hit-${hit.id}`, tabIndex: -1, 'aria-selected': index === selectedHit,
+      className: 'bt-set-search-hit', 'data-active': index === selectedHit || undefined, onMouseMove: () => setHitAt(index),
+      onClick: () => pickHit(hit) },
+    h('span', { className: 'bt-set-hit-icon' }, h(sectionIcons[hit.id] ?? pageIcons[hit.group] ?? GearIcon)),
+    h('span', { className: 'bt-set-search-title' }, h(SearchTitle, { label: hit.label }))))),
+  palette && !hits.length && query.trim() ? h('p', { className: 'bt-set-search-empty', role: 'status' }, t('No matching settings')) : null)
+
+  return h(SettingsSectionContext.Provider, { value: { sections, readOnly, navigate: navigateTo, requestLeave } },
+    h('div', { className: 'bt-settings-layer bt-superagent-settings-layer' },
+    h('div', { className: 'bt-scrim', 'aria-hidden': true, onMouseDown: event => event.preventDefault(),
+      onClick: () => {
+        if (confirmation) return
+        if (palette) closePalette()
+        else requestLeave(onClose)
+      } }),
+    h('section', { ref: dialog, className: 'bt-settings bt-superagent-settings', role: 'dialog', 'aria-modal': !confirmation && !palette,
       tabIndex: -1, 'aria-label': t('Settings'), onKeyDown },
-      h('div', { className: 'bt-settings-rail', inert: palette || !!confirmation },
-        h('button', { className: 'bt-settings-back bt-settings-close', type: 'button',
-          onClick: event => requestLeave(onClose, event.currentTarget) }, h(ChevronLeftIcon), backLabel ?? t('Back to workbench')),
-        h('button', { ref: searchButton, type: 'button', className: 'bt-set-search', 'aria-label': t('Search'), 'aria-haspopup': 'dialog',
-          'aria-keyshortcuts': mac ? 'Meta+K' : 'Control+K', onClick: openPalette },
-        h(SearchIcon), h('span', { className: 'bt-set-search-label' }, t('Search')), h('kbd', { className: 'bt-set-kbd' }, searchShortcut)),
-        h('nav', { id: `${id}-navigation`, className: 'bt-settings-nav', 'aria-label': t('Settings pages'),
-          onKeyDown: event => moveFocus(event, 'ArrowUp', 'ArrowDown') }, groupButtons)),
+      h('div', { className: 'bt-settings-rail', inert: !!confirmation }, toolbar,
+        h(SettingsNav, { axis: 'y', active: group.id, id: `${id}-navigation`, className: 'bt-settings-nav', inert: palette,
+          'aria-label': t('Settings pages'), onKeyDown: event => moveFocus(event, 'ArrowUp', 'ArrowDown') }, groupButtons)),
       h('div', { className: 'bt-settings-main-wrap', inert: palette || !!confirmation }, h(SettingsPage, {
         title: h('span', { key: group.id, className: 'bt-settings-title' }, t(group.label)),
         actions: readOnly ? h(StatusChip, null, t('Read-only')) : null,
         scrollRef: scroll,
         tabs: anchors,
       }, unavailable || !requested || groups.length === 1 && parts.length === 1 ? h(SettingsSectionState) : null, pageBody)),
-      keptPalette && !(paletteLeaving && (reducedMotion() || document.body?.dataset.btMotion === 'quiet')) ? h('div', { className: 'bt-set-palette-layer',
-        inert: paletteLeaving || !!confirmation, 'data-leaving': paletteLeaving || undefined },
-        h('div', { className: 'bt-set-palette-scrim', onMouseDown: event => event.preventDefault(), onClick: closePalette }),
-        h('div', { className: 'bt-set-palette', role: 'dialog', 'aria-modal': !confirmation, 'aria-label': t('Search settings') },
-          h('div', { className: 'bt-set-palette-head' },
-            h(SearchIcon),
-            h('input', { ref: paletteInput, className: 'bt-set-search-input', type: 'search', value: query, role: 'combobox',
-              placeholder: t('Search settings'), 'aria-label': t('Search settings'), 'aria-expanded': Boolean(hits.length),
-              'aria-controls': `${id}-results`, 'aria-autocomplete': 'list', 'aria-activedescendant': hitId,
-              onInput: event => { setQuery(event.currentTarget.value); setHitAt(0) }, onKeyDown: onSearchKeyDown }),
-            query ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => {
-              setQuery(''); setHitAt(0); paletteInput.current?.focus()
-            } }, t('Clear search')) : null,
-            h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close search'), onClick: closePalette }, h(CloseIcon))),
-          h('div', { className: 'bt-set-search-list', role: 'listbox', id: `${id}-results`, 'aria-label': t('Search settings'), hidden: !hits.length },
-            hits.map((hit, index) => h('button', { key: `${hit.group}:${hit.id}`, type: 'button', role: 'option',
-              id: `${id}-hit-${hit.id}`, tabIndex: -1, 'aria-selected': index === selectedHit,
-              className: 'bt-set-search-hit', 'data-active': index === selectedHit || undefined, onMouseMove: () => setHitAt(index),
-              onClick: () => pickHit(hit) },
-            h('span', { className: 'bt-set-hit-icon' }, h(sectionIcons[hit.id] ?? pageIcons[hit.group] ?? GearIcon)),
-            h('span', { className: 'bt-set-search-title' }, h(SearchTitle, { label: hit.label }))))),
-          !hits.length && query.trim() ? h('p', { className: 'bt-set-search-empty', role: 'status' }, t('No matching settings')) : null)) : null,
+      palette ? h('div', { className: 'bt-set-palette-scrim', 'aria-hidden': true,
+        onMouseDown: event => event.preventDefault(), onClick: closePalette }) : null,
       confirmation ? h('div', { className: 'bt-settings-confirm-layer' },
         h('div', { className: 'bt-scrim', onClick: keep }),
         h('div', { ref: confirmDialog, tabIndex: -1, className: 'bt-settings-confirm', role: 'alertdialog', 'aria-modal': true,
@@ -442,7 +510,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
           h('button', { ref: keepEditing, type: 'button', className: 'bt-soft', disabled: savingLeave, onClick: keep }, t('Keep editing')),
           h('button', { type: 'button', className: 'bt-soft bt-danger', disabled: savingLeave, onClick: discard }, t('Discard changes')),
           confirmation.dirty.every(ref => ref.current?.save) ? h('button', { type: 'button', className: 'bt-send bt-soft', disabled: savingLeave,
-            'aria-busy': savingLeave || undefined, onClick: saveAndLeave }, t(savingLeave ? 'Saving…' : 'Save and continue')) : null))) : null))
+            'aria-busy': savingLeave || undefined, onClick: saveAndLeave }, t(savingLeave ? 'Saving…' : 'Save and continue')) : null))) : null)))
 }
 
 export function SettingsShell({ open = true, sections, readOnly = false, ...props }) {
@@ -450,74 +518,84 @@ export function SettingsShell({ open = true, sections, readOnly = false, ...prop
 }
 
 export const SETTINGS_SHELL_CSS = `
-.bt-superagent-settings {
+.bt-superagent-settings-layer {
+  inset: 0; align-items: center; justify-content: center; pointer-events: auto;
+  padding: max(24px, var(--dsh-frame-overlay-top, 0px)) 24px; box-sizing: border-box;
+  overscroll-behavior: contain; -webkit-app-region: no-drag;
+}
+.bt-superagent-settings-layer > .bt-scrim { background: color-mix(in srgb, var(--bt-scrim) 65%, transparent); }
+body[data-ds-dark-theme] .bt-superagent-settings { color-scheme: dark; }
+.bt-settings.bt-superagent-settings {
+  --bt-set-top: 60px;
   container: bt-settings-workspace / inline-size;
-  position: relative; display: flex; min-width: 0; min-height: 0; width: 100%; height: 100%;
-  overflow: hidden; box-sizing: border-box; font: var(--bt-font-body)/var(--bt-line-body) var(--bt-font);
-  color: var(--bt-ink); background: var(--bt-main);
+  position: relative; display: flex; min-width: 0; min-height: 0; width: min(1100px, 100%); height: min(780px, 100%);
+  padding: var(--bt-set-top) 10px 10px 0; overflow: hidden; box-sizing: border-box;
+  border-radius: var(--bt-radius-dialog); border: 1px solid var(--bt-line); box-shadow: var(--bt-shadow-lg);
+  font: var(--bt-font-body)/var(--bt-line-body) var(--bt-font); color: var(--bt-ink); background: var(--bt-sidebar);
 }
 .bt-settings-rail {
   --bt-rail-inset: 12px;
-  flex: none; width: clamp(200px, 22%, 240px); min-height: 0; display: flex; flex-direction: column;
-  box-sizing: border-box; border-inline-end: 1px solid var(--bt-line);
-  background: var(--bt-main);
+  flex: none; width: 204px; min-height: 0; display: flex; flex-direction: column; box-sizing: border-box;
 }
-.bt-superagent-settings .bt-settings-back, .bt-set-search {
-  position: static; flex: none; display: flex; gap: 8px; align-items: center; justify-content: flex-start;
-  width: auto; height: auto; min-height: 36px; margin-inline: var(--bt-rail-inset); padding: 8px 12px;
-  border-radius: var(--bt-radius-input); color: var(--bt-ink-2); background: transparent;
-  font: 500 13px/20px var(--bt-font); text-align: start; overflow-wrap: anywhere; cursor: pointer;
+.bt-settings-top {
+  position: absolute; inset: 0 0 auto; z-index: 20; display: flex; flex-direction: column;
+  max-height: calc(100% - 10px); color: var(--bt-ink);
 }
-.bt-superagent-settings .bt-settings-back { margin-block: 16px 8px; }
-.bt-superagent-settings .bt-settings-back:hover { background: var(--bt-surface-hover); color: var(--bt-ink); }
-.bt-set-search {
-  margin-bottom: 16px; padding: 6px 8px 6px 12px; border: 1px solid var(--bt-line);
-  background: var(--bt-surface-raised); box-shadow: var(--bt-shadow-sm); font-weight: 400;
+.bt-set-palette-head {
+  flex: none; height: var(--bt-set-top); display: flex; align-items: center; gap: 8px; box-sizing: border-box;
+  padding: 0 14px 0 18px; color: var(--bt-ink-2);
 }
-.bt-set-search:hover { border-color: var(--bt-control-edge); color: var(--bt-ink); }
-.bt-set-search-label, .bt-settings-label { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.bt-set-kbd { flex: none; padding: 0 4px; background: var(--bt-surface-soft); border-radius: var(--bt-radius-tag); font: 500 var(--bt-font-small)/20px var(--bt-font); }
+.bt-settings-top :is(.bt-settings-close, .bt-icon-btn, .bt-set-search) {
+  display: inline-flex; flex: none; position: static; align-items: center; justify-content: center;
+  width: 32px; height: 32px; padding: 0; color: var(--bt-ink-2); border: 0; cursor: pointer;
+  border-radius: var(--bt-radius-input); background: transparent;
+}
+.bt-settings-top :is(.bt-settings-close, .bt-icon-btn, .bt-set-search):hover { color: var(--bt-ink); background: var(--bt-surface-hover); }
+.bt-superagent-settings .bt-set-search { width: 24px; }
+.bt-settings-label { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.bt-set-kbd { flex: none; padding: 0 6px; background: var(--bt-surface-hover); border-radius: var(--bt-radius-tag); font: 500 var(--bt-font-small)/20px var(--bt-font); }
 .bt-superagent-settings .bt-settings-nav {
-  display: flex; flex: 1; flex-direction: column; align-items: stretch; gap: 4px; min-height: 0; width: 100%;
-  padding: 4px var(--bt-rail-inset) 24px; box-sizing: border-box; background: none; border: 0;
+  display: flex; flex: 1; flex-direction: column; align-items: stretch; gap: 2px; min-height: 0; width: 100%;
+  padding: 4px var(--bt-rail-inset) 16px; box-sizing: border-box; background: none; border: 0;
   overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 8px; scrollbar-width: thin;
 }
 .bt-superagent-settings .bt-settings-nav[hidden] { display: none; }
 .bt-superagent-settings .bt-settings-item {
-  flex: none; gap: 12px; padding: 8px 12px; min-height: 36px; min-width: 0; box-sizing: border-box;
+  flex: none; gap: 10px; padding: 7px 10px; min-height: 34px; min-width: 0; box-sizing: border-box;
   text-align: start; border-radius: var(--bt-radius-input); font-size: var(--bt-font-body); line-height: 20px;
   color: var(--bt-ink-2); background: transparent; box-shadow: none; transition: none;
 }
 .bt-settings-nav .bt-settings-item[data-divider] { margin-block-start: 16px; }
-.bt-settings-nav .bt-settings-item[data-divider]::before {
-  content: ''; position: absolute; inset: -10px 12px auto; height: 1px; background: var(--bt-line);
-}
 .bt-superagent-settings .bt-settings-item:hover { color: var(--bt-ink); background: var(--bt-surface-hover); }
-.bt-settings-nav .bt-settings-item[aria-current=page] { background: var(--bt-active); color: var(--bt-accent-text); font-weight: 600; }
-.bt-settings-nav .bt-settings-item[aria-current=page] > svg { color: var(--bt-accent-text); }
-.bt-settings-nav .bt-settings-item::after {
-  content: ''; position: absolute; inset-inline-start: 0; top: calc(50% - 8px); width: 3px; height: 16px;
-  border-radius: var(--bt-radius-tag); opacity: 0; transform: scaleY(.4); background: var(--bt-accent-text);
+.bt-superagent-settings .bt-settings-nav .bt-settings-item[aria-current=page] {
+  background: var(--bt-surface-pressed); color: var(--bt-ink); font-weight: 600;
 }
-.bt-settings-nav .bt-settings-item[aria-current=page]::after { opacity: 1; transform: scaleY(1); }
+.bt-superagent-settings .bt-settings-nav[data-glide] .bt-settings-item[aria-current=page] { background: transparent; }
+.bt-superagent-settings .bt-settings-nav > .bt-thumb {
+  inset-inline: var(--bt-rail-inset); background: var(--bt-surface-pressed); box-shadow: none;
+}
+.bt-settings-nav .bt-settings-item[aria-current=page] > svg { color: var(--bt-accent-text); }
 .bt-superagent-settings :is(.bt-settings-item, .bt-settings-back, .bt-set-search, .bt-ov-tile) > svg,
 .bt-set-hit-icon > svg { flex: none; width: 16px; height: 16px; }
 .bt-settings-dot { flex: none; width: 6px; height: 6px; border-radius: var(--bt-radius-round); background: var(--bt-warn); }
 
-.bt-settings-main-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.bt-settings-main-wrap {
+  flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; box-sizing: border-box;
+  border-radius: var(--bt-radius-card); background: var(--bt-main); box-shadow: 0 0 0 1px var(--bt-line);
+}
 .bt-superagent-settings .bt-settings-main {
-  --bt-set-gutter: 24px;
+  --bt-set-gutter: 32px;
   --bt-set-inset: max(var(--bt-set-gutter), (100% - 960px) / 2);
   display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; min-width: 0;
 }
 .bt-superagent-settings .bt-ps-page > .bt-settings-head {
-  flex: none; padding: 20px var(--bt-set-inset) 8px; background: var(--bt-main);
+  flex: none; padding: 22px var(--bt-set-inset) 8px; background: var(--bt-main);
 }
 .bt-superagent-settings .bt-settings-head:not(:has(+ .bt-settings-anchors)) { padding-bottom: 16px; border-bottom: 1px solid var(--bt-line); }
 .bt-superagent-settings .bt-settings-head h2 { font-size: var(--bt-font-page); line-height: 28px; font-weight: 600; letter-spacing: -.02em; animation: none; }
 .bt-settings-title { display: block; }
 .bt-settings-anchors {
-  display: flex; align-items: stretch; flex: none; flex-wrap: wrap; gap: 0 24px; max-height: 30%;
+  position: relative; display: flex; align-items: stretch; flex: none; gap: 24px; max-height: 30%;
   padding-inline: var(--bt-set-inset); overflow: auto; scrollbar-width: thin; overscroll-behavior: contain;
   background: var(--bt-main); border-bottom: 1px solid var(--bt-line);
 }
@@ -532,34 +610,32 @@ export const SETTINGS_SHELL_CSS = `
   background: currentColor; opacity: 0; transform: scaleX(.5);
 }
 .bt-anchor[aria-current=location]::after { opacity: 1; transform: scaleX(1); }
+.bt-settings-anchors[data-glide] .bt-anchor::after { display: none; }
+.bt-settings-anchors > .bt-thumb { top: auto; bottom: 0; height: 2px; border-radius: var(--bt-radius-tag); background: var(--bt-accent-text); }
 .bt-superagent-settings .bt-settings-anchors .bt-anchor:focus-visible { outline: 2px solid var(--bt-focus); outline-offset: -2px; border-radius: var(--bt-radius-tag); }
 .bt-superagent-settings .bt-ps-page > .bt-settings-scroll {
-  padding: 24px var(--bt-set-inset) 40px; gap: 16px; min-width: 0; overflow-wrap: anywhere;
-  overscroll-behavior: contain; scrollbar-gutter: stable; scroll-padding-block: 12px 24px;
+  padding: 20px var(--bt-set-inset) 32px; gap: 16px; min-width: 0; overflow-wrap: anywhere;
+  overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-color: var(--bt-line-2) transparent; scroll-padding-block: 12px 24px;
 }
 .bt-set-part { flex: none; min-width: 0; width: 100%; max-width: 960px; margin-inline: auto; box-sizing: border-box; }
-@container bt-settings-workspace (width < 900px) {
-  .bt-settings-rail { --bt-rail-inset: 8px; width: 192px; }
-  .bt-settings-rail :is(.bt-settings-item, .bt-settings-back, .bt-set-search) { gap: 8px; padding-inline: 8px; font-size: 13px; }
-  .bt-superagent-settings .bt-settings-main { --bt-set-gutter: 16px; }
+@container bt-settings-workspace (width < 960px) {
+  .bt-settings-rail { --bt-rail-inset: 8px; width: 184px; }
+  .bt-settings-rail .bt-settings-item { gap: 8px; padding-inline: 8px; font-size: 13px; }
+  .bt-superagent-settings .bt-settings-main { --bt-set-gutter: 20px; }
   .bt-settings-anchors { column-gap: 16px; }
 }
 
-.bt-set-palette-layer, .bt-settings-confirm-layer {
-  position: absolute; inset: 0; z-index: 20; display: grid; grid-template-columns: minmax(0, 1fr);
+.bt-settings-confirm-layer {
+  position: absolute; inset: 0; z-index: 30; display: grid; grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr); padding: 16px; place-items: center;
 }
-.bt-set-palette-layer { padding-top: clamp(24px, 10vh, 96px); align-items: start; }
-.bt-set-palette-layer[data-leaving] { pointer-events: none; opacity: 0; }
-.bt-set-palette-scrim { position: absolute; inset: 0; background: var(--bt-scrim); }
-.bt-set-palette, .bt-settings-confirm {
+.bt-set-palette-scrim { position: absolute; inset: var(--bt-set-top) 0 0; z-index: 10; }
+.bt-set-search-list:not([hidden]), .bt-set-search-empty, .bt-settings-confirm {
   position: relative; display: flex; flex-direction: column; box-sizing: border-box;
-  border-radius: var(--bt-radius-popover); border: 1px solid var(--bt-line);
+  border-radius: var(--bt-radius-card); border: 1px solid var(--bt-line);
   background: var(--bt-surface-raised); box-shadow: var(--bt-shadow-lg); color: var(--bt-ink);
 }
-.bt-set-palette { width: min(100%, 600px); max-height: min(100%, 520px); overflow: hidden; }
-.bt-set-palette-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 12px 16px; color: var(--bt-ink-2); }
-.bt-set-palette-head > svg { flex: none; width: 18px; height: 18px; }
+.bt-settings-top :is(.bt-set-search-list, .bt-set-search-empty) { margin-inline: 12px; }
 .bt-set-search-input {
   flex: 1; min-width: 0; min-height: 32px; padding: 0; border: 0; border-radius: var(--bt-radius-tag);
   color: var(--bt-ink); background: none; font: inherit; font-size: var(--bt-font-heading);
@@ -567,8 +643,8 @@ export const SETTINGS_SHELL_CSS = `
 .bt-set-search-input::placeholder { color: var(--bt-ink-3); }
 .bt-set-search-input::-webkit-search-cancel-button { display: none; }
 .bt-set-search-list:not([hidden]) {
-  display: flex; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; padding: 8px;
-  border-top: 1px solid var(--bt-line); scroll-padding-block: 8px; overscroll-behavior: contain; scrollbar-width: thin;
+  gap: 4px; min-height: 0; max-height: 460px; overflow-y: auto; padding: 8px;
+  scroll-padding-block: 8px; overscroll-behavior: contain; scrollbar-width: thin;
 }
 .bt-set-search-hit {
   flex: none; display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 8px 12px;
@@ -580,9 +656,8 @@ export const SETTINGS_SHELL_CSS = `
 .bt-set-search-hit[data-active] .bt-set-hit-icon { color: var(--bt-accent-text); }
 .bt-set-search-title { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .bt-set-search-path { color: var(--bt-ink-2); font-size: 13px; font-weight: 400; }
-.bt-set-search-empty { margin: 0; padding: 16px 16px 24px; text-align: center; color: var(--bt-ink-2); }
-.bt-settings-confirm-layer { z-index: 30; }
-.bt-settings-confirm { width: min(100%, 480px); max-height: 100%; overflow: auto; padding: 24px; }
+.bt-set-search-empty { margin-block: 0; padding: 16px; text-align: center; color: var(--bt-ink-2); }
+.bt-settings-confirm { width: min(100%, 480px); max-height: 100%; overflow: auto; padding: 24px; border-radius: var(--bt-radius-popover); }
 .bt-settings-confirm h2 { margin: 0; font-size: var(--bt-font-title); line-height: 24px; }
 .bt-settings-confirm p { margin: 8px 0 24px; color: var(--bt-ink-2); }
 .bt-settings-confirm .bt-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
@@ -625,34 +700,34 @@ export const SETTINGS_SHELL_CSS = `
 }
 
 @keyframes bt-settings-enter {
-  from { opacity: 0; translate: 0 4px; }
+  from { opacity: 0; translate: var(--bt-set-from, 0 4px); }
   to { opacity: 1; translate: 0 0; }
 }
 @keyframes bt-settings-open {
-  from { opacity: 0; translate: 0 -4px; scale: .985; }
+  from { opacity: 0; translate: 0 8px; scale: .985; }
   to { opacity: 1; translate: 0 0; scale: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .bt-set-part[data-move=up] { --bt-set-from: 0 -8px; }
+  .bt-set-part[data-move=down] { --bt-set-from: 0 8px; }
+  .bt-set-part[data-move=left] { --bt-set-from: -12px 0; }
+  .bt-set-part[data-move=right] { --bt-set-from: 12px 0; }
   body:not([data-bt-motion=quiet]) .bt-superagent-settings :is(.bt-settings-item, .bt-set-search, .bt-anchor, .bt-ov-bot, .bt-ov-tile, .bt-set-search-hit) {
     transition: color var(--bt-duration-fast), background-color var(--bt-duration-fast), border-color var(--bt-duration-fast), scale var(--bt-duration-base) var(--bt-ease-spring);
   }
-  body:not([data-bt-motion=quiet]) :is(.bt-settings-nav .bt-settings-item, .bt-anchor)::after {
-    transition: opacity var(--bt-duration-fast), transform var(--bt-duration-base) var(--bt-ease-spring);
-  }
-  body:not([data-bt-motion=quiet]) :is(.bt-settings-back > svg, .bt-ov-tile > svg:last-child, .bt-ov-links button > svg:last-child) {
+  body:not([data-bt-motion=quiet]) :is(.bt-ov-tile > svg:last-child, .bt-ov-links button > svg:last-child) {
     transition: translate var(--bt-duration-base) var(--bt-ease-out), color var(--bt-duration-fast);
   }
-  body:not([data-bt-motion=quiet]) .bt-settings-back:hover > svg { translate: -2px 0; }
   body:not([data-bt-motion=quiet]) .bt-ov-page :is(.bt-ov-tile, .bt-settings-item):hover > svg:last-child { translate: 2px 0; }
   body:not([data-bt-motion=quiet]) :is(.bt-settings-title, .bt-settings-scroll > .bt-set-part) {
     animation: bt-settings-enter var(--bt-duration-enter) var(--bt-ease-out);
   }
-  body:not([data-bt-motion=quiet]) :is(.bt-set-palette, .bt-settings-confirm) { animation: bt-settings-open var(--bt-duration-enter) var(--bt-ease-out); }
-  body:not([data-bt-motion=quiet]) .bt-set-palette-scrim { animation: bt-fade var(--bt-duration-fast) var(--bt-ease-out); }
-  body:not([data-bt-motion=quiet]) .bt-set-palette-layer[data-leaving] { transition: opacity var(--bt-duration-fast) ease-in; }
+  body:not([data-bt-motion=quiet]) :is(.bt-superagent-settings, .bt-settings-confirm) { animation: bt-settings-open var(--bt-duration-enter) var(--bt-ease-out); }
+  body:not([data-bt-motion=quiet]) .bt-set-palette :is(.bt-set-search-list, .bt-set-search-empty) { animation: bt-settings-enter var(--bt-duration-base) var(--bt-ease-out); }
+  body:not([data-bt-motion=quiet]) .bt-superagent-settings-layer .bt-scrim { animation: bt-fade var(--bt-duration-fast) var(--bt-ease-out); }
 }
-body[data-bt-motion=quiet] .bt-settings-confirm-layer .bt-scrim { animation: none; }
+body[data-bt-motion=quiet] .bt-superagent-settings-layer :is(.bt-superagent-settings, .bt-scrim) { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  .bt-superagent-settings .bt-settings-page > *, .bt-settings-confirm-layer .bt-scrim { animation: none !important; }
+  .bt-superagent-settings-layer :is(.bt-superagent-settings, .bt-settings-page > *, .bt-scrim) { animation: none !important; }
 }
 `

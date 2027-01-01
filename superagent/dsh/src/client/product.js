@@ -99,7 +99,7 @@ const modelRoute = ref => {
 const focusMainInput = () => document.getElementById('main-message')?.focus()
 const focusAvailable = element => {
   if (!element?.isConnected || element.matches(':disabled') || element.closest('[hidden], [inert]')) return false
-  element.focus()
+  element.focus({ preventScroll: true })
   return element.ownerDocument.activeElement === element
 }
 const returnTo = trigger => {
@@ -187,7 +187,6 @@ export function applyProduct(ctx) {
   const useView = () => useSyncExternalStore(view.subscribe, view.getSnapshot)
   ctx.effect(() => ctx.on?.('locale/change', () => view.set(current => ({ ...current }))), 'superagent: update interface language')
   let settingsTrigger
-  let settingsOrigin
   let guideAction
   let restoreSettingsDrawer
   const settingsLeaveRequest = { current: null }
@@ -1378,8 +1377,9 @@ export function applyProduct(ctx) {
       window.speechSynthesis?.cancel()
     }, [composerOnly, input])
     useEffect(() => {
+      if (state.settingsOpen) return
       const acknowledge = () => {
-        if (!document.hasFocus() || document.visibilityState === 'hidden') return
+        if (!document.hasFocus() || document.visibilityState === 'hidden' || view.getSnapshot().settingsOpen) return
         view.set(current => {
           const readReplyId = current.messages.findLast(message => message.role === 'main')?.id ?? null
           return current.readReplyId === readReplyId ? current : { ...current, readReplyId }
@@ -1392,7 +1392,7 @@ export function applyProduct(ctx) {
         window.removeEventListener('focus', acknowledge)
         document.removeEventListener('visibilitychange', acknowledge)
       }
-    }, [])
+    }, [state.settingsOpen])
     const scroll = useRef(null)
     const follow = useRef(true)
     const restoreHeight = useRef(null)
@@ -1484,7 +1484,7 @@ export function applyProduct(ctx) {
       : !nativeSession || usesProductHistory(state)
     const showWelcome = input && historyReady && emptyMainHistory(state) && !degraded && !state.modelSettingsError
       && !status?.pendingInteraction && !status?.running && !compose.error && !compose.lastAccepted && !compose.receipts.length
-      && state.surface === 'product' && state.route === 'main' && !state.settingsOpen && !state.connectOpen && !state.signInOpen
+      && state.surface === 'product' && state.route === 'main' && !state.connectOpen && !state.signInOpen
     const blank = showWelcome ? h(MainWelcome, {
       key: 'blank:' + input.key, input, state, currentLocation: location.current,
       composing: Boolean(compose.draft.text || attachments.length || uploading || sending || compose.pending || stopping
@@ -2070,7 +2070,6 @@ export function applyProduct(ctx) {
         || current.connection?.connected || current.binding?.instanceId !== binding.instanceId) return false
       const navigation = ctx.get('pluginNavigation')
       if (typeof navigation?.openList !== 'function') return false
-      // The panel observer redirects outside navigation while settings are open.
       closeSettings({ restoreFocus: false })
       navigation.openList()
       return true
@@ -2115,7 +2114,8 @@ export function applyProduct(ctx) {
               h('p', { className: 'bt-main-status', role: 'status' }, t('Configuration saved. Could not refresh model settings.')),
               h('button', { type: 'button', className: 'bt-soft', ref: rolesRetry, 'aria-disabled': saving,
                 onClick: () => { void retrySavedRoles() } }, t('Retry'))) : null,
-            h(RoleEditors, { snapshot, draft, modelOptions, efforts, saving,
+            h(RoleEditors, { snapshot, base, draft, modelOptions, efforts, saving,
+              instanceId: binding.instanceId, call: productCall, remote,
               mainModelField, updateModel, updateEffort, updateRole, problem: roleProblem }),
             h('div', { className: 'bt-actions bt-main-settings-save bt-settings-save' },
               rolesDirty ? h('span', { role: 'status' }, t('Unsaved role changes')) : null,
@@ -2425,7 +2425,6 @@ export function applyProduct(ctx) {
   function ProductSurface() {
     const state = useView()
     if (!ctx.layout?.selectPanel) {
-      if (state.settingsOpen) return h(SettingsPanel)
       if (state.route === 'health') return h(HealthPage)
       if (state.route === 'work' || state.route === 'collaboration') return h(WorkPage)
       if (state.route !== 'main') return h(ActivityPage)
@@ -2576,33 +2575,34 @@ export function applyProduct(ctx) {
     if (!state.settingsOpen) return
     const trigger = settingsTrigger
     const restoreDrawer = restoreSettingsDrawer
-    const origin = settingsOrigin
-    settingsTrigger = restoreSettingsDrawer = settingsOrigin = undefined
+    settingsTrigger = restoreSettingsDrawer = undefined
     view.set({ ...state, settingsOpen: false, settingsPage: null, nativeModelsOpen: false, settingsFromModelGuide: false })
-    ctx.layout?.selectPanel?.(origin ?? null)
     if (refreshModels) void refreshModelSettings()
     if (!restoreFocus) { guideAction = undefined; return }
-    // The layout remounts the composer and its setup controls on return.
+    // A successful model setup can replace the original launcher.
     const restore = () => {
       const current = view.getSnapshot()
       if (stopped || current.settingsOpen || current.settingsVisit !== state.settingsVisit) return
       const guide = guideAction && !trigger?.disabled && [...document.querySelectorAll('.bt-superagent-model-dock button')]
         .find(button => button.textContent === guideAction.label)
       guideAction = undefined
-      if (current.route === 'health' && trigger?.dataset?.healthCard) return
       if (!restoreDrawer?.()) returnTo(guide || trigger)
-      const history = document.querySelector('[data-conversation-scroll]')
-      if (history && !rememberedMainFollow) history.scrollTop = rememberedMainScrollTop
     }
     if (window.requestAnimationFrame) window.requestAnimationFrame(restore)
     else setTimeout(restore, 0)
   }
 
-  function SettingsPanel({ renderSlot }) {
-    useModelSlots()
-    const state = useView()
-    if (!state.settingsOpen || !state.binding) return null
-    return h(ProductSettings, { key: JSON.stringify([state.binding.instanceId, state.settingsVisit]),
+  function SettingsPanel({ renderSlot, state }) {
+    // The shell overlay is a body portal. Keep the workbench mounted and leave
+    // separate portals (including the sign-in and folder dialogs) interactive.
+    useLayoutEffect(() => {
+      const background = [...document.body.children].filter(node => !node.hasAttribute('inert')
+        && node.querySelector('.bt-product-side, .bt-product-footer, .bt-workbench-panel, .bt-island'))
+      for (const node of background) node.setAttribute('inert', '')
+      return () => { for (const node of background) node.removeAttribute('inert') }
+    }, [])
+    return h('div', { inert: state.signInOpen || state.connectOpen }, h(ProductSettings, {
+      key: JSON.stringify([state.binding.instanceId, state.settingsVisit]),
       binding: state.binding, initialPage: state.settingsPage, renderSlot, onClose: closeSettings,
       onModelReady: state.settingsFromModelGuide ? () => {
         const current = view.getSnapshot()
@@ -2610,7 +2610,7 @@ export function applyProduct(ctx) {
           && current.binding?.instanceId === state.binding.instanceId && !current.mainModelSetup) {
           closeSettings({ refreshModels: false })
         }
-      } : undefined })
+      } : undefined }))
   }
 
   function Overlay({ renderSlot }) {
@@ -2621,6 +2621,7 @@ export function applyProduct(ctx) {
       if (state.signInOpen && (!signInAvailable || state.connection?.connected)) closeSignIn()
     }, [state.signInOpen, signInAvailable, state.connection?.connected])
     return h(Fragment, null,
+      state.settingsOpen && state.binding ? h(SettingsPanel, { renderSlot, state }) : null,
       h(ConversationSearch, { search, view, access: conversationAccess(state), organization: state.organization,
         earlier: () => loadEarlierMessages(view.getSnapshot().binding),
         onSelect: id => leaveSettingsFor(() => selectConversation(id)),
@@ -2740,7 +2741,7 @@ export function applyProduct(ctx) {
     return h(ClassicReturn, { wide, onReturn: () => void setSurface('product'), busy: state.surfaceChanging })
   }
 
-  const panelIds = { settings: 'superagent-settings', health: 'superagent-health', work: 'superagent-work', collaboration: 'superagent-work',
+  const panelIds = { health: 'superagent-health', work: 'superagent-work', collaboration: 'superagent-work',
     observe: 'superagent-activity', router: 'superagent-activity' }
   let navigationId = 0
   function navigate(change) {
@@ -3079,19 +3080,12 @@ export function applyProduct(ctx) {
         if (current.binding?.instanceId !== state.binding.instanceId || current.connectionGeneration !== state.connectionGeneration) return
         if (!current.settingsOpen) {
           settingsTrigger = trigger
-          settingsOrigin = ctx.layout?.panelInfo?.getSnapshot().activePanelId ?? panelIds[current.route]
           guideAction = trigger?.closest?.('.bt-superagent-model-dock')
             ? { label: trigger.textContent, expanded: Boolean(trigger.closest('[role=group]')) } : undefined
-          const history = document.querySelector('[data-conversation-scroll]')
-          if (history) {
-            rememberedMainScrollTop = history.scrollTop
-            rememberedMainFollow = history.scrollHeight - history.scrollTop - history.clientHeight < 80
-          }
           restoreSettingsDrawer = leaveSidebarDrawer(ctx.layout, trigger)
         }
         view.set({ ...current, settingsOpen: true, settingsVisit: current.settingsVisit + 1, settingsPage, approvalId, initialProvider,
           nativeModelsOpen: nativeModels, settingsFromModelGuide: modelGuide, restoreMainFocus: false })
-        if (!current.settingsOpen) ctx.layout?.selectPanel?.(panelIds.settings)
       }
       if (state.settingsOpen && settingsLeaveRequest.current) settingsLeaveRequest.current(nativeModels || modelGuide || initialProvider ? open : settingsPage, trigger)
       else open()
@@ -3148,7 +3142,7 @@ export function applyProduct(ctx) {
     WorkDirectory: MainWorkDirectory,
     ConversationNav,
     RoleCards: RoleCardList,
-    overlayChildren: { ...(!ctx.layout?.selectPanel ? SETTINGS_CHILDREN : {}), [DEEPSEEK_SIGN_IN_SLOT]: { kind: 'single', scope: 'root' } },
+    overlayChildren: { ...SETTINGS_CHILDREN, [DEEPSEEK_SIGN_IN_SLOT]: { kind: 'single', scope: 'root' } },
     useShell() {
       useModelSlots()
       const state = useView()
@@ -3183,7 +3177,7 @@ export function applyProduct(ctx) {
       const pendingDecision = summary?.counts?.questions > 0 && !(state.journalPosition > summary.position)
       const roleActive = Boolean(state.roleTarget)
         || state.route === 'observe' && Boolean(roleCardIdForObservation(state.selectedObservation))
-      return { conversation, views, inSettings: state.settingsOpen, runtimeHealth: state.route === 'health', healthLabel: healthIndicator(state.runtime, state.health),
+      return { conversation, views, remote: Boolean(state.connection?.connected), runtimeHealth: state.route === 'health', healthLabel: healthIndicator(state.runtime, state.health),
         roleNavigation: state.roleNavigation, mainGeneration: state.binding?.generation,
         collaboration: state.route === 'collaboration', work: state.route === 'work', canCreateConversation: Boolean(state.binding && !state.connection?.connected),
         observing: state.route === 'observe' || state.route === 'router',
@@ -3207,7 +3201,6 @@ export function applyProduct(ctx) {
   const conversationSteps = [() => installCompiledStyles(SHELL_CSS + NOTIFICATION_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + CONNECTOR_SETTINGS_CSS + IM_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_CELL_CSS + MAIN_CHAT_CSS + MAIN_INPUT_CSS + WORKER_PROFILE_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + ROLE_SETTINGS_CSS + CAPABILITY_SETTINGS_CSS + AUTOMATION_SETTINGS_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + COLLABORATION_OVERVIEW_CSS + RUNTIME_HEALTH_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + WORKER_OBSERVATION_CSS + ROLE_CONTEXT_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
   conversationSteps.push(() => installWorkDetails(ctx, workDetails))
   if (ctx.layout?.selectPanel) conversationSteps.push(
-    () => register('main', SettingsPanel, { key: panelIds.settings, children: SETTINGS_CHILDREN }),
     () => register('main', WorkPage, { key: panelIds.work }),
     () => register('main', HealthPage, { key: panelIds.health }),
     () => register('main', ActivityPage, { key: panelIds.observe }),
@@ -3216,11 +3209,6 @@ export function applyProduct(ctx) {
       const active = () => info?.getSnapshot().activePanelId
       const sync = () => {
         const state = view.getSnapshot()
-        if (state.settingsOpen && active() !== panelIds.settings) {
-          ctx.layout.selectPanel(panelIds.settings)
-          leaveSettingsFor(shellActions.openMain)
-          return
-        }
         if (active() !== null && active() !== 'conversation') return
         if (state.surface === 'product' && state.route !== 'main') {
           view.set({ ...state, ...noObservationState(), route: 'main', restoreMainFocus: true })

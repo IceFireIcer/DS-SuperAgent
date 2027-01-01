@@ -136,6 +136,126 @@ test('search matches the task in either language and prioritizes exact matches o
   assert.equal(settingsTarget('unknown'), null)
 })
 
+test('targeted queries rank the authorized control without changing its section ID', () => {
+  for (const [query, section, control] of [
+    ['邮箱', 'connectors', 'mailbox'], ['信箱', 'connectors', 'mailbox'], ['mailbox', 'connectors', 'mailbox'],
+    ['动画', 'appearance', 'animation'], ['動效', 'appearance', 'animation'], ['Animation', 'appearance', 'animation'],
+    ['Worker 模型', 'roles', 'worker-model'], ['worker_model', 'roles', 'worker-model'], ['Worker', 'roles', 'worker-model'],
+    ['Claude Code', 'roles', 'agent-engines'], ['codex', 'roles', 'agent-engines'], ['引擎状态', 'roles', 'agent-engines'],
+  ]) {
+    const found = searchSettings(query)
+    assert.equal(found[0]?.id, section, query)
+    assert.equal(found[0]?.control, control, query)
+    assert.equal(found.filter(hit => hit.id === section).length, 1, query)
+    assert.ok(searchSettings(query, entry => entry.id !== section).every(hit => hit.id !== section))
+  }
+})
+
+test('the visible settings search opens the mailbox and focuses the live animation and Worker model controls', async context => {
+  const theme = { preference: 'light', fontSizes: { text: 14 } }
+  const { click, document, fill, findButton, key, requests } = await mountProduct(context, {
+    remotes: { theme: { getTheme: () => theme, overrideTokens: () => () => {} } },
+    responses: {
+      'mailbox-account': () => ({ items: [], canStoreCredentials: true }),
+      'worker-engine-status': () => ({ engines: [] }),
+    },
+  })
+  await click(findButton('Settings'))
+  const input = document.querySelector('.bt-superagent-settings [role=combobox]')
+  assert.ok(input && !input.closest('[hidden], [inert]'))
+  const navigate = async (query, control) => {
+    await click(input)
+    await fill(input, query)
+    await key(input, 'Enter')
+    assert.equal(document.activeElement.dataset.settingsTarget, control)
+    assert.equal(input.value, '')
+    return document.activeElement
+  }
+  const mailbox = await navigate('邮箱', 'mailbox')
+  assert.equal(mailbox.getAttribute('aria-pressed'), 'true')
+  assert.ok(requests.some(row => row.endpoint === 'mailbox-account' && row.payload.action === 'list'))
+  const animation = await navigate('动画', 'animation')
+  assert.equal(animation.getAttribute('aria-pressed'), 'true')
+  const worker = await navigate('Worker 模型', 'worker-model')
+  assert.equal(worker.getAttribute('aria-expanded'), 'false')
+  assert.equal(worker.closest('[data-role]').dataset.role, 'worker')
+  const engines = await navigate('Claude Code', 'agent-engines')
+  assert.equal(engines.getAttribute('aria-expanded'), 'true')
+  await navigate('Codex', 'agent-engines')
+  assert.equal(requests.filter(row => row.endpoint === 'worker-engine-status').length, 1)
+  assert.ok(requests.every(row => row.endpoint !== 'settings-save'))
+})
+
+test('mailbox search and direct switching both protect an unsaved connector editor', async context => {
+  const { click, document, fill, findButton, key, requests } = await mountProduct(context, { responses: {
+    'connector-registry': () => ({ canStoreCredentials: true, canImport: false,
+      items: [{ provider: 'github', revision: 1, state: 'configured', clientId: 'original' }] }),
+    'mailbox-account': () => ({ items: [], canStoreCredentials: true }),
+  } })
+  await click(findButton('Connectors', document.querySelector('.bt-product-footer')))
+  await click(findButton('Configure OAuth'))
+  const client = document.querySelector('[data-part=connectors] form input[type=text]')
+  await fill(client, 'pending')
+  const search = document.querySelector('.bt-set-search-input')
+  await click(search)
+  await fill(search, '邮箱')
+  await key(search, 'Enter')
+  await click(findButton('Keep editing'))
+  assert.equal(client.isConnected, true)
+  assert.equal(client.value, 'pending')
+  assert.ok(!requests.some(row => row.endpoint === 'mailbox-account'))
+  const mailbox = document.querySelector('[data-settings-target=mailbox]')
+  await click(mailbox)
+  await click(findButton('Discard changes'))
+  assert.equal(mailbox.getAttribute('aria-pressed'), 'true')
+  assert.ok(!requests.some(row => row.endpoint === 'connector-save'))
+})
+
+test('a delayed search destination receives focus only while the user is still waiting for it', async () => withShell(async ({ document, render, fill, keyDown }) => {
+  const sections = readySections()
+  const delayed = control => ({ render: () => h('button', { 'data-settings-target': control }, control) })
+  await render({ sections })
+  const input = document.querySelector('.bt-set-search-input')
+  const visit = async query => {
+    await keyDown(document.activeElement, 'k', { ctrlKey: true })
+    await fill(input, query)
+    await keyDown(input, 'Enter')
+  }
+  await visit('Worker model')
+  assert.equal(document.activeElement.dataset.part, 'roles')
+  await render({ sections: { ...sections, roles: delayed('worker-model') } })
+  assert.equal(document.activeElement.dataset.settingsTarget, 'worker-model')
+  await visit('Animation')
+  const group = document.querySelector('[data-group=account]')
+  group.focus()
+  await render({ sections: { ...sections, appearance: delayed('animation') } })
+  assert.equal(document.activeElement, group)
+}))
+
+test('the modal wraps focus and the backdrop shares the close button draft guard', async () => withShell(async ({ document, render, keyDown, clickLabel }) => {
+  let closed = 0
+  const roleDraft = { dirty: true, discard: () => { roleDraft.dirty = false } }
+  await render({ initialPage: 'roles', sections: readySections(), roleDraft, onClose: () => { closed++ } })
+  const dialog = document.querySelector('.bt-superagent-settings[role=dialog][aria-modal=true]')
+  const first = dialog.querySelector('.bt-set-search-input')
+  const last = dialog.querySelector('[data-target=presets]')
+  last.focus()
+  await keyDown(last, 'Tab')
+  assert.equal(document.activeElement, first)
+  await keyDown(first, 'Tab', { shiftKey: true })
+  assert.equal(document.activeElement, last)
+  const backdrop = document.querySelector('.bt-superagent-settings-layer > .bt-scrim')
+  await act(async () => backdrop.click())
+  assert.equal(document.activeElement.textContent, 'Keep editing')
+  await keyDown(document.activeElement, 'Escape')
+  assert.equal(document.activeElement, last)
+  assert.equal(closed, 0)
+  await clickLabel('Back to workbench')
+  await clickLabel('Discard changes')
+  assert.equal(closed, 1)
+  assert.equal(roleDraft.dirty, false)
+}))
+
 test('a Traditional Chinese shortcut opens the translated entry and Back restores the launcher', async () => {
   const tw = DICTIONARY['zh-TW']
   const dispose = installLocale({ register: () => {}, getLocale: () => ({ active: 'zh-TW' }), bind: () => key => tw[key] ?? key })
@@ -792,6 +912,21 @@ test('a directory dialog opened from a settings section owns its keyboard shortc
   assert.equal(closed, false)
   await keyDown(document.querySelector('.bt-settings-close'), 'Escape')
   assert.equal(closed, true)
+}))
+
+test('native child dialogs keep their shortcuts and the backdrop dismisses search first', async () => withShell(async ({ document, render, keyDown }) => {
+  let closed = false
+  const child = h('dialog', { open: true }, h('button', null, 'Close memory'))
+  await render({ initialPage: 'general', onClose: () => { closed = true }, sections: { general: { render: () => child } } })
+  const control = document.querySelector('dialog button')
+  await keyDown(control, 'k', { ctrlKey: true })
+  await keyDown(control, 'Escape')
+  assert.equal(document.querySelector('.bt-set-palette'), null)
+  await keyDown(document.querySelector('.bt-settings-close'), 'k', { ctrlKey: true })
+  assert.ok(document.querySelector('.bt-set-palette'))
+  await act(async () => document.querySelector('.bt-superagent-settings-layer > .bt-scrim').click())
+  assert.equal(document.querySelector('.bt-set-palette'), null)
+  assert.equal(closed, false)
 }))
 
 test('modal Tab and return focus skip collapsed, inert and visually hidden controls', async () => withShell(async ({ document, render, keyDown }) => {

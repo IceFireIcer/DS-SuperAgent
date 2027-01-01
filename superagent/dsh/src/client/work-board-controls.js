@@ -27,6 +27,17 @@ function ViewIcon({ view }) {
     strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: viewPaths[view] }))
 }
 
+function focusView(event) {
+  if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
+    || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  const buttons = [...event.currentTarget.querySelectorAll('button')]
+  const index = buttons.indexOf(event.target)
+  const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: -1 }[event.key]
+  if (index < 0 || !Number.isInteger(next)) return
+  event.preventDefault()
+  buttons[(next + buttons.length) % buttons.length].focus()
+}
+
 export function sourceName(value) {
   if (value === 'main') return roleName(value)
   if (value === 'unconfirmed') return t('Not recorded')
@@ -86,7 +97,7 @@ export function BoardControls({ position, criteria, mode, page, select, switchMo
   return h('div', { className: 'bt-work-toolbar' },
     h('div', { className: 'bt-board-heading' }, h('h1', null, t('Work')),
       !legacy && !readOnlyHistory ? field('Work scope', 'scope', translated(scopes), null, 'bt-board-scope') : null,
-      h('div', { className: 'bt-board-modes', role: 'group', 'aria-label': t('Work view') },
+      h('div', { className: 'bt-board-modes', role: 'group', 'aria-label': t('Work view'), onKeyDown: focusView },
         views.map(([id, label]) => h('button', { type: 'button', key: id, ref: readOnlyHistory && id === mode ? select : null,
           'aria-pressed': id === mode, onClick: () => switchMode(id) }, h(ViewIcon, { view: id }), t(label))))),
     !readOnlyHistory ? h('div', { className: 'bt-board-filters' },

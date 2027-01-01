@@ -13,13 +13,18 @@ function assertFocused(document, expected) {
     `Expected ${expected?.tagName} ${expected?.className}, got ${active?.tagName} ${active?.className}`)
 }
 
-test('settings shortcuts select their destination and return focus to their launcher', async context => {
-  const { act, click, document, fill, findButton, key } = await mountProduct(context, { remotes,
+test('settings shortcuts overlay the original conversation and return focus to their launcher', async context => {
+  const { act, click, document, fill, findButton, key, layout } = await mountProduct(context, { remotes,
     responses: { 'im-accounts': () => ({ accounts: [] }) } })
-  await fill(document.querySelector('#main-message'), 'Draft before opening settings')
+  const composer = document.querySelector('#main-message')
+  await fill(composer, 'Draft before opening settings')
   const openAndClose = async (open, launcher, group, id) => {
     await click(open)
     const dialog = document.querySelector('.bt-superagent-settings')
+    assert.ok(dialog.matches('[role=dialog][aria-modal=true]'))
+    assert.ok(!dialog.closest('[inert]'))
+    assert.equal(layout.panelInfo.getSnapshot().activePanelId, null)
+    assert.ok(composer.isConnected && composer.closest('[inert]'))
     const selected = dialog.querySelector('[aria-current=page]')
     assert.equal(selected.querySelector('.bt-settings-label').textContent, group)
     if (id === 'providers') assert.ok(dialog.querySelector('.bt-provider-settings'), 'Models renders provider settings')
@@ -35,7 +40,8 @@ test('settings shortcuts select their destination and return focus to their laun
     assert.ok(document.querySelector('.bt-superagent-settings') === null)
     const restored = launcher.isConnected ? launcher : findButton(launcher.textContent)
     assertFocused(document, restored)
-    assert.equal(document.querySelector('#main-message').value, 'Draft before opening settings')
+    assert.ok(composer === document.querySelector('#main-message') && !composer.closest('[inert]'))
+    assert.equal(composer.value, 'Draft before opening settings')
   }
   const settings = findButton('Settings')
   await openAndClose(settings, settings, 'General and account', 'overview')

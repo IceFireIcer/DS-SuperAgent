@@ -144,7 +144,8 @@ function UsageBreakdown({ report, onViewWork, onNavigate }) {
       onChange: event => change(key, event.target.value), ...bounds }))
   return h(Fragment, null,
     h('div', { className: 'bt-us bt-product-usage-heatmap' },
-      h('div', { className: 'bt-product-operations-actions', role: 'group', 'aria-label': t('Activity filters') },
+      h(UsageHeatmap, { now: report.createdAt, rows: filtered ? selected : report.hourly, coverage }),
+      h('div', { className: 'bt-usage-filters', role: 'group', 'aria-label': t('Activity filters') },
         select('Work', 'work', [...(report.byWork ?? []).map(item => [item.id, item.title]), ['unattributed', t('Unattributed usage')]]),
         select('Role', 'owner', owners.map(id => [id, ownerName(id)])), select('Purpose', 'kind', kinds.map(id => [id, purposeName(id)])),
         select('Model', 'model', models.map(value => [value, value])),
@@ -154,8 +155,7 @@ function UsageBreakdown({ report, onViewWork, onNavigate }) {
       start >= end ? h(InlineNotice, { tone: 'danger' }, t('Choose an end date on or after the start date.')) : null,
       coverage?.missingTimeCalls ? h('p', { className: 'bt-product-operations-note' },
         t('{count} calls without timestamps are excluded from filters.', { count: number(coverage.missingTimeCalls) })) : null,
-      coverage?.hourlyTruncated ? h(InlineNotice, { tone: 'neutral' }, t('Some hourly records were outside the read limit.')) : null,
-      h(UsageHeatmap, { now: report.createdAt, rows: filtered ? selected : report.hourly, coverage })),
+      coverage?.hourlyTruncated ? h(InlineNotice, { tone: 'neutral' }, t('Some hourly records were outside the read limit.')) : null),
     h(Card, { title: t('Cost') }, total?.calls ? h(Fragment, null,
       h(Row, { label: t('Price basis'), stack: true }, costLine(cost, true)),
       h(Row, { label: t('Calls with a known price') }, fraction(cost.actualCalls + cost.estimatedCalls, total.calls)),
@@ -262,12 +262,18 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
       : status?.supervision?.watchdogConfigured ? t('No inspection recorded') : t('Not configured')],
   ] : []
   const coverage = usage?.coverage
+  const withBudget = showUsage && showBudgetImpact
   const updateError = updates?.failure === 'install_failed' ? 'Update installation failed' : updates?.failure === 'download_failed' ? 'Update download failed' : null
   return h('section', { className: 'bt-ps-content bt-product-operations', 'aria-label': t(showStatus && showUsage ? 'Status and usage' : showStatus ? 'Status' : 'Usage') },
     h('div', { className: 'bt-product-operations-toolbar' },
-      h('span', { role: 'status' }, busy ? t('Working…') : checkedAt ? t('Last checked {time}', { time: new Date(checkedAt).toLocaleTimeString() }) : ''),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-        onClick: () => { void run(() => Promise.resolve()) } }, t('Refresh status and usage'))),
+      h('div', { className: 'bt-product-operations-summary' },
+        withBudget && budget ? h('span', null, t('Current budgets: {count} · Background checkpoints: {pending}', {
+          count: budget.budgets.length, pending: budget.background?.length ?? 0 })) : null,
+        h('span', { role: 'status' }, busy ? t('Working…') : checkedAt ? t('Last checked {time}', { time: new Date(checkedAt).toLocaleTimeString() }) : '')),
+      h('div', { className: 'bt-product-operations-actions' },
+        withBudget && onNavigate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('usage-budgets') }, t('Usage budgets')) : null,
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, 'aria-busy': busy,
+          onClick: () => { void run(() => Promise.resolve()) } }, t('Refresh status and usage')))),
     error ? h(InlineNotice, { tone: 'danger' }, error) : null,
     showStatus ? h(Card, { title: t('Product health') },
       statusRows.length ? h(DetailList, { items: statusRows.map(([label, value]) => ({ label, value })) })
@@ -277,11 +283,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
           onNavigate && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('supervision') }, t('Open supervision')),
           onNavigate && !readOnly && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('roles') }, t('Open role settings')))) : null,
     showUsage && !usage && !showStatus ? h(InlineNotice, { tone: 'neutral' }, t(error ? 'Usage unavailable.' : 'Loading…')) : null,
-    showUsage && showBudgetImpact ? h(Card, { title: t('Usage budgets') },
-      budget ? h('p', { className: 'bt-product-operations-note' }, t('Current budgets: {count} · Background checkpoints: {pending}', {
-        count: budget.budgets.length, pending: budget.background?.length ?? 0 }))
-        : checkedAt ? h(InlineNotice, { tone: 'warn' }, t('Some pause or budget information is unavailable.')) : null,
-      onNavigate && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('usage-budgets') }, t('Usage budgets'))) : null,
+    withBudget && !budget && checkedAt ? h(InlineNotice, { tone: 'warn' }, t('Some pause or budget information is unavailable.')) : null,
     showUsage && budget ? h(BackgroundCheckpoints, { data: budget, onViewWork }) : null,
     showUsage && usage ? h(UsageBreakdown, { report: usage, key: binding.instanceId, onViewWork, onNavigate }) : null,
     showUsage && coverage ? h(Card, { title: t('Usage coverage') },
@@ -348,18 +350,38 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
 
 export const PRODUCT_OPERATIONS_CSS = `
 .bt-product-operations-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;min-height:32px;color:var(--bt-ink-2);font-size:var(--bt-ps-small)}
+.bt-product-operations-summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px}
+.bt-product-operations-summary>span:not([role],.bt-set-hint){color:var(--bt-ink)}
+.bt-product-operations-toolbar>.bt-product-operations-actions{margin-inline-start:auto}
 .bt-product-operations-list{display:grid;gap:9px;margin:0;padding:0;list-style:none}
 .bt-product-operations-list li{display:flex;justify-content:space-between;align-items:center;gap:12px;min-width:0}
 .bt-product-operations-list li>div{display:grid;gap:3px;min-width:0}
 .bt-product-operations-list li span{color:var(--bt-ink-2);font-size:var(--bt-ps-small);overflow-wrap:anywhere}
 .bt-product-operations-list li strong{overflow-wrap:anywhere}
 .bt-product-operations-actions{display:flex;flex-wrap:wrap;gap:8px}
-.bt-product-usage-heatmap .bt-set-copy{display:grid;gap:4px;min-width:0;max-width:100%}
+.bt-automation-settings .bt-product-usage-heatmap{overflow:visible}
+.bt-product-usage-heatmap{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0;container:usage / inline-size}
+.bt-usage-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end;gap:12px 16px;border-top:1px solid var(--bt-line);padding-top:16px}
+.bt-usage-filters .bt-set-copy{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;max-width:100%;color:var(--bt-ink-2);font-size:var(--bt-ps-small);line-height:var(--bt-line-heading)}
+.bt-usage-filters>.bt-soft{justify-self:end}
 .bt-product-usage-heatmap .bt-select{min-width:0;max-width:100%}
+.bt-product-usage-heatmap input[type=date]{background:var(--bt-surface-soft);border-color:var(--bt-line);padding-inline:10px}
+.bt-product-usage-heatmap input[type=date]:hover{background:var(--bt-surface-hover)}
+.bt-product-operations .bt-ps-stats{padding:12px 0;gap:16px 24px;background:none;font-variant-numeric:tabular-nums}
+.bt-product-operations .bt-ps-stat{min-width:0}
+.bt-product-operations .bt-set-control{font-variant-numeric:tabular-nums;text-align:end}
+.bt-product-operations .bt-ps-stack .bt-set-control{text-align:start}
+.bt-usage-budgets .bt-ps-card>.bt-ps-actions{justify-content:flex-end}
+.bt-usage-budgets .bt-ps-chip,.bt-usage-budgets .bt-set-hint,.bt-usage-budgets input{font-variant-numeric:tabular-nums}
+.bt-usage-budgets form>.bt-ps-description{margin:12px 0}
+.bt-usage-budgets form>div:has(.bt-set-row)+div:has(.bt-set-row){border-top:1px solid var(--bt-line)}
+@container usage (width < 630px){.bt-usage-filters{grid-template-columns:repeat(3,minmax(0,1fr));column-gap:12px}}
+@container usage (width < 470px){.bt-usage-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .bt-usage-work{min-width:0;overflow-wrap:anywhere}
-.bt-usage-work summary{padding:10px 12px;cursor:pointer}
+.bt-product-operations .bt-ps-card>.bt-usage-work{padding:0}
+.bt-usage-work summary{padding:12px 0;cursor:pointer}
 .bt-usage-work summary:hover{background:var(--bt-hover)}
-.bt-usage-work summary:focus-visible,.bt-product-usage-heatmap .bt-select:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-usage-work summary:focus-visible,.bt-product-usage-heatmap .bt-select:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-usage-work summary .bt-product-operations-note{display:block;margin-top:4px}
 .bt-product-operations-note{margin:0;color:var(--bt-ink-2);font-size:var(--bt-ps-small);line-height:18px;overflow-wrap:anywhere}
 @media(max-width:640px){.bt-product-operations-list li{align-items:flex-start;flex-wrap:wrap}.bt-product-operations-list li>button{margin-left:auto}}

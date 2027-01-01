@@ -41,10 +41,10 @@ function Facts({ item, status }) {
   const delivery = deliveryLabels[item.delivery ?? (status === 'success' ? item.detail : undefined)]
   const observed = Number.isFinite(item.observedAt) && Math.abs(item.observedAt) <= 8.64e15 ? new Date(item.observedAt) : null
   return h('dl', { className: 'bt-board-facts' },
+    wait ? h('dt', null, t('Waiting for')) : null, wait ? h('dd', { className: 'bt-board-wait' }, wait) : null,
     h('dt', null, t('Latest evidence')),
     h('dd', null, item.evidence || item.summary || t('Not recorded'),
       observed ? h('time', { dateTime: observed.toISOString() }, observed.toLocaleString(dateLocale(), { dateStyle: 'short', timeStyle: 'short' })) : null),
-    wait ? h('dt', null, t('Waiting for')) : null, wait ? h('dd', null, wait) : null,
     h('dt', null, t('Next step')), h('dd', null, next),
     delivery ? h('dt', null, t('Delivery')) : null, delivery ? h('dd', null, t(delivery)) : null)
 }
@@ -54,7 +54,7 @@ function WorkRow({ item, plan, position, draft, execute, renderDetails, renderQu
   const origin = [item.projectName || item.projectId || (item.conversationId && t('No project')),
     item.conversationTitle || item.conversationId, sourceName(item.source), item.deviceId].filter(Boolean)
   return h('article', { className: 'bt-work-board-item', tabIndex: -1, 'data-ticket-id': item.ticketId,
-    'data-work-item-id': item.id, 'data-direction-version': item.directionVersion, 'data-selected': history && selected === item.id || undefined },
+    'data-work-item-id': item.id, 'data-direction-version': item.directionVersion, 'data-selected': selected === item.id || undefined },
   h('div', { className: 'bt-board-summary' },
     h('div', { className: 'bt-board-status' },
       h('span', { role: 'status', 'data-mark': status === 'paused' ? 'waiting' : workStatusMark(status) },
@@ -131,7 +131,7 @@ function useBoardScroll(list, position, rows, mode) {
       target.scrollIntoView?.({ block: 'center', inline: 'nearest' })
     } else if (switched) {
       const selected = frame.querySelector('[data-open-work][aria-current=true]')
-      const current = selected ?? anchor
+      const current = selected ?? frame.querySelector('[data-work-item-id][data-selected=true]') ?? anchor
       current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
       rememberScroll(frame, position)
     } else {

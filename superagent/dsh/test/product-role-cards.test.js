@@ -160,6 +160,10 @@ test('50 assigned Workers are keyboard reachable and recent history opens scoped
   const main = roleCard(document, 'main')
   assert.ok(main.querySelector('.bt-dot'))
   assert.equal(document.querySelector('.bt-main-decisions').textContent, 'Pending decisions · 2')
+  const workSeat = document.querySelector('.bt-island [data-page=work]')
+  assert.equal(workSeat.querySelector('.bt-island-dot').textContent, '2')
+  assert.equal(workSeat.getAttribute('aria-description'), 'Pending decisions · 2')
+  assert.doesNotMatch(workSeat.outerHTML, /decision-one|decision-two/u)
   const branches = [...document.querySelectorAll('[data-role-brief]')]
   assert.equal(document.querySelector('.bt-role-cards-head').textContent, 'Worker · 50')
   assert.equal(branches.length, 5)
@@ -284,6 +288,7 @@ test('opening pending decisions focuses the Main question independently of the u
   const { act, click, document, requests } = await mountProduct(context, { responses: {
     history: () => ({ works: [work], messages: [{ id: 'reply', sequence: 1, status: 'completed', role: 'main', text: 'A reply' }] }),
     'work-members': () => members([row, { ...row, attentionId: 'stale' },
+      navigationRow(2, { status: 'waiting', attentionId: row.attentionId }),
       { ...row, ticketId: 'missing-assignment', assignmentId: '', attentionId: 'invalid' }]),
     'observe-read': payload => ({ ...readObservation(payload), id: payload.observationId, generation: payload.generation }),
   } })
@@ -291,6 +296,7 @@ test('opening pending decisions focuses the Main question independently of the u
   const main = roleCard(document, 'main')
   assert.ok(main.querySelector('.bt-dot'))
   assert.match(main.getAttribute('aria-label'), /Waiting for your answer.*Unread activity.*Pending decisions · 1/u)
+  assert.equal(document.querySelector('.bt-island [data-page=work]').getAttribute('aria-description'), 'Pending decisions · 1')
   await click(document.querySelector('.bt-main-decisions'))
   await settle(act)
   assert.equal(document.activeElement, document.querySelector('[data-main-question="question"] .bt-question-header'))

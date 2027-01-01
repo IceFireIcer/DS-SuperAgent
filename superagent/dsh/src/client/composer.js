@@ -213,7 +213,8 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
   return h('form', { className: 'bt-main-composer bt-main-composer-form', 'data-main-input-ready': ready ? '' : undefined, onSubmit: submit },
     h(InputProgress, { messages, receipts, pending, busy, draft: hasContent, activeMessageId, stopping, native, renderAttachments }),
     error || errorAction ? h('div', { className: `bt-main-error${errorAction ? ' bt-main-error-action' : ''}`, role: 'alert' },
-      h('p', null, error, pending && pending.request.text !== text ? h('span', { className: 'bt-main-pending-text', title: pending.request.text }, pending.request.text) : null),
+      h('p', null, error, pending && pending.request.text !== text
+        ? h('span', { className: 'bt-main-pending-text', tabIndex: 0 }, pending.request.text) : null),
       errorAction ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { if (!composing.current) errorAction() } }, t('Send again')) : null) : null,
     voiceError || dictation.note ? h('p', { className: 'bt-main-error', role: 'status' }, voiceError ?? dictation.note) : null,
     h('label', { className: 'bt-main-label bt-main-input-label', htmlFor: 'main-message' }, t('Message Main')),
@@ -237,14 +238,14 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
       directoryControl,
       !readOnly ? h('div', { className: 'bt-main-tools' },
         workerProfiles,
-        h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: !canDictate || busy || voiceState === 'preparing' || voiceState === 'transcribing',
-          'aria-pressed': voiceState === 'recording' || dictation.listening,
-          'aria-label': t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'),
-          title: t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'), onClick: () => void toggleVoice() }, h(MicIcon)),
         onFiles ? h('input', { type: 'file', ref: fileInput, multiple: true, hidden: true,
           onChange: event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; if (files.length) onFiles(files) } }) : null,
         onFiles ? h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: busy || directoryBusy,
           'aria-label': t('Add files'), title: t('Add files'), onClick: () => fileInput.current?.click() }, h(PaperclipIcon)) : null,
+        h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: !canDictate || busy || voiceState === 'preparing' || voiceState === 'transcribing',
+          'aria-pressed': voiceState === 'recording' || dictation.listening,
+          'aria-label': t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'),
+          title: t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'), onClick: () => void toggleVoice() }, h(MicIcon)),
         showVoiceStart ? h('button', { className: 'bt-soft bt-main-icon-btn bt-main-voice-toggle', type: 'button', ref: voiceStart,
           disabled: !ready || directoryBusy || uploading || voiceState !== 'idle' || dictation.listening,
           'aria-label': t('Start voice chat'), title: t('Voice chat'), onClick: onVoiceStart }, h(WaveIcon)) : null) : null,
@@ -327,20 +328,20 @@ export const MAIN_INPUT_CSS = `
 .bt-native-main-input{display:flex;flex-direction:column;min-width:0;max-height:calc(100vh - 160px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .bt-main-composer.bt-main-composer-form,.bt-superagent-model-dock{width:min(880px,100% - 32px)}
 .bt-main-composer.bt-main-composer-form{
-  container:bt-input/inline-size;box-sizing:border-box;flex:none;gap:8px;margin:8px auto 16px;padding:12px;
+  container:bt-input/inline-size;box-sizing:border-box;flex:none;gap:4px;margin:8px auto 16px;padding:8px 12px;
   max-height:min(50vh,448px);overflow:auto;scrollbar-width:thin;scroll-padding:8px;
-  border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-popover);background:var(--bt-surface-raised,var(--bt-card));
-  color:var(--bt-ink);box-shadow:var(--bt-shadow-sm,var(--bt-card-shadow))
+  border:1px solid var(--bt-line);border-radius:var(--bt-radius-composer);background:var(--bt-surface-raised);
+  color:var(--bt-ink);box-shadow:var(--bt-shadow-md)
 }
 .bt-main-composer-form:focus-within{outline:none}
-.bt-main-composer-form:has(>textarea:focus){border-color:var(--bt-focus);box-shadow:0 0 0 3px var(--bt-accent-soft),var(--bt-shadow-sm,var(--bt-card-shadow))}
+.bt-main-composer-form:has(>textarea:focus){border-color:var(--bt-focus);box-shadow:0 0 0 3px var(--bt-accent-soft),var(--bt-shadow-md)}
 .bt-main-composer-form>textarea{
   flex:none;field-sizing:content;min-width:0;min-height:32px;max-height:144px;overflow-y:auto;scrollbar-width:thin;
-  padding:4px;font:400 var(--dsh-content-font-size,15px)/24px var(--bt-font);caret-color:var(--bt-accent-text);overflow-wrap:anywhere
+  padding:4px 8px;font:400 var(--dsh-content-font-size,var(--bt-font-heading))/1.6 var(--bt-font);caret-color:var(--bt-accent-text);overflow-wrap:anywhere
 }
 .bt-main-composer-form>textarea::placeholder{color:var(--bt-ink-3);opacity:1}
 .bt-main-composer-form>textarea:disabled{color:var(--bt-ink-2);cursor:default}
-.bt-main-composer-form>.bt-main-error{flex:none;margin:0 4px;line-height:20px;overflow-wrap:anywhere}
+.bt-main-composer-form>.bt-main-error{flex:none;margin:4px 8px;line-height:20px;overflow-wrap:anywhere;white-space:pre-wrap}
 .bt-main-composer-form>.bt-main-error p{min-width:0;max-width:100%;margin:0}
 .bt-main-composer-form>.bt-main-error-action p{flex:1 1 200px}
 .bt-main-composer-form>.bt-main-send{flex:none;flex-wrap:wrap;gap:8px;margin:0;align-items:center}
@@ -348,7 +349,9 @@ export const MAIN_INPUT_CSS = `
 .bt-main-send>.bt-main-tools,.bt-main-submit-group{display:flex;flex:0 0 auto;align-items:center;gap:4px;max-width:100%;margin-inline-start:auto}
 .bt-main-submit-group{gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .bt-main-tools+.bt-main-submit-group{margin-inline-start:0}
-.bt-main-composer-form .bt-main-send :is(.bt-main-icon-btn,.bt-main-submit){flex:none;border-radius:var(--bt-radius-row);box-sizing:border-box}
+.bt-main-tools>button[aria-haspopup=dialog]{height:auto;min-height:36px;background:var(--bt-surface-soft);border:0;border-radius:var(--bt-radius-pill);padding-inline:12px}
+.bt-main-tools>button[aria-haspopup=dialog]:enabled:hover{background:var(--bt-surface-hover)}
+.bt-main-composer-form .bt-main-send :is(.bt-main-icon-btn,.bt-main-submit){flex:none;border-radius:var(--bt-radius-round);corner-shape:round;box-sizing:border-box}
 .bt-main-composer-form .bt-main-icon-btn svg,.bt-main-submit svg{width:18px;height:18px}
 .bt-main-composer-form .bt-main-send .bt-main-icon-btn{background:transparent;color:var(--bt-ink-2)}
 .bt-main-composer-form .bt-main-icon-btn:hover:not(:disabled){background:var(--bt-surface-hover);color:var(--bt-ink)}
@@ -356,30 +359,32 @@ export const MAIN_INPUT_CSS = `
 .bt-main-composer-form .bt-main-send .bt-main-voice-toggle:enabled{color:var(--bt-accent-text)}
 .bt-main-composer-form .bt-main-submit:enabled{box-shadow:var(--bt-shadow-sm)}
 .bt-main-composer-form .bt-main-submit:disabled{background:var(--bt-surface-soft);color:var(--bt-ink-3);opacity:1}
-.bt-main-submit-group [data-action=stop-main]{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;height:auto;padding:4px 12px;color:var(--bt-ink);font-size:13px;background:var(--bt-surface-soft)}
+.bt-main-submit-group [data-action=stop-main]{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;height:auto;padding:4px 12px;color:var(--bt-ink);font-size:13px;background:var(--bt-surface-soft);border:0;border-radius:var(--bt-radius-pill)}
 .bt-main-submit-group [data-action=stop-main]::before{content:'';width:10px;height:10px;flex:none;background:currentColor;border-radius:var(--bt-radius-hairline)}
 .bt-main-submit-group [data-action=stop-main]:enabled:hover{background:var(--bt-surface-hover)}
-.bt-main-composer-form :is(button,summary):focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
+.bt-main-composer-form :is(button,summary,.bt-main-pending-text):focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
 
-.bt-main-composer-form .bt-main-attachments{gap:8px;min-height:36px;max-height:min(18vh,136px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:0 4px}
-.bt-main-composer-form .bt-main-attachment{box-sizing:border-box;flex-wrap:wrap;min-width:0;padding:4px 4px 4px 8px;gap:4px 8px;border:0;background:var(--bt-surface-soft);border-radius:var(--bt-radius-input);line-height:18px;font-variant-numeric:tabular-nums}
+.bt-main-composer-form .bt-main-attachments{gap:8px;min-height:36px;max-height:min(18vh,136px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:4px 8px}
+.bt-main-composer-form .bt-main-attachment{box-sizing:border-box;flex-wrap:wrap;min-width:0;padding:4px 4px 4px 8px;gap:4px 8px;border:0;background:var(--bt-surface-soft);border-radius:var(--bt-radius-row);line-height:18px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.bt-main-composer-form .bt-main-attachment>svg{flex:none;color:var(--bt-ink-2)}
 .bt-main-file-name{min-width:0;max-width:min(40ch,100%);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;color:var(--bt-ink)}
 .bt-main-composer-form .bt-main-attachment progress{width:52px;accent-color:var(--bt-accent)}
 .bt-main-composer-form .bt-main-attachment button{min-width:28px;min-height:28px;display:inline-grid;place-items:center;border-radius:var(--bt-radius-menu-item);color:var(--bt-ink-2)}
 .bt-main-attachment button:enabled:hover{background:var(--bt-surface-hover);color:var(--bt-ink)}
-.bt-main-composer-form .bt-main-attachment[data-error] [role=status]{color:var(--bt-danger)}
+.bt-main-composer-form .bt-main-attachment[data-error]{background:var(--bt-danger-soft)}
+.bt-main-composer-form .bt-main-attachment[data-error] [role=status]{min-width:0;white-space:pre-wrap;color:var(--bt-danger)}
 
 .bt-main-input-status,.bt-main-progress{font-size:12px;line-height:18px;color:var(--bt-ink-2)}
 .bt-main-input-status{display:block;text-align:end;margin:0 4px}
 .bt-main-progress{display:flex;align-items:baseline;justify-content:flex-end;gap:4px 8px;flex-wrap:wrap;min-width:0;min-height:28px;max-height:min(24vh,184px);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
-.bt-main-progress-line{display:flex;gap:4px 8px;padding:4px;align-items:baseline;flex:1 1 144px;min-width:0;flex-wrap:wrap}
+.bt-main-progress-line{display:flex;gap:4px 8px;padding:4px 8px;align-items:baseline;flex:1 1 144px;min-width:0;flex-wrap:wrap}
 .bt-main-progress-line:empty{display:none}
 .bt-main-progress:has(>.bt-main-progress-line:only-child){min-height:18px}
 .bt-main-progress-line:only-child{padding-block:0}
 .bt-main-current{display:flex;gap:8px;align-items:baseline;flex:1 1 144px;min-width:0;color:var(--bt-ink);font-weight:500;overflow-wrap:anywhere}
 .bt-main-current::before{content:'';width:6px;height:6px;align-self:center;flex:none;border-radius:var(--bt-radius-round);corner-shape:round;background:var(--bt-accent)}
-.bt-main-current>span,.bt-main-pending-text{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-weight:400}
-.bt-main-current>span{flex:1}
+.bt-main-current>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-weight:400}
+.bt-main-pending-text{display:block;margin-top:4px;max-height:6lh;overflow:auto;scrollbar-width:thin;white-space:pre-wrap;color:var(--bt-ink-2)}
 .bt-main-progress details{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .bt-main-progress details[open]{flex-basis:100%}
 .bt-main-progress summary{display:flex;align-items:center;gap:4px;min-height:28px;box-sizing:border-box;cursor:pointer;color:var(--bt-ink-2);padding:4px 8px;width:fit-content;max-width:100%;list-style:none;border-radius:var(--bt-radius-menu-item)}
@@ -410,6 +415,8 @@ export const MAIN_INPUT_CSS = `
 @media(prefers-reduced-motion:no-preference){
   body:not([data-bt-motion=quiet]) .bt-main-composer-form{transition:border-color var(--bt-duration-fast) var(--bt-ease-out),box-shadow var(--bt-duration-base) var(--bt-ease-out)}
   body:not([data-bt-motion=quiet]) :is(.bt-main-progress summary svg,.bt-main-submit svg){transition:transform var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) .bt-main-submit{transition:scale var(--bt-duration-base) var(--bt-ease-spring),background-color var(--bt-duration-fast) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-main-submit:enabled:active{scale:.96}
   body:not([data-bt-motion=quiet]) .bt-main-submit:enabled:hover svg{transform:translateY(-2px)}
   body:not([data-bt-motion=quiet]) :is(.bt-main-progress details[open]>ol,.bt-main-attachments>.bt-main-attachment){animation:bt-main-reveal var(--bt-duration-enter) var(--bt-ease-out)}
 }

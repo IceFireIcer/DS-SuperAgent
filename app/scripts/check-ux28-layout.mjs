@@ -4,8 +4,8 @@ import { openChoiceMenu, openSettingsPart } from './packed-settings.mjs'
 
 // Each entry runs on both Desktop and Web, including both languages at each width.
 const samples = [
-  ['deepseek', 'light', 1440, 'en', '#fafbfd'],
-  ['deepseek', 'dark', 1000, 'zh', '#181b21'],
+  ['deepseek', 'light', 1440, 'en', '#fcfcfc'],
+  ['deepseek', 'dark', 1000, 'zh', '#141414'],
   ['mono', 'light', 1120, 'zh', '#ffffff'],
   ['mono', 'dark', 1440, 'en', '#0f0f0f'],
   ['paper', 'light', 1000, 'en', '#faf9f5'],
