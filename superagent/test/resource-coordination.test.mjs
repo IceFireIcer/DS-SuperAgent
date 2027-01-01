@@ -58,7 +58,8 @@ function fixture(t) {
   const storage = memoryStorage()
   const tx = fn => storage.transaction('personal', fn)
   const start = runtimeToken => {
-    const jobs = { runtimeToken, getRaw: (transaction, ticket, id) => transaction.get('job', ticket + '/' + id) }
+    const jobs = { runtimeToken, getRaw: (transaction, ticket, id) => transaction.get('job', ticket + '/' + id),
+      hasLiveRange: id => id === 'preview' }
     const manager = new WriteResources(storage, 'personal', 'desktop', runtimeToken, jobs)
     t.after(() => manager.close())
     return manager
@@ -112,8 +113,11 @@ test('read-only tools bypass writers and unscoped commands cover the checkout, i
   for (const name of ['read_file', 'glob', 'grep', 'read_asset', 'list_skills', 'run_office']) {
     assert.equal(writeIntent(name, { operation: 'docx-read' }), undefined)
   }
-  for (const name of ['run_shell', 'run_command', 'start_command', 'start_shell', 'start_terminal']) {
+  for (const name of ['run_shell', 'start_shell', 'start_terminal']) {
     assert.deepEqual(writeIntent(name, { name: 'verify' }), { operation: 'command', path: '.' })
+  }
+  for (const name of ['run_command', 'start_command']) {
+    assert.deepEqual(writeIntent(name, { name: 'verify' }), { operation: 'command', path: '.', configured: true })
   }
   assert.deepEqual(writeIntent('run_office', { operation: 'docx-edit', output: 'draft.docx' }), { operation: 'write', path: 'draft.docx' })
   assert.deepEqual(writeIntent('stage_attachment', { path: 'file.docx' }), { operation: 'write', path: 'file.docx' })
@@ -195,6 +199,39 @@ test('a restart and a successor generation cannot consume an unconfirmed foregro
   await manager.finishTurn('ticket')
   assert.equal(await write, 'done')
   assert.equal((await view('ticket', trigger, next))[0].generation, 'two')
+})
+
+test('a Worker can run configured checks alongside its own live preview without releasing the checkout', async t => {
+  const { manager, tx, view, waiting } = fixture(t)
+  const command = tool => ({ ...request('ticket', '.'), intent: writeIntent(tool, { name: 'verify' }) })
+  const job = { id: 'preview', ticketId: 'ticket', state: 'running', runtimeToken: 'host-a', background: true, environmentKind: 'local',
+    assignmentId: 'ticket-assignment', generation: 'one' }
+  async function start(tool, id) {
+    await manager.run(command(tool), () => tx(async transaction => {
+      await manager.bindJobIn(transaction, id)
+      await transaction.insert('job', 'ticket/' + id, { ...job, id })
+    }))
+  }
+  await start('start_command', 'preview')
+  const verify = command('run_command')
+  assert.equal(await manager.run(verify, async () => 'verified'), 'verified')
+  for (const blocked of [request('ticket', 'review.txt'), command('run_shell'), { ...verify, turnId: 'next' }]) {
+    await assert.rejects(manager.run(blocked, assert.fail), { code: 'RESOURCE_CONFLICT' })
+  }
+  for (const state of ['starting', 'cancelling', 'unknown']) {
+    await tx(transaction => transaction.replace('job', 'ticket/preview', { ...job, state }))
+    await assert.rejects(manager.run(verify, assert.fail), { code: 'RESOURCE_CONFLICT' })
+  }
+  await tx(transaction => transaction.replace('job', 'ticket/preview', job))
+  await manager.finishTurn('ticket')
+  const other = manager.run(request('other', 'review.txt'), async () => 'edited')
+  await waiting('other')
+  assert.equal((await view('other'))[0].state, 'waiting')
+  await tx(transaction => transaction.replace('job', 'ticket/preview', { ...job, state: 'cancelled' }))
+  assert.equal(await other, 'edited')
+  await manager.finishTurn('other')
+  await start('start_command', 'missing-handle')
+  await assert.rejects(manager.run(verify, assert.fail), { code: 'RESOURCE_CONFLICT' })
 })
 
 test('a job survives its turn and Host, and only confirmed range termination releases the next writer', async t => {

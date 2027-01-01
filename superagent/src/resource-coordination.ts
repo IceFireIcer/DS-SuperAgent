@@ -11,7 +11,7 @@ import { CoreError, type Work } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { SubagentRecord, Subagents } from './subagents.js'
 
-export interface WriteIntent { operation: 'write' | 'command'; path: string }
+export interface WriteIntent { operation: 'write' | 'command'; path: string; configured?: boolean }
 
 export function writeIntent(tool: string, args: Record<string, string>): WriteIntent | undefined {
   switch (tool) {
@@ -19,8 +19,8 @@ export function writeIntent(tool: string, args: Record<string, string>): WriteIn
     case 'stage_attachment': return { operation: 'write', path: args.path! }
     case 'run_office': return args.operation === 'docx-edit' ? { operation: 'write', path: args.output! } : undefined
     case 'run_command':
+    case 'start_command': return { operation: 'command', path: args.path ?? '.', configured: true }
     case 'run_shell':
-    case 'start_command':
     case 'start_shell':
     case 'start_terminal': return { operation: 'command', path: args.path ?? '.' }
   }
@@ -35,6 +35,7 @@ interface Target {
 
 interface Claim extends Target {
   operation?: WriteIntent['operation']
+  configured?: boolean
   id: string
   sourceInstanceId: string
   ticketId: string
@@ -151,11 +152,19 @@ function sameWriter(left: Claim, right: Claim) {
     && left.runtimeToken === right.runtimeToken && left.subagentId === right.subagentId
 }
 
-function blocker(claims: Claim[], request: Claim) {
+type ActiveClaim = Claim & { runningJob?: boolean }
+
+function blocker(claims: ActiveClaim[], request: Claim) {
   const conflicts = claims.filter(other => other.id !== request.id && overlaps(request, other))
   const owner = conflicts.find(other => {
     if (other.state === 'waiting') return false
-    if (other.state !== 'held' || other.jobId) return true
+    if (other.state !== 'held') return true
+    // A Worker can start its other configured jobs and verify the result while its preview stays live.
+    // Every job keeps its own reservation against file edits, shell commands and other writers.
+    if (other.jobId) return !(other.runningJob && other.configured && request.configured && !request.subagentId
+      && other.operation === 'command' && request.operation === 'command'
+      && other.turnId === request.turnId && sameWriter(other, request)
+      && other.path === request.path && other.baseline && other.baseline === request.baseline)
     if (sameWriter(other, request)) return false
     // Two independent file writers can both need the checkout next. Let only the earlier
     // command proceed. Keep both file reservations and verify the waiting writer's output again.
@@ -238,7 +247,7 @@ export class WriteResources {
   }
 
   private async reconcile(tx: AsyncTx, recover = false) {
-    const active: Claim[] = []
+    const active: ActiveClaim[] = []
     for (const claim of await claimsIn(tx)) {
       const ownSource = claim.sourceInstanceId === this.sourceInstanceId
       const prior = recover && ownSource && claim.runtimeToken !== this.runtimeToken
@@ -258,6 +267,11 @@ export class WriteResources {
           const adopted = { ...claim, assignmentId: job.assignmentId, generation: job.generation, runtimeToken: this.runtimeToken }
           await tx.replace('work-command', claim.id, adopted)
           active.push(adopted)
+          continue
+        }
+        if (ownSource && !unknown && job?.state === 'running' && job.background && job.environmentKind === 'local'
+          && job.assignmentId === claim.assignmentId && job.generation === claim.generation && this.jobs?.hasLiveRange(claim.jobId)) {
+          active.push({ ...claim, runningJob: true })
           continue
         }
       } else if (claim.subagentId && claim.state === 'held') {
@@ -336,7 +350,8 @@ export class WriteResources {
         || child.assignmentId !== assignment.id || child.generation !== assignment.generation || child.environmentId !== assignment.environment?.id)) {
         throw new CoreError('SUBAGENT_CANCELLED', 'The delegated writer has no current running child Session.')
       }
-      claim = { ...target, operation: request.intent.operation, id, sequence, turnId, state: 'waiting', since: Date.now(), runtimeToken: this.runtimeToken,
+      claim = { ...target, operation: request.intent.operation, ...(request.intent.configured ? { configured: true } : {}),
+        id, sequence, turnId, state: 'waiting', since: Date.now(), runtimeToken: this.runtimeToken,
         sourceInstanceId: this.sourceInstanceId, ticketId: assignment.ticketId, assignmentId: assignment.id,
         generation: assignment.generation, ...(child ? { subagentId: child.id, subagentSessionId: child.sessionId,
           subagentEnvironmentId: child.environmentId } : {}) }
