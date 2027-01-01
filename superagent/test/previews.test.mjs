@@ -254,11 +254,12 @@ test('an unconfirmed preview cleanup stays pending confirmation and does not pre
   // A real restart loses every handle; the old preview record must not be reported as running by the new Host.
   await engine.effects.stop()
   await engine.shutdown()
-  const sameHost = await engine.getPreview(ticketId, preview.id)
-  assert.equal(sameHost.state, 'unknown')
-  assert.equal(sameHost.pendingConfirmation, true)
   const reopened = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] },
     {}, sessions, environments)
+  await reopened.acquireHost()
+  const sameHost = await reopened.getPreview(ticketId, preview.id)
+  assert.equal(sameHost.state, 'unknown')
+  assert.equal(sameHost.pendingConfirmation, true)
   const stale = await reopened.getPreview(ticketId, preview.id)
   assert.equal(stale.state, 'unknown')
   assert.equal(stale.pendingConfirmation, true)
@@ -327,9 +328,10 @@ test('a person resolving a lost preview does not forge a stop owned by another H
   const [preview] = await engine.listPreviews(ticketId)
   await engine.effects.stop()
   await engine.shutdown()
-  await engine.stopTicket({ commandId: 'old-host-stop', ticketId, reason: 'The old Host disappeared.' })
   const reopened = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] },
     {}, sessions, environments)
+  await reopened.acquireHost()
+  await reopened.stopTicket({ commandId: 'old-host-stop', ticketId, reason: 'The old Host disappeared.' })
   const recovered = await reopened.conversation(ticketId)
   assert.equal(recovered.status, 'stopped')
   assert.equal(recovered.stop?.cancellationConfirmedAt, undefined)
