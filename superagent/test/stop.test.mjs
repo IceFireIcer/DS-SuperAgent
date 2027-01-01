@@ -18,6 +18,16 @@ async function until(check, label, timeout = 15000) {
   }
 }
 
+// DSH can finish cancellation while the mock model is still awaiting its gate.
+// Hold the Session's return to the Engine so the foreground turn really is outstanding.
+function holdWorkerCancellation(sessions, gate) {
+  const run = sessions.run.bind(sessions)
+  sessions.run = async request => {
+    try { return await run(request) }
+    finally { if (request.role === 'worker' && request.signal?.aborted) await gate }
+  }
+}
+
 test('a running Worker is stopped with explicit cancellation confirmation and resumes only by command', { timeout: 15000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-stop-'))
   let native, storage, sessions, engine, release
@@ -56,6 +66,7 @@ test('a running Worker is stopped with explicit cancellation confirmation and re
   })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  holdWorkerCancellation(sessions, gate)
   engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] }, {}, sessions)
   const receipt = await engine.submit({ commandId: 'long', eventId: 'long-message', text: 'Long task.' })
   const draining = (async () => { for (let index = 0; index < 5; index++) await engine.effects.drain() })()
@@ -246,7 +257,7 @@ test('resuming a stopped ready Ticket drops the previous Assignment report', { t
   assert.ok(after.reportHistory.some(report => report.id === oldReport.id), 'old evidence stays readable as history')
 })
 
-test('a stop with background work waits for the foreground turn before confirming', { timeout: 30000 }, async t => {
+async function startForegroundWithBackground(t) {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-stop-background-'))
   const root = join(directory, 'work')
   await mkdir(root)
@@ -286,6 +297,7 @@ test('a stop with background work waits for the foreground turn before confirmin
     commands: { build: { argv: [process.execPath, '-e', 'setInterval(() => {}, 1000)'], timeoutMs: 5000, backgroundTimeoutMs: 120000 } } })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  holdWorkerCancellation(sessions, gate)
   const source = { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'], allowedThreadIds: ['room'], versionOrder: 'sequence' }
   engine = new core.Engine(storage, 'private', source, { retryDelayMs: 10, scanIntervalMs: 20 }, sessions, [environment])
   engine.effects.start()
@@ -298,6 +310,11 @@ test('a stop with background work waits for the foreground turn before confirmin
 
   await engine.receiveSource({ commandId: 'stop-bg-followup', threadId: 'room', objectId: 'stop-bg-2', type: 'created', version: '1', text: 'Hold the foreground.' })
   await workerStarted
+  return { engine, ticketId, release }
+}
+
+test('a stop with background work waits for the foreground turn before confirming', { timeout: 30000 }, async t => {
+  const { engine, ticketId, release } = await startForegroundWithBackground(t)
   const stopping = await engine.stopTicket({ commandId: 'stop-bg', ticketId, reason: 'Stop both scopes.' })
   assert.equal(stopping.status, 'stopping', JSON.stringify(stopping))
   assert.equal(stopping.stop.state, 'stopping')
@@ -308,5 +325,23 @@ test('a stop with background work waits for the foreground turn before confirmin
   await until(async () => (await engine.conversation(ticketId)).stop?.state === 'stopped', 'the foreground turn to confirm the stop')
   const stopped = await engine.conversation(ticketId)
   assert.equal(stopped.stop.state, 'stopped')
+  assert.ok(stopped.stop.cancellationConfirmedAt)
+})
+
+test('a stop confirms when the foreground turn ends during background cleanup', { timeout: 30000 }, async t => {
+  const { engine, ticketId, release } = await startForegroundWithBackground(t)
+  const stopRanges = engine.jobs.stopRanges.bind(engine.jobs)
+  let duringCleanup
+  engine.jobs.stopRanges = async ids => {
+    release()
+    await engine.effects.stop()
+    duringCleanup = await engine.conversation(ticketId)
+    return stopRanges(ids)
+  }
+  const stopped = await engine.stopTicket({ commandId: 'stop-bg', ticketId, reason: 'Stop both scopes.' })
+  assert.equal(duringCleanup.status, 'stopping')
+  assert.equal(duringCleanup.stop.cancellationConfirmedAt, undefined)
+  assert.equal(stopped.jobs[0].state, 'cancelled')
+  assert.equal(stopped.status, 'stopped')
   assert.ok(stopped.stop.cancellationConfirmedAt)
 })

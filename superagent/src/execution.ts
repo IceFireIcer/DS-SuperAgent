@@ -3860,16 +3860,19 @@ export class Execution {
     const confirmed = await this.stopJobs(command.ticketId, ranges)
     const stoppedChildren = await this.stopSubagents(command.ticketId, children)
     const previewsPending = await this.storage.transaction(this.instanceId, transaction => this.previewCleanupPending(transaction, command.ticketId))
-    // A confirmed empty set of ranges is the local cancellation evidence. A live turn that aborted deliberately
-    // leaves confirmation to this path, because it cannot prove its own background work is quiet.
+    // The foreground turn may have ended while cleanup was pending, before it could confirm this stop.
     const allStopped = confirmed.length === ranges.length && stoppedChildren.length === children.length && !previewsPending
-    const foregroundLive = worker !== undefined && outcome.assignmentId !== undefined && worker.assignmentId === outcome.assignmentId
+    const foregroundLive = this.workerControllers.has(command.ticketId)
     if (!foregroundLive && outcome.remotePending) await this.reconcileNodeStop(command.ticketId)
     const confirmedIds = new Set(confirmed)
     const remoteEvidence = !outcome.remotePending
       || outcome.remoteJobIds.length > 0 && outcome.remoteJobIds.every(jobId => confirmedIds.has(jobId))
     if (allStopped && remoteEvidence && !foregroundLive && (ranges.length || children.length)) {
-      await this.storage.transaction(this.instanceId, transaction => this.confirmStop(outcome.assignmentId, command.ticketId, transaction, true))
+      await this.storage.transaction(this.instanceId, async transaction => {
+        const stop = await this.activeStop(transaction, command.ticketId)
+        if (stop?.id !== outcome.stopId || stop.cancellationConfirmedAt !== undefined) return
+        await this.confirmStop(outcome.assignmentId, command.ticketId, transaction, true)
+      })
     }
     return this.conversation(command.ticketId)
   }
