@@ -176,7 +176,7 @@ export const PROVIDER_ZH = {
   "Worker model pool": "Worker 模型池",
   "Worker profile": "Worker 配置",
   "Role preset": "角色预设",
-  "Embedding": "嵌入模型",
+  "More providers": "更多供应商",
   "Could not save this setting.": "无法保存此设置。",
   "Enter a new API key for this endpoint or remove the current key.": "请为新端点输入新的 API 密钥，或移除现有密钥。",
   "The model request timed out. Check the endpoint.": "模型请求超时，请检查端点。",

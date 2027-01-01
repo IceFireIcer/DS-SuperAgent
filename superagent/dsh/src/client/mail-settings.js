@@ -2,7 +2,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { hostText, language, t } from './i18n.js'
 import { openPage, reserveWindow } from './open-window.js'
-import { Segmented } from './motion.js'
+import { Segmented, useLinger } from './motion.js'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
 import { ConnectorMark } from './connectors.js'
 import { takeSecret } from './connector-settings-access.js'
@@ -210,6 +210,7 @@ const RULE_LABELS = {
 
 function MailApprovalMenu({ rule, onPick, actions, disabled = false }) {
   const [open, setOpen] = useState(false)
+  const [shown, leaving] = useLinger(open, 120)
   const root = useRef(null)
   useEffect(() => {
     if (!open) return
@@ -225,8 +226,8 @@ function MailApprovalMenu({ rule, onPick, actions, disabled = false }) {
   }, [open])
   const choose = (mode) => {
     setOpen(false)
+    root.current?.querySelector('button')?.focus()
     onPick(mode)
-
   }
   return h('div', { ref: root, className: 'bt-mail-rule-wrap' },
     h('button', {
@@ -234,7 +235,8 @@ function MailApprovalMenu({ rule, onPick, actions, disabled = false }) {
       'aria-haspopup': 'menu', 'aria-expanded': open,
       onClick: () => setOpen(v => !v),
     }, t(RULE_LABELS[rule] ?? 'Needs approval'), h(ChevronDownIcon)),
-    open ? h('div', { className: 'bt-menu bt-menu-up bt-mail-rule-menu', role: 'menu' },
+    shown ? h('div', { className: 'bt-menu bt-menu-up bt-mail-rule-menu', role: 'menu',
+      inert: leaving, 'data-leaving': leaving || undefined },
       ['allow-recipient', 'require-approval', 'no-draft'].map(mode => h('button', {
         key: mode, type: 'button', role: 'menuitemradio', 'aria-checked': rule === mode,
         onClick: () => choose(mode),

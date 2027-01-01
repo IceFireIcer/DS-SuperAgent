@@ -1,4 +1,7 @@
 export const CONNECTOR_ZH = {
+  'Recommended': '推荐',
+  'Category': '分类',
+  'Working directory': '工作目录',
   'Enter credentials again. Saving clears previous grants.': '请重新输入凭据，保存后将清除原有授权。',
   'Replace key': '更换密钥',
   'Install Grok CLI': '安装 Grok CLI',
@@ -279,6 +282,9 @@ export const CONNECTOR_ZH = {
 }
 
 export const CONNECTOR_ZH_TW = {
+  'Recommended': '推薦',
+  'Category': '分類',
+  'Working directory': '工作目錄',
   'Enter credentials again. Saving clears previous grants.': '請重新輸入憑證，儲存後將清除原有授權。',
   'Replace key': '更換金鑰',
   'Install Grok CLI': '安裝 Grok CLI',
@@ -386,7 +392,6 @@ export const CONNECTOR_ZH_TW = {
   'Sign-in timed out': '登入超時',
   'This service does not publish OAuth sign-in metadata': '這個服務沒有公開 OAuth 登入元數據',
   'No sign-in is waiting': '當前沒有等待中的登入',
-  'Off': '關',
   'Revoke': '復原',
   'Worker access': 'Worker 訪問權限',
   'Set up a local workspace first.': '請先設定本地工作區。',
