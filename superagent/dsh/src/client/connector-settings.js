@@ -5,7 +5,13 @@ import { ChannelAccess, ConnectorPage, SensitiveField, settingsConflict, takeSec
 import { useSettingsForm } from './settings-edits.js'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 
-export { CONNECTOR_SETTINGS_CSS } from './connector-settings-access.js'
+import { CONNECTOR_SETTINGS_CSS as ACCESS_CSS } from './connector-settings-access.js'
+import { CONNECTOR_CSS } from './connectors.js'
+import { CONNECTORS_PAGE_CSS } from './connectors-page.js'
+import { ServiceCatalog } from './connector-services.js'
+import { MailForm, MailPending, MailRules, MAIL_CSS } from './mail-settings.js'
+
+export const CONNECTOR_SETTINGS_CSS = ACCESS_CSS + CONNECTOR_CSS + CONNECTORS_PAGE_CSS + MAIL_CSS
 
 const connectorNames = { github: 'GitHub', feishu: 'Feishu' }
 const connectorStates = {
@@ -27,6 +33,8 @@ const oauthStates = {
   CONFIG_REVISION_CONFLICT: 'The settings changed. Review the latest values before saving.',
   SOURCE_NOT_AUTHORIZED: 'Open these settings on the Host to continue.',
   MAILBOX_CONNECTION_FAILED: 'Check the mail server settings and credentials.',
+  MAILBOX_IMAP_FAILED: 'IMAP failed. Check the incoming server and app password.',
+  MAILBOX_SMTP_FAILED: 'SMTP failed. Check the outgoing server and app password.',
   MAILBOX_HOST_DENIED: 'Use a public mail server hostname.',
   MAILBOX_NOT_FOUND: 'The selected mailbox account is unavailable.',
   MAILBOX_RULE_NOT_FOUND: 'The selected mailbox rule is unavailable.',
@@ -217,7 +225,7 @@ function draftAccount(account) {
     security: account?.outgoing?.security ?? 'tls' }
 }
 
-function AccountForm({ account, run, invoke, reload, afterSave, close, disabled }) {
+function AccountForm({ account, address, run, invoke, reload, afterSave, close, disabled }) {
   const [draft, setDraft] = useState(() => draftAccount(account))
   const [expectedRevision] = useState(account?.revision ?? 0)
   const changed = expectedRevision !== (account?.revision ?? 0)
@@ -229,7 +237,7 @@ function AccountForm({ account, run, invoke, reload, afterSave, close, disabled 
       const password = takeSecret(form.ref.current.elements.namedItem('password'))
       await invoke('mailbox-account', { action: 'save', commandId: crypto.randomUUID(), expectedRevision,
         ...(account ? { accountId: account.id } : {}), ...(password ? { password } : {}),
-        account: { label: draft.label, email: draft.email, username: draft.username,
+        account: { label: draft.label, email: address ?? draft.email, username: draft.username || address,
           incoming: { host: draft.incomingHost, port: Number(draft.incomingPort) },
           outgoing: { host: draft.outgoingHost, port: Number(draft.outgoingPort), security: draft.security } } })
       close(); await afterSave(reload)
@@ -242,8 +250,8 @@ function AccountForm({ account, run, invoke, reload, afterSave, close, disabled 
   }, 'Mailbox removed.')
   return h(SectionCard, { title: t(account ? 'Edit mailbox' : 'Add mailbox') },
     h('form', { ...form, autoComplete: 'off', 'aria-label': t(account ? 'Edit mailbox' : 'Add mailbox') },
-      field('label', 'Mailbox name', { maxLength: 100 }), field('email', 'Email address', { type: 'email', maxLength: 254 }),
-      field('username', 'Mail username', { maxLength: 254 }), field('incomingHost', 'IMAP hostname', { maxLength: 253 }),
+      field('label', 'Mailbox name', { maxLength: 254 }), address === undefined ? field('email', 'Email address', { type: 'email', maxLength: 254 }) : null,
+      field('username', 'Mail username', { maxLength: 254, required: !address, hint: address }), field('incomingHost', 'IMAP hostname', { maxLength: 253 }),
       field('incomingPort', 'IMAP over TLS port', { type: 'number', min: 1, max: 65535 }),
       field('outgoingHost', 'SMTP hostname', { maxLength: 253 }), field('outgoingPort', 'SMTP port', { type: 'number', min: 1, max: 65535 }),
       h(FieldRow, { label: t('SMTP security'), control: selectControl(draft.security, value => {
@@ -298,6 +306,8 @@ function ReplyForm({ item, send, close, disabled }) {
 }
 
 function MailboxSettings({ state, readOnly: pageReadOnly, invoke, run, locked, reload, instanceId, onOpenReceipts, afterSave, recheck }) {
+  const [pending, setPending] = useState(null)
+  const [sending, setSending] = useState([])
   const [selected, setSelected] = useState(null)
   const [editor, setEditor] = useState(null)
   const [rules, setRules] = useState(null)
@@ -308,21 +318,70 @@ function MailboxSettings({ state, readOnly: pageReadOnly, invoke, run, locked, r
   const readOnly = Boolean(pageReadOnly || state.readOnly || !state.canStoreCredentials)
   const refreshRules = async accountId => {
     const next = await invoke('mailbox-rule', { action: 'list', accountId })
+    setSending(next.sending ?? [])
     setRules(next.items)
     return next.items
   }
 
   useLayoutEffect(() => {
     const controller = new AbortController()
-    setRules(null); setMessages(null); setReply(null); setRuleEditor(null)
+    setRules(null); setSending([]); setMessages(null); setReply(null); setRuleEditor(null)
     if (account?.id) void invoke('mailbox-rule', { action: 'list', accountId: account.id }, controller.signal)
-      .then(result => { if (!controller.signal.aborted) setRules(result.items) }).catch(() => { if (!controller.signal.aborted) setRules(false) })
+      .then(result => { if (!controller.signal.aborted) { setRules(result.items); setSending(result.sending ?? []) } })
+      .catch(() => { if (!controller.signal.aborted) setRules(false) })
     return () => controller.abort()
   }, [account?.id, account?.revision, readOnly])
 
+  useEffect(() => {
+    if (readOnly || !pending || locked) return
+    const controller = new AbortController()
+    let checking = false
+    const timer = setInterval(async () => {
+      if (checking) return
+      checking = true
+      try {
+        const result = await invoke('mailbox-account', { action: 'google-status', loginId: pending.loginId }, controller.signal)
+        if (controller.signal.aborted || result.state === 'pending') return
+        setPending(null)
+        void run(async () => {
+          if (result.state !== 'authorized') throw Object.assign(new Error(), { code: 'CONNECTOR_OAUTH_FAILED' })
+          await reload()
+        }, 'Provider authorized.')
+      } catch (failure) {
+        if (!controller.signal.aborted) { setPending(null); void run(() => Promise.reject(failure)) }
+      } finally { checking = false }
+    }, 1200)
+    return () => { clearInterval(timer); controller.abort() }
+  }, [readOnly, pending, locked])
+
+  const add = async ({ address, google, password, provider, commandId }) => {
+    if (google) {
+      const current = state.items.find(item => item.email?.toLowerCase() === address.toLowerCase())
+      const login = await invoke('mailbox-account', { action: 'google', email: address, expectedRevision: current?.revision ?? 0,
+        ...(current ? { accountId: current.id } : {}) })
+      if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/superagent\/oauth\/open\/[\da-f-]{36}$/u.test(login.openUrl)) throw settingsConflict()
+      setPending({ ...login, address })
+      return login
+    }
+    const saved = await invoke('mailbox-account', { action: 'save', commandId, expectedRevision: 0, account: { email: address, provider }, password })
+    setSelected(saved.id)
+    await reload()
+    return saved
+  }
+  const toggle = () => run(async () => {
+    await invoke('mailbox-account', { action: account.disabled ? 'enable' : 'disable', accountId: account.id,
+      expectedRevision: account.revision, commandId: crypto.randomUUID() })
+    setEditor(null)
+    await reload()
+  })
+  const revoke = (rule, recipient) => async () => {
+    await invoke('mailbox-rule', { action: 'revoke', accountId: account.id, ruleId: rule.id, expectedRevision: rule.revision,
+      ...(recipient ? { recipient } : {}) })
+    await refreshRules(account.id)
+  }
   const check = () => run(async () => {
     await invoke('mailbox-account', { action: 'check', accountId: account.id })
-  }, 'IMAP and SMTP connected.')
+  }, account?.auth === 'google' ? 'Gmail connected.' : 'IMAP and SMTP connected.')
   const read = () => run(async () => {
     setReply(null)
     setMessages((await invoke('mailbox-reply', { action: 'inbox', accountId: account.id })).items)
@@ -358,11 +417,22 @@ function MailboxSettings({ state, readOnly: pageReadOnly, invoke, run, locked, r
       account ? h(ChannelAccess, { audience: t('Selected mailbox and reply recipient'), readOnly, onOpenReceipts,
         target: { instanceId, channel: 'mailbox', accountId: account.id } }) : null,
       !readOnly ? h(FieldRow, { label: t('Manage mailboxes'), control: h('div', { className: 'bt-ps-actions' },
-        h(Action, { label: 'Add mailbox', action: () => setEditor('new'), disabled: locked || !state.canStoreCredentials }),
+        h(Action, { label: 'Add mailbox', action: () => setEditor('new'), disabled: locked || !!pending || !state.canStoreCredentials }),
         account ? h(Action, { label: 'Edit mailbox', action: () => setEditor(account.id), disabled: locked || !state.canStoreCredentials }) : null,
-        account ? h(Action, { label: 'Check connection', action: check, disabled: locked || !state.canStoreCredentials }) : null) }) : null),
-    editor && !readOnly && (editor === 'new' || editor === account?.id) ? h(AccountForm, { key: editor, account: state.items.find(item => item.id === editor), run, invoke, locked,
+        account ? h(Action, { label: account.disabled ? 'Enable mailbox' : 'Disable mailbox', action: toggle, disabled: locked }) : null,
+        account && !account.disabled ? h(Action, { label: 'Check connection', action: check, disabled: locked || !state.canStoreCredentials }) : null) }) : null),
+    pending && !readOnly ? h(MailPending, { pending, cancel: () => run(async () => {
+      const result = await invoke('mailbox-account', { action: 'google-cancel', loginId: pending.loginId })
+      if (result.state !== 'pending') setPending(null)
+    }) }) : null,
+    editor === 'new' && !readOnly ? h(MailForm, { mail: state, disabled: locked, onClose: () => setEditor(null),
+      actions: { mailAccountAdd: add, failureMessage,
+        cancel: commandId => run(() => invoke('mailbox-account', { action: 'cancel', commandId })) },
+      custom: address => h(AccountForm, { address, run, invoke, reload, afterSave, close: () => setEditor(null), disabled: locked }) }) : null,
+    editor && !readOnly && editor === account?.id ? h(AccountForm, { key: editor, account, run, invoke,
       reload, afterSave, close: () => setEditor(null), disabled: locked }) : null,
+    !readOnly && account ? sending.map(rule => h(MailRules, { key: rule.id, mail: { ...rule, noDraftFor: rule.direct ? [rule.id] : [] },
+      actions: { mailRuleSet: patch => revoke(rule, patch.removeRecipient) }, run, readOnly: locked })) : null,
     account ? h(SectionCard, { title: t('Mailbox rules'), description: t('Rules label incoming messages by sender or subject.') },
       rules === 'saved' ? h(InlineNotice, { tone: 'warn', action: h(Action, { label: 'Refresh', action: () => run(() => refreshRules(account.id)), disabled: locked }) },
         t('Saved. Refresh to see the latest values.'))
@@ -375,7 +445,7 @@ function MailboxSettings({ state, readOnly: pageReadOnly, invoke, run, locked, r
       !readOnly && Array.isArray(rules) && (ruleEditor === 'new' || rules.some(row => row.id === ruleEditor)) ? h(RuleForm, { key: ruleEditor, rule: rules.find(rule => rule.id === ruleEditor),
         editing: ruleEditor !== 'new', accountId: account.id, changeRule, disabled: locked, close: () => setRuleEditor(null) })
         : !readOnly && Array.isArray(rules) ? h(Action, { label: 'Add mailbox rule', action: () => setRuleEditor('new'), disabled: locked }) : null) : null,
-    account && !readOnly ? h(SectionCard, { title: t('Inbox') },
+    account && !account.disabled && !readOnly ? h(SectionCard, { title: t('Inbox') },
       h(FieldRow, { label: t('Latest messages'), control: h(Action, { label: 'Refresh inbox', action: read, disabled: locked }) }),
       messages === null ? null : messages.length ? messages.map(item => h('div', { key: item.key },
         h(FieldRow, { label: item.subject || t('No subject'), hint: [item.from, item.receivedAt ? new Date(item.receivedAt).toLocaleString() : null].filter(Boolean).join(' · '),
@@ -442,6 +512,7 @@ function ConnectorContent({ instanceId, call, readOnly, onOpenReceipts,
   }
 
   const invoke = async (endpoint, fields = {}, signal) => {
+    if (endpoint === 'mailbox-account' && ['google-status', 'google-cancel', 'cancel'].includes(fields.action)) return call(endpoint, fields, signal)
     if (fields.provider) {
       const displayed = registry.items.find(item => item.provider === fields.provider)
       await recheck({ provider: fields.provider, expectedRevision: fields.expectedRevision ?? displayed?.revision,
@@ -544,6 +615,8 @@ function ConnectorContent({ instanceId, call, readOnly, onOpenReceipts,
     !error && !current && !refreshPending ? h('p', { role: 'status' }, t('Loading connection settings…')) : null,
     current && !current.canStoreCredentials ? h(InlineNotice, { tone: 'warn' }, t(readOnly || current.readOnly
       ? 'Open these settings on the Host to continue.' : 'This Host has no secure credential store.')) : null,
+    section === 'connectors' && registry?.catalog ? h(ServiceCatalog, { catalog: registry.catalog, call,
+      readOnly: readOnly || registry.readOnly || locked, reload: loadRegistry, openMail: () => switchTo('mailboxes') }) : null,
     section === 'connectors' && registry ? registry.items.map(item => h(OAuthApp, { key: item.provider, provider: item.provider,
       item, canStore: registry.canStoreCredentials, canImport: registry.canImport, readOnly: readOnly || registry.readOnly,
       locked, login, run, invoke, call, instanceId, recheck, onOpenReceipts, editing: editor === item.provider, setEditor,

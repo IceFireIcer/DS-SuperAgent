@@ -207,7 +207,7 @@ export const SIDEBAR_CSS = `
 .bt-product-footer .bt-sidebar-action{flex:1;height:34px}
 .bt-product-footer[data-rail]{min-width:32px;flex-direction:column;height:auto;padding:4px 0}
 .bt-product-footer[data-rail] .bt-sidebar-action{flex:none;height:32px}
-@container (width < 216px){.bt-product-footer .bt-sidebar-action span{display:none}}
+@container (width < 452px){.bt-product-footer .bt-sidebar-action span{display:none}}
 :is(.bt-product-footer,.bt-product-side) .bt-sidebar-action:focus-visible,.bt-sidebar-split:focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:-2px}
 .bt-product-side .bt-tile-wrap{padding:4px 0 8px}
 .bt-product-side .bt-tile,.bt-product-side .bt-row{position:relative}

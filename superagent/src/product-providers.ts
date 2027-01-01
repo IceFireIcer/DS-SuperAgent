@@ -1,6 +1,15 @@
+import { randomUUID } from 'node:crypto'
+import { providerGate } from './provider-gate.js'
+import { retryDefaults } from './provider-retry.js'
+import { archivable, providerArchive } from './provider-archive.js'
+import { createProviderEditor, builtinPresets, providerMeta, presetOf, displayNameOf } from './provider-editor.js'
+import { providerImpact, verifyProviderImpact, type ProviderReference } from './provider-references.js'
+import type { ProductCredentialRecords } from './product-credential-vault.js'
+export { providerReferences } from './provider-references.js'
 import type { Context } from '@deepseek-ai/cordis'
-import type { LlmConfigurableProvider as ProviderEntry, LlmDiscoveredModel, LlmModelDiscoveryRequest } from '@deepseek-ai/dsh-llm'
+import type { LlmConfigurableProvider as ProviderEntry } from '@deepseek-ai/dsh-llm'
 import { supportedProtocols } from '@deepseek-ai/dsh-llm-pi-ai'
+import { contextEndpoint } from './role-context.js'
 import { CoreError, identifier } from './model.js'
 
 const PI_AI = 'llm-pi-ai'
@@ -8,21 +17,19 @@ const OFFICIAL = 'deepseek-official'
 const ACCOUNT = 'deepseek-account'
 const OFFICIAL_ORIGIN = 'https://api.deepseek.com'
 const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u
-const MAX_MODELS = 500
 const PROTOCOLS = supportedProtocols()
-const CUSTOM_COMPAT: Record<string, Record<string, unknown>> = {
-  'openai-completions': {
-    supportsDeveloperRole: false,
-    supportsStore: false,
-    maxTokensField: 'max_tokens',
-    requiresReasoningContentOnAssistantMessages: true,
-  },
-  'openai-responses': { supportsDeveloperRole: false },
+const planProviders = new Set(['openai-chatgpt', 'xai-plan'])
+const checkOrdinary = (id: unknown) => {
+  if (typeof id === 'string' && planProviders.has(id)) throw invalid('Use subscription settings to manage this provider.')
 }
+
+export type ProviderSections = Map<string, ReturnType<ProviderSettings['describe']>[number]>
+export type ProviderMutation = Parameters<ProviderSettings['mutate']>[1][number]
+interface ProviderOptions { instanceId?: string; references?: () => Promise<ProviderReference[]> }
 
 type JsonRecord = Record<string, unknown>
 
-interface ProviderSettings {
+export interface ProviderSettings {
   describe(options: { redactSecrets: boolean }): Array<{
     ns: string
     value?: JsonRecord
@@ -34,7 +41,7 @@ interface ProviderSettings {
     | { op: 'unset'; path: readonly string[] }>, revision?: number): Promise<unknown>
 }
 
-interface ProviderCredentials {
+export interface ProviderCredentials {
   describe(reference: string): Promise<{ configured?: boolean; writable?: boolean }>
   set(reference: string, value: string): Promise<unknown>
   unset(reference: string): Promise<unknown>
@@ -48,7 +55,6 @@ const profileAt = (value: unknown, path: readonly string[]) => path.reduce<unkno
   return record ? record[key] : undefined
 }, value)
 
-const displayNameOf = (name: unknown, id: string) => typeof name === 'string' && name.trim() ? name.trim() : id
 export const keyRefFor = (provider: string) => provider === OFFICIAL ? 'DEEPSEEK_API_KEY' : `${provider.toUpperCase().replace(/[^A-Z0-9]+/gu, '_')}_API_KEY`
 
 function invalid(message: string) {
@@ -77,7 +83,7 @@ const acceptsKey = (entry: ProviderEntry) => !entry.nativeAuth || entry.nativeAu
   !entry.baseURLEnv?.includes(name) && !/oauth/iu.test(name))
 
 function keyTarget(entry: ProviderEntry, profile: unknown) {
-  if (entry.provider === ACCOUNT) return undefined
+  if (entry.provider === ACCOUNT || planProviders.has(entry.provider)) return undefined
   const explicit = refOf(profile)
   if (explicit) return { reference: explicit, bind: false }
   if (entry.provider === OFFICIAL) return { reference: keyRefFor(OFFICIAL), bind: false }
@@ -174,7 +180,22 @@ function revisionConflict() {
   return new CoreError('CONFIG_REVISION_CONFLICT', 'The provider settings changed in another window; refresh the models and try again.')
 }
 
-export function createProductProviders(context: Context) {
+function publicEndpoint(value: unknown, preset?: ReturnType<typeof presetOf>) {
+  if (typeof value !== 'string' || !value) return ''
+  if (preset && Object.values(preset.baseURLs ?? {}).includes(value)) return value
+  const masked = providerRouteInfo({ baseURL: value }).endpoint
+  return masked && !masked.includes('…') ? masked : ''
+}
+
+export function createProductProviders(context: Context, options: ProviderOptions = {}) {
+  const archive = () => providerArchive(context.get('credentials') as unknown as Partial<ProductCredentialRecords>, options.instanceId)
+  const references = async () => await options.references?.() ?? []
+  async function checkMutation(provider: string, body: JsonRecord, models: unknown, all: boolean) {
+    if (options.references) verifyProviderImpact(await references(), provider, body.impact, models, all)
+  }
+  // An explicit sample establishes only that this particular adapter answered for the selected model.
+  const samples = new Map<string, { revision: number | undefined; destination: string; checkedAt: number;
+    api?: string; endpoint?: string; nonemptyText: true; usageReported: boolean }>()
   const llm = () => context.get('llm')!
   const seams = () => {
     const settings = context.get('settings') as unknown as ProviderSettings | undefined
@@ -189,11 +210,17 @@ export function createProductProviders(context: Context) {
     return found
   }
   const sections = (settings: ProviderSettings) => new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
-  const profileOf = (entry: ProviderEntry, map: Map<string, ReturnType<ProviderSettings['describe']>[number]>,
+  const profileOf = (entry: ProviderEntry, map: ProviderSections,
     layer: 'value' | 'user' | 'base' = 'value') => profileAt(map.get(entry.settingsNs)?.[layer], entry.settingsPath)
   const entryOf = (provider: string) => llm().listConfigurableProviders().find(entry => entry.provider === provider)
 
-  function sharedReference(provider: string, reference: string, map: ReturnType<typeof sections>) {
+  async function reservedReferences(provider: string) {
+    const disabled = await archive()?.list() ?? []
+    return new Set(disabled.filter(item => item.id !== provider).map(item => refOf(item.profile)).filter(Boolean))
+  }
+
+  function sharedReference(provider: string, reference: string, map: ReturnType<typeof sections>, reserved?: ReadonlySet<string | undefined>) {
+    if (reserved?.has(reference)) return true
     return llm().listConfigurableProviders().some(other => {
       if (other.provider === provider || other.provider === ACCOUNT) return false
       const profile = profileOf(other, map)
@@ -233,7 +260,7 @@ export function createProductProviders(context: Context) {
     }
   }
 
-  async function providerCatalog() {
+  async function providerCatalog(only?: ReadonlySet<string>) {
     const service = llm()
     const settings = context.get('settings') as unknown as ProviderSettings | undefined
     const credentials = context.get('credentials') as unknown as ProviderCredentials | undefined
@@ -241,6 +268,7 @@ export function createProductProviders(context: Context) {
     const directory = new Map(service.listConfigurableProviders().map(entry => [entry.provider, entry] as const))
     const providers = []
     for (const { id, name } of service.listProviders()) {
+      if (only && !only.has(id)) continue
       if (id === ACCOUNT) {
         const account = await accountCatalog(name)
         if (account) providers.unshift(account)
@@ -255,7 +283,7 @@ export function createProductProviders(context: Context) {
         return []
       })
       providers.push({ id, name: name ?? id,
-        ...(id === OFFICIAL && entry && map ? routeInfo(entry, profileOf(entry, map)) : {}),
+        ...(entry && map && (id === OFFICIAL || only) ? routeInfo(entry, profileOf(entry, map)) : {}),
         models: models.map(model => ({ provider: id, model: model.id, ref: `${id}/${model.id}`, name: model.name ?? model.id })),
         ...(errorCode ? { errorCode } : {}),
         ...(key ? { key } : {}) })
@@ -263,32 +291,73 @@ export function createProductProviders(context: Context) {
     return providers
   }
 
-  async function setProviderKey(provider: string, value: unknown) {
+  async function keyState(provider: string, entry: ProviderEntry | undefined, map: ProviderSections, view = false) {
+    const profile = entry && profileOf(entry, map)
+    const target = entry && keyTarget(entry, profile)
+    const writable = !entry || !!target || !profile && acceptsKey(entry)
+    if (!writable && view) return undefined
+    const reserved = await reservedReferences(provider)
+    let reference = target?.reference ?? keyRefFor(provider)
+    if (target && !target.bind && reserved.has(reference)) throw authFailed()
+    if (sharedReference(provider, reference, map, reserved)) reference = 'DS_SUPERAGENT_' + keyRefFor(provider)
+    const info = await usable().credentials.describe(reference).catch(() => undefined)
+    return { reference, configured: !!target && !target.bind && !!info?.configured,
+      writable: writable && !!info && info.writable !== false && !sharedReference(provider, reference, map, reserved) }
+  }
+
+  async function saveKey(provider: string, entry: ProviderEntry, map: ProviderSections, value: unknown,
+    changed: boolean, operations: ProviderMutation[]) {
+    const { credentials } = usable()
+    const state = await keyState(provider, entry, map)
+    if (!state?.writable) throw invalid('The API key cannot be changed here.')
+    const target = keyTarget(entry, profileOf(entry, map))
+    if (!target || value === null && target.bind) throw invalid('This provider has no stored key.')
+    const key = value === null ? null : checkKey(value)
+    const path = [...entry.settingsPath, 'apiKeyEnv']
+    // Stage a different destination under a fresh reference. A failed key write must never
+    // allow the previous gateway credential to reach the new endpoint.
+    const reference = changed ? 'DS_SUPERAGENT_ROUTE_' + randomUUID().replaceAll('-', '').toUpperCase() : state.reference
+    if (changed || target.bind) operations.push({ op: 'set', path, value: reference })
+    return async () => {
+      try {
+        if (key !== null) await credentials.set(reference, key)
+        if (key === null || changed) await credentials.unset(state.reference)
+      } catch { throw new CoreError('INVALID_CONFIG', 'Open this provider again and check its API key before trying again.') }
+    }
+  }
+
+  async function setProviderKey(provider: string, value: unknown, body: JsonRecord = {}) {
+    checkOrdinary(provider)
     const { settings, credentials } = usable()
     const map = sections(settings)
+    if (body.revision !== undefined && body.revision !== map.get(PI_AI)?.revision) throw revisionConflict()
     const entry = entryOf(provider)
     const target = entry && keyTarget(entry, profileOf(entry, map))
     if (!entry || !target || (target.bind && value === null)) throw invalid(`${provider} takes no API key here.`)
     const key = value === null ? null : checkKey(value)
     const problem = routeProblem(entry, map)
     if (problem && (key === null || entry.settingsNs !== PI_AI)) throw problem
-    const bind = target.bind || !!problem
+    const reserved = await reservedReferences(provider)
+    const bind = target.bind || !!problem || reserved.has(target.reference)
+    if (reserved.has(target.reference) && (key === null || entry.settingsNs !== PI_AI)) throw authFailed()
     let reference = target.reference
-    if (bind && sharedReference(provider, reference, map)) reference = 'DS_SUPERAGENT_' + keyRefFor(provider)
-    if (sharedReference(provider, reference, map)) throw authFailed()
+    if (bind && sharedReference(provider, reference, map, reserved)) reference = 'DS_SUPERAGENT_' + keyRefFor(provider)
+    if (sharedReference(provider, reference, map, reserved)) throw authFailed()
     try {
       const info = await credentials.describe(reference)
       if (info.writable === false) throw invalid(`The API key for ${provider} is set outside this product.`)
+      if (value === null) await checkMutation(provider, body, undefined, true)
       const section = map.get(entry.settingsNs)
+      if (section?.revision !== sections(settings).get(entry.settingsNs)?.revision) throw revisionConflict()
       const path = [...entry.settingsPath, 'apiKeyEnv']
       if (key === null) {
         await credentials.unset(reference)
         if (entry.settingsNs === PI_AI && entry.declared === false && !recordOf(profileOf(entry, map))?.baseURL && reference === keyRefFor(provider)
           && refOf(profileOf(entry, map, 'user')) === reference && !refOf(profileOf(entry, map, 'base'))) {
-          await updateProviders(settings, [{ op: 'unset', path }], section?.revision)
+          await updateSettings(settings, [{ op: 'unset', path }], section?.revision)
         }
       } else {
-        if (bind) await updateProviders(settings, [{ op: 'set', path, value: reference }], section?.revision)
+        if (bind) await updateSettings(settings, [{ op: 'set', path, value: reference }], section?.revision)
         await credentials.set(reference, key)
       }
     } catch (error) {
@@ -298,40 +367,22 @@ export function createProductProviders(context: Context) {
     return { provider, configured: key !== null }
   }
 
-  const modelEntry = (model: unknown) => {
-    const value = typeof model === 'string' ? { id: model } : recordOf(model)
-    const id = typeof value?.id === 'string' ? value.id.trim() : ''
-    if (id === '') throw invalid('Every model needs an id.')
-    identifier(id, 'Model ID')
-    const name = typeof value?.name === 'string' && value.name.trim() ? value.name.trim() : undefined
-    const contextWindow = Number.isInteger(value?.contextWindow) && Number(value?.contextWindow) > 0 ? Number(value?.contextWindow) : undefined
-    const maxTokens = Number.isInteger(value?.maxTokens) && Number(value?.maxTokens) > 0 ? Number(value?.maxTokens) : undefined
-    const rawInput = Array.isArray(value?.inputModalities) ? value.inputModalities
-      : Array.isArray(value?.input) ? value.input : []
-    const input = rawInput.filter((kind): kind is string => typeof kind === 'string')
-    return { id, ...(name ? { name } : {}), ...(contextWindow ? { contextWindow } : {}),
-      ...(maxTokens ? { maxTokens } : {}), ...(input.length ? { input } : {}) }
-  }
-
   const checkedProtocol = (value: unknown) => {
     const api = value === undefined ? PROTOCOLS[0] : value
     if (typeof api !== 'string' || !PROTOCOLS.includes(api)) throw protocolMismatch()
     return api
   }
 
-  const customProfile = (body: JsonRecord) => {
-    const api = checkedProtocol(body.api)
-    if (Array.isArray(body.models) && body.models.length > MAX_MODELS) throw invalid(`At most ${MAX_MODELS} models can be kept.`)
-    const models = Array.isArray(body.models) ? body.models.map(modelEntry) : []
-    if (models.length === 0) throw invalid('Add at least one model.')
-    if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id.')
-    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : ''
+  const modelFacts = (model: unknown) => {
+    const value = recordOf(model)
+    const contextWindow = value?.contextWindow
+    const maxTokens = value?.maxTokens
+    const input = Array.isArray(value?.inputModalities) ? value.inputModalities
+      : Array.isArray(value?.input) ? value.input : undefined
     return {
-      ...(name ? { displayName: name } : {}),
-      api,
-      baseURL: checkEndpoint(body.baseURL),
-      ...(CUSTOM_COMPAT[api] ? { compat: { ...CUSTOM_COMPAT[api] } } : {}),
-      models,
+      ...(Number.isSafeInteger(contextWindow) && Number(contextWindow) > 0 ? { contextWindow: Number(contextWindow) } : {}),
+      ...(Number.isSafeInteger(maxTokens) && Number(maxTokens) > 0 ? { maxTokens: Number(maxTokens) } : {}),
+      ...(input?.every(kind => typeof kind === 'string') && input.length ? { inputModalities: input } : {}),
     }
   }
 
@@ -340,31 +391,36 @@ export function createProductProviders(context: Context) {
     return typeof value?.baseURL === 'string' && !!value.baseURL && (value.api === undefined || PROTOCOLS.includes(String(value.api)))
   }
 
-  async function providersView() {
+  async function providersView(remote = false) {
     const found = seams()
     if (!found) return { available: false, providers: [], addable: [], protocols: PROTOCOLS }
     const map = sections(found.settings)
     const providers: JsonRecord[] = []
-    const addable: Array<{ id: string; name: string; acceptsKey: boolean } & ReturnType<typeof routeInfo>> = []
+    const addable: JsonRecord[] = []
     const directory = found.llm.listConfigurableProviders()
+    const usages = remote ? [] : await references()
+    const disabled = await archive()?.list() ?? []
+    const disabledIds = new Set(disabled.map(item => item.id))
     const live = found.llm.listProviders?.() ?? []
     const active = new Set(live.map(entry => entry.id))
     for (const entry of directory) {
       if (entry.provider === ACCOUNT) continue
       const profile = profileOf(entry, map)
-      const name = displayNameOf(entry.displayName, entry.provider)
+      const name = displayNameOf(entry.provider, entry.displayName)
+      const meta = providerMeta(entry.provider, { declared: entry.declared === true, baseURL: recordOf(profile)?.baseURL })
       if (entry.settingsNs === PI_AI && profile === undefined && !active.has(entry.provider)) {
-        if (entry.declared !== true) addable.push({ id: entry.provider, name, acceptsKey: acceptsKey(entry), ...routeInfo(entry, profile) })
+        if (entry.declared !== true && !disabledIds.has(entry.provider) && !planProviders.has(entry.provider)) addable.push({ ...meta, id: entry.provider, name, acceptsKey: acceptsKey(entry), ...routeInfo(entry, profile) })
         continue
       }
       const blocked = routeProblem(entry, map)
       const key = blocked ? entry.settingsNs === PI_AI ? { configured: false, writable: true, optional: false } : null
         : await keyView(entry, profile, found.credentials)
-      let models: Array<{ id: string; ref: string; name: string }> = []
+      let models: Array<{ id: string; ref: string; name: string; contextWindow?: number; maxTokens?: number;
+        inputModalities?: unknown[] }> = []
       let problem = blocked ?? (entry.error ? classifyProviderError({ message: entry.error }) : undefined)
       try {
         if (!blocked) models = (await found.llm.listModels(entry.provider)).map(model => ({
-          id: model.id, ref: `${entry.provider}/${model.id}`, name: model.name ?? model.id,
+          id: model.id, ref: `${entry.provider}/${model.id}`, name: model.name ?? model.id, ...modelFacts(model),
         }))
       } catch (error) { problem = classifyProviderError(error) }
       // Configuration is editable even when DSH withholds a model from the live catalog.
@@ -374,23 +430,53 @@ export function createProductProviders(context: Context) {
         if (typeof id !== 'string' || id.trim() === '') return undefined
         const name = typeof recordOf(model)?.name === 'string' && String(recordOf(model)?.name).trim()
           ? String(recordOf(model)?.name).trim() : id
-        return { id, ref: `${entry.provider}/${id}`, name }
-      }).filter((model): model is { id: string; ref: string; name: string } => model !== undefined)
+        return { id, ref: `${entry.provider}/${id}`, name, ...modelFacts(model) }
+      }).filter(model => model !== undefined)
       const byRef = new Map(models.map(model => [model.ref, model]))
       for (const model of declared) if (!byRef.has(model.ref)) byRef.set(model.ref, model)
       const route = routeInfo(entry, profile)
       const editable = entry.settingsNs === PI_AI && profileOf(entry, map, 'user') !== undefined
+      const destination = contextEndpoint(context, entry.provider)
+      const user = recordOf(profileOf(entry, map, 'user'))
+      const managed = !planProviders.has(entry.provider) && !blocked && (entry.settingsNs === PI_AI || entry.settingsNs === 'llm-deepseek')
+      const removable = editable && !planProviders.has(entry.provider) && profileOf(entry, map, 'base') === undefined
+      const checkedSamples = models.map(model => {
+        const sample = samples.get(JSON.stringify([entry.provider, model.id]))
+        return sample && sample.revision === map.get(PI_AI)?.revision && !routeProblem(entry, map)
+          && sample.destination === destination
+          ? { model: model.id, checkedAt: sample.checkedAt, protocol: sample.api, endpoint: sample.endpoint,
+            nonemptyText: sample.nonemptyText, usageReported: sample.usageReported }
+          : undefined
+      }).filter(sample => sample !== undefined)
       providers.push({
-        id: entry.provider, name, ...route, models: [...byRef.values()],
+        ...meta, id: entry.provider, name, ...route, destination, models: [...byRef.values()],
+        ...(!remote ? providerImpact(usages, entry.provider) : {}),
+        editable: !remote && managed,
+        ...(!remote && managed ? { retryPolicy: user?.retryPolicy, retryDefaults: retryDefaults(recordOf(profileOf(entry, map, 'base'))?.retryPolicy),
+          capacity: providerGate(context).snapshot(entry.provider) } : {}),
+        ...(!remote && archive() && removable && user && archivable(user) ? { enabled: true } : {}),
         declaredModels: declared,
+        ...(checkedSamples.length ? { checkedSamples } : {}),
         checkable: checkable(entry) && models.length > 0,
         ...(byRef.size > models.length ? { checkableModels: models } : {}),
         refreshable: !blocked && editable && listableProfile(profile),
         key: key ?? null,
-        removable: editable && profileOf(entry, map, 'base') === undefined,
+        removable: !remote && removable,
         custom: entry.declared === true,
         ...(problem ? { error: problem.message, errorCode: problem.code } : {}),
       })
+    }
+    const listed = new Set([...directory.map(item => item.provider), ...active, ...disabledIds])
+    for (const preset of builtinPresets()) {
+      if (listed.has(preset.id)) continue
+      addable.push({ id: preset.id, name: preset.name, preset: true, acceptsKey: true, api: preset.api, endpoint: preset.baseURL,
+        ...providerMeta(preset.id) })
+    }
+    for (const { id, profile } of disabled) {
+      if (providers.some(item => item.id === id)) continue
+      providers.push({ id, name: displayNameOf(id, typeof profile.displayName === 'string' ? profile.displayName : undefined),
+        ...providerMeta(id, { declared: true, baseURL: profile.baseURL }),
+        ...providerRouteInfo(profile), models: [], enabled: false, ...(!remote ? providerImpact(usages, id) : {}) })
     }
     const account = live.find(route => route.id === ACCOUNT)
     if (account) {
@@ -399,7 +485,7 @@ export function createProductProviders(context: Context) {
         models: row.models.map(({ model, ref, name }) => ({ id: model, ref, name })) })
     }
     providers.sort((a, b) => Number(!!a.removable) - Number(!!b.removable))
-    return { available: true, providers, addable, protocols: PROTOCOLS, revision: map.get(PI_AI)?.revision }
+    return { available: true, providers, addable, protocols: PROTOCOLS, editor: true, revision: map.get(PI_AI)?.revision }
   }
 
   // These commands have already committed. A failed read must not prompt the client to repeat the mutation.
@@ -408,73 +494,140 @@ export function createProductProviders(context: Context) {
     catch { return { saved: true, refreshRequired: true } }
   }
 
+  const editor = createProviderEditor(context, { usable, sections, profileOf, entryOf, refOf, keyRefFor, checkKey,
+    checkEndpoint, checkProviderModel, checkMutation, updateSettings, keyState, saveKey, classifyProviderError,
+    routeProblem, viewAfterSave, publicEndpoint })
+
   async function addProvider(body: JsonRecord) {
-    const { settings, credentials } = usable()
     const provider = String(body.provider ?? '').trim()
-    if (provider === ACCOUNT || provider === OFFICIAL) throw invalid(`${provider} is already set up.`)
-    const custom = body.custom === true
-    const map = sections(settings)
-    const entry = entryOf(provider)
-    if (entry !== undefined && (entry.settingsNs !== PI_AI || profileOf(entry, map) !== undefined)) throw invalid(`${provider} is already set up.`)
-    if (!custom && (entry === undefined || entry.declared === true)) throw invalid(`DSH offers no provider ${provider}.`)
-    if (custom && !ROUTE_ID.test(provider)) throw invalid('A provider id is lowercase letters, digits and dashes, starting with a letter.')
-    if (custom && entry !== undefined) throw invalid(`DSH already offers ${provider}; add it from its list.`)
-    const key = typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
-    const profile: JsonRecord = custom ? customProfile(body) : {}
-    if (profile.api === 'google-generative-ai' && !key) throw invalid('Enter the API key.')
-    const ref = sharedReference(provider, keyRefFor(provider), map) ? 'DS_SUPERAGENT_' + keyRefFor(provider) : keyRefFor(provider)
-    if (key !== undefined) {
-      if (entry && !acceptsKey(entry)) throw invalid(`${provider} takes no API key here.`)
-      if (sharedReference(provider, ref, map)) throw authFailed()
-      const info = await credentials.describe(ref).catch(() => { throw new CoreError('INVALID_CONFIG', 'Could not check the provider API key.') })
-      if (info.writable === false) throw invalid(`The API key for ${provider} is set outside this product and cannot be changed here.`)
-      profile.apiKeyEnv = ref
+    checkOrdinary(provider)
+    if (provider === ACCOUNT || provider === OFFICIAL) throw invalid('This provider is already set up.')
+    if ((await archive()?.list())?.some(item => item.id === provider)) throw invalid('Enable this provider before editing it.')
+    if (body.custom === true) checkedProtocol(body.api)
+    return editor.addProvider(body)
+  }
+
+  async function providerDetail(body: JsonRecord) {
+    const provider = String(body.provider ?? '').trim()
+    checkOrdinary(provider)
+    if (provider === ACCOUNT) throw invalid('Use account settings for this provider.')
+    const detail = await editor.providerDetail(provider, { custom: body.custom === true })
+    return { ...detail, ...providerImpact(await references(), provider), capacity: providerGate(context).snapshot(provider) }
+  }
+
+  async function updateProvider(body: JsonRecord) {
+    const provider = String(body.provider ?? '').trim()
+    checkOrdinary(provider)
+    if (body.enabled !== undefined) return setEnabled(provider, body)
+    const patch: JsonRecord = {}
+    for (const field of ['name', 'api', 'baseURL', 'models', 'modelOverrides', 'retryPolicy']) {
+      if (body[field] !== undefined) patch[field === 'name' ? 'displayName' : field] = body[field]
     }
-    await updateProviders(settings, [{ op: 'set', path: entry?.settingsPath ?? ['providers', provider], value: profile }], map.get(PI_AI)?.revision)
-    if (key !== undefined) await credentials.set(ref, key).catch(() => {
-      throw new CoreError('INVALID_CONFIG', 'The provider was added. Save its API key in Models.')
-    })
+    return editor.saveProvider({ ...body, provider, patch })
+  }
+
+  async function setEnabled(provider: string, body: JsonRecord) {
+    const store = archive()
+    if (!store || typeof body.enabled !== 'boolean') throw invalid('Changing provider status is unavailable.')
+    const { settings } = usable()
+    const map = sections(settings)
+    const revision = map.get(PI_AI)?.revision
+    const entry = entryOf(provider)
+    if (body.revision !== revision || entry && (entry.settingsNs !== PI_AI || profileOf(entry, map, 'base') !== undefined)) throw revisionConflict()
+    const saved = entry && recordOf(profileOf(entry, map, 'user'))
+    if (body.enabled) {
+      const archived = (await store.list()).find(item => item.id === provider)
+      if (!archived || saved || entry && profileOf(entry, map)) throw revisionConflict()
+      const reference = refOf(archived.profile)
+      if (reference && sharedReference(provider, reference, map, await reservedReferences(provider))) throw authFailed()
+      await checkMutation(provider, body, undefined, true)
+      await updateSettings(settings, [{ op: 'set', path: ['providers', provider], value: archived.profile }], revision)
+      await store.store(provider)
+    } else {
+      if (!entry || !saved) throw revisionConflict()
+      await checkMutation(provider, body, undefined, true)
+      await store.store(provider, saved)
+      await checkMutation(provider, body, undefined, true)
+      await updateSettings(settings, [{ op: 'unset', path: entry.settingsPath }], revision)
+    }
     return viewAfterSave()
   }
 
-  async function updateProviders(settings: ProviderSettings, operations: Parameters<ProviderSettings['mutate']>[1], revision?: number) {
-    try { await settings.mutate(PI_AI, operations, revision) }
+  async function updateSettings(settings: ProviderSettings, operations: Parameters<ProviderSettings['mutate']>[1], revision?: number, namespace = PI_AI) {
+    try { await settings.mutate(namespace, operations, revision) }
     catch (error) {
-      if (recordOf(error)?.code === 'CONFIG_REVISION_CONFLICT' || sections(settings).get(PI_AI)?.revision !== revision) throw revisionConflict()
+      if (['CONFIG_REVISION_CONFLICT', 'SETTINGS_CONFLICT', 'settings/conflict'].includes(String(recordOf(error)?.code)) || sections(settings).get(namespace)?.revision !== revision) throw revisionConflict()
       throw new CoreError('INVALID_CONFIG', 'Could not save provider settings. Check the protocol, endpoint and model IDs.')
     }
   }
 
-  async function discoverModels(body: JsonRecord) {
-    const { settings, llm: service } = usable()
-    const map = sections(settings)
-    let request: LlmModelDiscoveryRequest
-    if (body.provider !== undefined) {
-      const entry = typeof body.provider === 'string' ? entryOf(body.provider) : undefined
-      if (!entry || entry.settingsNs !== PI_AI) throw invalid('The provider is no longer available.')
-      const problem = routeProblem(entry, map)
-      if (problem) throw problem
-      const profile = recordOf(profileOf(entry, map))
-      if (!profile && entry.declared !== false) throw invalid('The provider is no longer available.')
-      request = { provider: entry.provider }
-      if (profile?.baseURL !== undefined) request.baseURL = checkEndpoint(profile.baseURL)
-      if (profile?.api !== undefined) request.api = checkedProtocol(profile.api)
-    } else {
-      request = { baseURL: checkEndpoint(body.baseURL), api: checkedProtocol(body.api) }
-      if (typeof body.key === 'string' && body.key.trim()) request.apiKey = checkKey(body.key)
-      if (request.api === 'google-generative-ai' && !request.apiKey) throw invalid('Enter the API key.')
-    }
-    let models: LlmDiscoveredModel[]
-    try { models = await service.discoverModels(PI_AI, request) }
-    catch (error) { throw classifyProviderError(error) }
-    return models.slice(0, MAX_MODELS).map(model => ({ id: model.id, ...(model.name ? { name: model.name } : {}),
-      ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}), ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
-      ...(model.inputModalities ? { inputModalities: [...model.inputModalities] } : {}) }))
+  const probes = new Map<string, AbortController>()
+  const shutdown = new AbortController()
+  async function duringProbe<T>(body: JsonRecord, operation: (signal: AbortSignal) => Promise<T>) {
+    const id = body.probeId ?? randomUUID()
+    identifier(id, 'Probe ID')
+    if (probes.has(id)) throw invalid('This check is already running.')
+    const controller = new AbortController()
+    probes.set(id, controller)
+    const signal = AbortSignal.any([controller.signal, shutdown.signal, AbortSignal.timeout(20_000)])
+    try {
+      signal.throwIfAborted()
+      const result = await operation(signal)
+      signal.throwIfAborted()
+      return result
+    } catch (error) {
+      if (signal.aborted) throw new CoreError('PROVIDER_UNAVAILABLE', signal.reason?.name === 'TimeoutError'
+        ? 'The model request timed out. Check the endpoint.' : 'The model check was canceled.')
+      if (error instanceof CoreError) throw error
+      throw classifyProviderError(error)
+    } finally { probes.delete(id) }
   }
 
-  async function checkProviderModel(body: JsonRecord) {
+  function cancelProbe(body: JsonRecord) {
+    identifier(body.probeId, 'Probe ID')
+    const controller = probes.get(body.probeId)
+    controller?.abort()
+    return { canceled: !!controller }
+  }
+
+  function discoverModels(body: JsonRecord) {
+    return duringProbe(body, async signal => {
+      checkOrdinary(body.provider)
+      const entry = typeof body.provider === 'string' ? entryOf(body.provider) : undefined
+      if (body.provider !== undefined && !entry && !presetOf(String(body.provider))) throw invalid('The provider is no longer available.')
+      if (entry && body.source === undefined) {
+        const profile = recordOf(profileOf(entry, sections(usable().settings)))
+        if (profile?.api !== undefined) checkedProtocol(profile.api)
+        if (profile?.baseURL !== undefined) checkEndpoint(profile.baseURL)
+        return editor.discoverModels({ provider: entry.provider }, { signal })
+      }
+      if (body.api !== undefined) checkedProtocol(body.api)
+      return editor.discoverModels(body, { signal })
+    })
+  }
+
+  function probeProvider(body: JsonRecord) {
+    return duringProbe(body, async signal => {
+      checkOrdinary(body.provider)
+      const { settings } = usable()
+      const entry = typeof body.provider === 'string' ? entryOf(body.provider) : undefined
+      const revision = () => sections(settings).get(entry?.settingsNs ?? PI_AI)?.revision
+      if (body.revision !== revision()) throw revisionConflict()
+      const result = await editor.testProvider(body, { signal })
+      if (body.revision !== revision()) throw revisionConflict()
+      if (result.ok) return result
+      const message = result.code === 'EMPTY_RESPONSE' ? 'The model returned an empty response.'
+        : result.code === 'TIMEOUT' ? 'The model request timed out. Check the endpoint.'
+          : result.code === 'RATE_LIMIT' ? 'The provider rate limit was reached. Try again later.'
+            : classifyProviderError(result).message
+      return { ...result, error: message }
+    })
+  }
+
+  async function checkProviderModel(body: JsonRecord, signal: AbortSignal) {
     const { settings, credentials, llm: service } = usable()
     const { provider, model } = body
+    checkOrdinary(provider)
     identifier(provider, 'Provider ID')
     identifier(model, 'Model ID')
     const map = sections(settings)
@@ -486,6 +639,9 @@ export function createProductProviders(context: Context) {
     if (!profile) throw invalid('The provider is no longer available.')
     const revision = map.get(PI_AI)?.revision
     if (body.revision !== revision) throw revisionConflict()
+    const destination = contextEndpoint(context, provider)
+    const sampleKey = JSON.stringify([provider, model])
+    samples.delete(sampleKey)
     if (profile.api !== undefined) checkedProtocol(profile.api)
     if (profile.baseURL !== undefined) checkEndpoint(profile.baseURL)
     const ref = refOf(profile) ?? (provider === OFFICIAL ? keyRefFor(OFFICIAL) : undefined)
@@ -493,16 +649,22 @@ export function createProductProviders(context: Context) {
     const models = await service.listModels(provider).catch(error => { throw classifyProviderError(error) })
     if (sections(settings).get(PI_AI)?.revision !== revision) throw revisionConflict()
     if (!models.some(candidate => candidate.id === model)) throw missingModel()
+    if (contextEndpoint(context, provider) !== destination) throw revisionConflict()
 
     // Only an explicit check sends this fixed input. Never replay conversation history or try another route.
+    const started = Date.now()
+    let latencyMs: number | undefined
     let answered = false
     let finished = false
+    let usageReported = false
     let problem: unknown
     try {
-      const response = service.stream({ provider, model, signal: AbortSignal.timeout(15_000), maxTokens: 32,
+      const response = service.stream({ provider, model, signal, maxTokens: 32,
         messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with OK.' }] }] })
       for await (const chunk of response) {
         if (chunk.type === 'block-end' && chunk.block.type === 'text' && chunk.block.text.trim()) answered = true
+        if (latencyMs === undefined && (answered || chunk.type === 'text-delta' && chunk.text.trim())) latencyMs = Date.now() - started
+        if (chunk.type === 'usage') usageReported = true
         if (chunk.type !== 'finish') continue
         finished = chunk.reason.kind === 'stop' || chunk.reason.kind === 'max-tokens'
         if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted') problem = chunk.reason.failure
@@ -510,47 +672,28 @@ export function createProductProviders(context: Context) {
       }
     } catch (error) { problem = error }
     if (sections(settings).get(PI_AI)?.revision !== revision) throw revisionConflict()
+    signal.throwIfAborted()
     if (problem) throw classifyProviderError(problem)
     if (!answered || !finished) throw protocolMismatch()
-    return { provider, model, revision, ...routeInfo(entry, profile) }
+    if (contextEndpoint(context, provider) !== destination) throw revisionConflict()
+    const route = routeInfo(entry, profile)
+    samples.set(sampleKey, { revision, destination, checkedAt: Date.now(), ...(route.api ? { api: route.api } : {}),
+      ...(route.endpoint ? { endpoint: route.endpoint } : {}), nonemptyText: true, usageReported })
+    return { provider, model, revision, ...route, ...(body.probeId ? { latencyMs } : {}) }
   }
 
   async function saveProviderModels(body: JsonRecord) {
-    const { settings } = usable()
-    const provider = String(body.provider ?? '').trim()
-    if (provider === '') throw invalid('Choose a provider.')
-    const map = sections(settings)
-    const entry = entryOf(provider)
-    if (!entry || entry.settingsNs !== PI_AI) throw invalid(`No editable provider ${provider}.`)
-    if (profileOf(entry, map, 'user') === undefined) throw invalid(`${provider} cannot be changed here.`)
-    const profile = profileOf(entry, map)
-    if (!listableProfile(profile)) throw invalid(`${provider} has no model list to refresh here.`)
-    const section = map.get(PI_AI)
-    if (body.revision !== undefined && section?.revision !== undefined && body.revision !== section.revision) {
-      throw revisionConflict()
-    }
-    const list = Array.isArray(body.models) ? body.models : []
-    if (list.length === 0) throw invalid('Select at least one model.')
-    if (list.length > MAX_MODELS) throw invalid(`At most ${MAX_MODELS} models can be kept.`)
-    const current = new Map<string, unknown>()
-    const profileModels = recordOf(profile)?.models
-    for (const model of Array.isArray(profileModels) ? profileModels as unknown[] : []) {
-      const id = typeof model === 'string' ? model : recordOf(model)?.id
-      if (typeof id === 'string' && id !== '') current.set(id, model)
-    }
-    const models = list.map(model => {
-      const id = typeof model === 'string' ? model.trim() : String(recordOf(model)?.id ?? '').trim()
-      const old = current.get(id)
-      const saved = typeof old === 'string' ? { id: old } : recordOf(old) ?? {}
-      const incoming = modelEntry(model)
-      return { ...incoming, ...saved, id: incoming.id }
-    })
-    if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id.')
-    await updateProviders(settings, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
-    return viewAfterSave()
+    checkOrdinary(body.provider)
+    return editor.saveProviderModels(body)
   }
 
-  async function removeProvider(provider: string) {
+  async function savePlanModels(body: JsonRecord) {
+    if (!planProviders.has(String(body.provider))) throw invalid('Choose a subscription plan.')
+    return editor.saveProviderModels(body)
+  }
+
+  async function removeProvider(provider: string, body: JsonRecord = {}) {
+    checkOrdinary(provider)
     const { settings, credentials } = usable()
     const map = sections(settings)
     const entry = entryOf(provider)
@@ -559,9 +702,11 @@ export function createProductProviders(context: Context) {
       throw invalid(`${provider} comes with this setup and cannot be removed.`)
     }
     const ref = refOf(profileOf(entry, map))
-    const shared = ref && sharedReference(provider, ref, map)
-    await updateProviders(settings, [{ op: 'unset', path: entry.settingsPath }], map.get(PI_AI)?.revision)
-    if (ref === keyRefFor(provider) && !shared) {
+    const shared = ref && sharedReference(provider, ref, map, await reservedReferences(provider))
+    if (body.revision !== undefined && body.revision !== map.get(PI_AI)?.revision) throw revisionConflict()
+    await checkMutation(provider, body, undefined, true)
+    await updateSettings(settings, [{ op: 'unset', path: entry.settingsPath }], map.get(PI_AI)?.revision)
+    if ((ref === keyRefFor(provider) || ref?.startsWith('DS_SUPERAGENT_ROUTE_')) && !shared) {
       const info = await credentials.describe(ref)
       if (info.configured && info.writable !== false) await credentials.unset(ref)
     }
@@ -579,5 +724,7 @@ export function createProductProviders(context: Context) {
     return map.get(PI_AI)?.revision ?? 0
   }
 
-  return { providerCatalog, setProviderKey, providersView, addProvider, discoverModels, checkProviderModel, saveProviderModels, removeProvider, gatewayRevision }
+  return { providerCatalog, setProviderKey, providersView, addProvider, discoverModels, providerDetail, updateProvider,
+    probeProvider, cancelProbe, checkProviderModel: (body: JsonRecord) => duringProbe(body, signal => checkProviderModel(body, signal)),
+    saveProviderModels, savePlanModels, removeProvider, gatewayRevision, close: () => shutdown.abort() }
 }

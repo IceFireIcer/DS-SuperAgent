@@ -13,7 +13,8 @@ const productEndpoints = new Set(`
   work-answer work-answer-view work-question-read work-board collaboration-summary work-timeline work-detail work-members work-follow-up supervision supervision-inspect supervision-decide
   router-observation worker-observation main-conversation-search
   settings settings-save settings-efforts providers provider-key provider-check provider-recover provider-models provider-add provider-models-save
-  provider-remove builtin-plugins directory-options directory-pick directory-list
+  provider-remove provider-detail provider-update provider-probe provider-cancel provider-plan
+  builtin-plugins directory-options directory-pick directory-list
   directory-register directory-default-save execution-options execution-policy-save
   project-index-save project-index-share project-index-forget project-index-query project-index-read
   proactive-approve
@@ -24,7 +25,7 @@ const productEndpoints = new Set(`
   workspace-list workspace-save workspace-project-save auxiliary-models auxiliary-model-save auxiliary-model-check
   remote-environment-pair remote-environment-pair-read remote-environment-pair-abandon remote-environment-revoke
   artifact-read attachment-read attachment-upload attachment-revoke product-status product-usage
-  clients-list client-enroll client-revoke feishu-status feishu-start feishu-stop github-status github-start github-stop
+  clients-list client-gateway-status client-enroll client-revoke feishu-status feishu-start feishu-stop github-status github-start github-stop
   reconcile-delivery source-deliveries
   browser-list browser-read browser-create browser-grant browser-revoke browser-resolve browser-take browser-return
   browser-plugin browser-plugin-save
@@ -40,6 +41,7 @@ const productEndpoints = new Set(`
   memory-access-read memory-grant memory-proposals memory-decide
   preset-list preset-create preset-preview preset-select preset-apply preset-application-read preset-applications
   preset-preview-read preset-imports preset-import-read
+  preset-run-preview preset-run-apply
   proactive-rules proactive-control proactive-list proactive-read proactive-artifact proactive-work-artifact
   proactive-save proactive-pause proactive-stop schedule-list schedule-read schedule-create schedule-cancel
   schedule-source-read schedule-source-set
@@ -47,9 +49,12 @@ const productEndpoints = new Set(`
   usage-breakdown
   phone-status phone-set phone-pair phone-pair-cancel phone-remove
   capability-list capability-resolve capability-save capability-delete capability-approve capability-bind capability-policy capability-select
+  worker-profile-list worker-profile-create worker-profile-update capability-request-list
+  capability-request-review capability-request-install capability-request-verify capability-request-enable
   operation-policy-list operation-policy-save operation-policy-delete operation-authorization
   operation-approval-list operation-approval-decide operation-approval-revoke
-  channel-receipts connector-registry connector-save connector-auth connector-import mailbox-account mailbox-rule mailbox-reply im-accounts
+  channel-receipts connector-registry connector-service connector-save connector-auth connector-import connector-x
+  mailbox-account mailbox-rule mailbox-reply im-accounts
 `.trim().split(/\s+/u))
 
 function connectionKey(connection) {

@@ -15,6 +15,7 @@ import type { Subagents } from './subagents.js'
 import type { HandoffCopyView } from './work-copy.js'
 import type { MainWorkControl } from './work-delegation.js'
 import { mcpBlockIn } from './worker-mcp-calls.js'
+import { currentNodeRunIn } from './worker-node-execution.js'
 
 interface MigrationAccess {
   environments: readonly ExecutionEnvironment[]
@@ -82,7 +83,13 @@ function place({ environment, label, pairedAt }: Destination, local: boolean) {
 
 export async function migrationOperationsIn(tx: AsyncTx, ticketId: string, access: MigrationAccess, assignment?: Assignment, intent?: Work['intent']) {
   const items: { kind: string; state: string; id?: string }[] = []
-  if (intent?.reason === 'worker-running') items.push({ kind: 'turn', state: 'running' })
+  const node = assignment?.nodeId && await currentNodeRunIn(tx, ticketId)
+  if (node) {
+    const confirmed = node.actorId === access.actorId && node.nodeId === assignment.nodeId
+      && node.assignmentId === assignment.id && node.generation === assignment.generation && node.sessionId === assignment.sessionId
+    items.push({ kind: 'turn', state: !confirmed || node.state === 'unknown' ? 'unknown' : 'running',
+      ...(confirmed && !access.clientId ? { id: node.runId } : {}) })
+  } else if (intent?.reason === 'worker-running') items.push({ kind: 'turn', state: 'running' })
   const jobs = await (access.jobs?.listIn(tx, ticketId) ?? jobSnapshotIn(tx, ticketId))
   for (const job of jobs) {
     if (job.ticketId !== ticketId) continue
@@ -259,6 +266,7 @@ export async function readWorkMigration(tx: AsyncTx, control: MainWorkControl | 
     const target = place(item, local)
     const missingPermissions = required.filter(permission => !target.permissions.includes(permission))
     const eligible = !missingPermissions.length && (!trigger.target || targetMatches(environment.kind, trigger.target))
+      && (!assignment?.nodeId || control.handoff?.targets.some(location => sameEnvironment(location, environment)) === true)
     const selected = currentCopy && target.locationKey === copyTarget?.locationKey
     const canPrepare = canAct && eligible && target.online !== false && current?.online !== false
     const canVerify = canPrepare && selected && !!copy?.baseCommit

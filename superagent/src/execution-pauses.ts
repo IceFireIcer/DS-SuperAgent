@@ -4,6 +4,7 @@ import { canonicalJson, commandTransaction } from './commands.js'
 import type { Effect } from './effects.js'
 import type { StopState } from './execution.js'
 import type { JobRecord } from './jobs.js'
+import { goalActiveIn, workGoalIn } from './goal-scope.js'
 import type { MainSourceHandoff } from './main-source.js'
 import { CoreError, identifier, type RecordKind, type Work } from './model.js'
 import type { OperationApproval } from './operation-approval.js'
@@ -75,6 +76,10 @@ function applicableKeys(scope: ExecutionPauseScope, active?: Record<Scope, numbe
 
 /** Check in the admission transaction. Stop, permission and budget checks still run independently. */
 export async function isExecutionPaused(tx: AsyncTx, scope: ExecutionPauseScope): Promise<boolean> {
+  if ((scope.ticketId || scope.workBriefId || scope.workItemId) && await tx.get('product-goal', 'enabled')) {
+    const goal = await workGoalIn(tx, scope)
+    if (goal && !await goalActiveIn(tx, goal)) return true
+  }
   const active = await tx.get<Record<Scope, number>>(kind, 'active')
   if (!active) return false
   if (active.all || active.background && scope.background) return true

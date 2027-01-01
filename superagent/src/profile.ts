@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import WorktreeService from '@deepseek-ai/dsh-experimental-worktree'
 import { createProductHost, type ProductHostConfig } from './product-host.js'
 import { exposeMainSession } from './session-reader.js'
 import { CoreError } from './model.js'
@@ -124,6 +125,9 @@ export const name = 'ds-superagent'
 export const inject = ['sessionPersistence', 'agents', 'sessions', 'credentials']
 
 export async function apply(context: Context, config: SuperagentProfileConfig = {}) {
+  context.inject(WorktreeService.inject, async scope => {
+    if (!scope.get('worktrees')) await scope.plugin(WorktreeService, { retainOnArchive: true })
+  })
   const paths = profilePaths()
   mkdirSync(paths.root, { recursive: true })
   const postgres = postgresProfileConfig()

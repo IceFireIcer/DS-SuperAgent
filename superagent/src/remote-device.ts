@@ -22,6 +22,8 @@ import { deriveSharedKey, exchangeKeyPair, exportPrivateKey, exportPublicKey, im
 import { protectedPath } from './path-safety.js'
 import { sanitizeSecrets } from './sanitize.js'
 import { inspectWorkCopy } from './work-copy.js'
+import { checkedWorkerStatus, sameWorkerNode, type WorkerNodeIdentity, type WorkerNodeReply,
+  type WorkerNodeRequest, type WorkerNodeRuntime, type WorkerNodeStart } from './worker-node-protocol.js'
 
 export type { RemotePermission } from './remote-protocol.js'
 
@@ -118,6 +120,11 @@ const operationPermissions: Record<Exclude<RemoteOperation, 'status' | 'revoke'>
   'command.spill': ['command'],
   'terminal.write': ['command'],
   'terminal.resize': ['command'],
+  'worker.describe': ['read'],
+  'worker.start': ['read'],
+  'worker.poll': ['read'],
+  'worker.reply': ['read'],
+  'worker.stop': ['read'],
 }
 
 type DeviceJobState = 'running' | 'stopping' | 'exited' | 'cancelled' | 'unknown'
@@ -466,6 +473,7 @@ export class RemoteDevice {
   private readonly pairingAttempts: number[] = []
   private readonly seenRequests = new Map<string, number>()
   private readonly jobs = new Map<string, DeviceJob>()
+  private readonly workerRuntimes = new Map<string, { actorId: string; runtime: WorkerNodeRuntime }>()
   private readonly startingJobs = new Map<string, { ownerId: string; fingerprint: string; jobCreated: boolean; promise: Promise<unknown> }>()
   private rootIdentity = ''
 
@@ -851,6 +859,7 @@ export class RemoteDevice {
     const server = this.server
     this.server = undefined
     if (server) await new Promise<void>((resolve, reject) => { server.close(error => error ? reject(error) : resolve()); server.closeAllConnections() })
+    const workers = Promise.allSettled([...this.workerRuntimes.keys()].map(id => this.disableWorker(id)))
     const active = [...this.jobs.values()].filter(job => !job.settled)
     for (const job of active) this.requestStop(job, 'device-shutdown')
     await Promise.all(active.map(job => this.waitForSettled(job, 5000)))
@@ -858,6 +867,37 @@ export class RemoteDevice {
     await Promise.all([...this.jobs.values()].map(job => this.persistJob(job).catch(() => {})))
     await this.skillsContext?.fiber.dispose().catch(() => {})
     this.skillsContext = undefined
+    const failed = (await workers).find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
+  }
+
+  workerIdentity(pairingId: string, actorId: string): WorkerNodeIdentity {
+    const pairing = this.pairings.get(pairingId)
+    const grant = pairing && this.grants.find(item => item.instanceId === pairing.instanceId && item.environmentId === pairing.environmentId)
+    if (!pairing || pairing.revokedAt !== undefined || !grant || !pairing.allowedActorIds.includes(actorId)
+      || !grant.allowedActorIds.includes(actorId) || !pairing.permissions.includes('read') || !grant.permissions.includes('read')) {
+      throw new CoreError('GRANT_DENIED', 'The paired actor has no active Worker device grant.')
+    }
+    return { instanceId: pairing.instanceId, environmentId: pairing.environmentId, pairingId, actorId,
+      deviceId: this.deviceId, deviceIncarnation: this.incarnation, root: this.root,
+      rootFingerprint: createHash('sha256').update(this.rootIdentity).digest('hex') }
+  }
+
+  /** Only a process-local operator can mount a runtime. Pairing and command permission never opt in. */
+  enableWorker(options: { instanceId: string; environmentId: string; pairingId: string; actorId: string; runtime: WorkerNodeRuntime }) {
+    const { pairingId, actorId, runtime } = options
+    const identity = this.workerIdentity(pairingId, actorId)
+    if (identity.instanceId !== options.instanceId || identity.environmentId !== options.environmentId) {
+      throw new CoreError('GRANT_DENIED', 'The Worker runtime belongs to a different pairing.')
+    }
+    if (this.workerRuntimes.has(pairingId)) throw new CoreError('IDENTITY_CONFLICT', 'This pairing already has a Worker runtime.')
+    this.workerRuntimes.set(pairingId, { actorId, runtime })
+  }
+
+  async disableWorker(pairingId: string) {
+    const mounted = this.workerRuntimes.get(pairingId)
+    this.workerRuntimes.delete(pairingId)
+    await mounted?.runtime.close()
   }
 
   listPairings(): RemotePairingView[] {
@@ -872,7 +912,7 @@ export class RemoteDevice {
     if (!pairing) throw new CoreError('NOT_FOUND', 'The device pairing does not exist.')
     if (!pairing.revokedAt) {
       pairing.revokedAt = Date.now()
-      await this.persist()
+      await Promise.all([this.persist(), this.disableWorker(pairingId)])
     }
     return { pairingId, revokedAt: pairing.revokedAt }
   }
@@ -972,10 +1012,7 @@ export class RemoteDevice {
     let result: unknown
     try {
       result = await this.execute(pairing, grant, command)
-      if (command.operation === 'revoke') {
-        pairing.revokedAt = Date.now()
-        await this.persist()
-      }
+      if (command.operation === 'revoke') await this.revokePairing(pairing.pairingId)
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({
         v: remoteProtocolVersion, requestId: envelope.requestId,
         body: seal(requestKey, { ok: true, result }, { v: remoteProtocolVersion, requestId: envelope.requestId }),
@@ -1028,6 +1065,7 @@ export class RemoteDevice {
     if (!grant || !required.every(permission => pairing.permissions.includes(permission) && grant.permissions.includes(permission))) {
       throw new CoreError('PERMISSION_DENIED', 'This device permission was not granted.')
     }
+    if (request.operation.startsWith('worker.')) return this.workerOperation(pairing, request)
     if (request.operation.startsWith('command.') || request.operation.startsWith('terminal.')) return this.commandOperation(pairing, request)
     if (request.operation === 'file.read') {
       const target = await this.target(request.args.path!)
@@ -1056,6 +1094,34 @@ export class RemoteDevice {
     if (request.operation.startsWith('skill.')) return this.skillOperation(request)
     if (!request.args.pattern || request.args.pattern.length > 256) throw new CoreError('INVALID_INPUT', 'Search needs a bounded nonempty pattern.')
     return this.search(request.operation as 'file.glob' | 'file.grep', request.args.pattern)
+  }
+
+  private async workerOperation(pairing: PairingRecord, request: RemoteRequest) {
+    const mounted = this.workerRuntimes.get(pairing.pairingId)
+    if (!mounted || mounted.actorId !== request.actorId) {
+      throw new CoreError('UNSUPPORTED_CAPABILITY', 'No native Worker runtime is enabled for this pairing and actor.')
+    }
+    try { await this.verifyRoot() }
+    catch (error) {
+      await this.disableWorker(pairing.pairingId)
+      throw error
+    }
+    const identity = this.workerIdentity(pairing.pairingId, request.actorId)
+    if (mounted !== this.workerRuntimes.get(pairing.pairingId)) throw new CoreError('DEVICE_REVOKED', 'The Worker runtime changed.')
+    const { runtime } = mounted
+    if (request.operation === 'worker.describe') return { identity, status: checkedWorkerStatus(await runtime.status()) }
+    let input: WorkerNodeRequest
+    try { input = JSON.parse(request.args.payload!) as WorkerNodeRequest }
+    catch { throw new CoreError('INVALID_INPUT', 'A Worker request requires a bounded JSON payload.') }
+    if (!input || !sameWorkerNode(identity, input)) throw new CoreError('GRANT_DENIED', 'The Worker run belongs to another device or actor.')
+    for (const key of ['runId', 'ticketId', 'assignmentId', 'generation', 'sessionId', 'hostEpoch'] as const) identifier(input[key], key)
+    switch (request.operation) {
+      case 'worker.start': return runtime.start(input as WorkerNodeStart)
+      case 'worker.poll': return runtime.poll(input)
+      case 'worker.stop': return runtime.stop(input)
+      case 'worker.reply': return runtime.reply(input as WorkerNodeReply)
+      default: throw new CoreError('UNSUPPORTED_CAPABILITY', 'This Worker operation is unavailable.')
+    }
   }
 
   private async commandOperation(pairing: PairingRecord, request: RemoteRequest) {

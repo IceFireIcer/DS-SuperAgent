@@ -123,6 +123,41 @@ function fixture() {
 
 const openNotice = notice => ({ focusId: notice.focusId, notice })
 
+test('work information, failures and completion reconcile current revisions without creating decisions or replaying delivery', async () => {
+  const { read, work, put, table, remote } = fixture()
+  const failed = work('failed')
+  const ended = work('ended')
+  const running = work('running')
+  const failure = { reason: 'worker-failed', state: 'pending', instanceId, ticketId: failed.ticketId,
+    failure: { assignmentId: failed.assignment.id, failedAt: 20, message: 'private-failure' } }
+  put('intent', failed.ticketId, failure)
+  ended.ticket.state = 'ended'
+  put('intent', ended.ticketId, { instanceId, ticketId: ended.ticketId, state: 'pending', reason: 'router-pending' })
+  put('work-update-head', 'running', { id: 'changed', workBriefId: running.brief.id, workItemId: 'running',
+    ticketId: running.ticketId, status: 'running', summary: 'private-details', createdAt: 21 })
+  const poll = async () => (await read({ notices: true })).notices.items
+  const notices = await poll()
+  assert.equal((await read()).counts.total, 0)
+  assert.deepEqual(notices.map(row => row.kind).sort(), ['completion', 'failure', 'information'])
+  assert.deepEqual(await poll(), notices)
+  assert.doesNotMatch(JSON.stringify(notices), /private-|ticket-/u)
+  const old = notices.find(row => row.kind === 'failure')
+  const current = await read(openNotice(old))
+  assert.equal(current.noticeStatus, 'current')
+  assert.equal(current.noticeWork.ticketId, failed.ticketId)
+  assert.equal(current.noticeWork.workItemId, 'failed')
+  assert.equal((await read(openNotice(old), remote)).noticeStatus, 'unavailable')
+  failure.failure.failedAt++
+  assert.equal((await read(openNotice(old))).noticeStatus, 'expired')
+  assert.notEqual((await poll()).find(row => row.kind === 'failure').key, old.key)
+  failed.trigger.source.actorId = 'other'
+  assert.equal((await read(openNotice(old))).noticeStatus, 'unavailable')
+  running.ticket.constraint = { kind: 'stopped' }
+  assert.deepEqual((await poll()).map(row => row.kind), ['completion'])
+  assert.equal(table('delivery').size, 0)
+  assert.equal(table('effect').size, 0)
+})
+
 test('notification polling spans every page, keeps distinct facts and only sends opaque references in notices', async () => {
   const { read, work, remote, put } = fixture()
   for (let index = 0; index < 101; index++) work('item-' + index).ask(index + 1)

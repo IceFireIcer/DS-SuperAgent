@@ -3,12 +3,17 @@ import { CoreError, identifier, triggerDeliveryTarget, type PathGrant, type Work
 import type { AsyncTx, Storage } from './storage.js'
 import type { SourceEvent, SourceEvents } from './source-events.js'
 import type { Effects } from './effects.js'
-import type { WorkInput, WorkInputs } from './work-inputs.js'
+import type { ProfileResume, WorkInput, WorkInputs } from './work-inputs.js'
 import type { Deliveries } from './deliveries.js'
 import type { ProductViewAnswer, ProductViewCard } from './product-views.js'
 import { normalizePathGrants } from './path-grants.js'
+import type { ConnectorRequest } from './product-connectors/requests.js'
 
 export interface QuestionContext {
+  localOnly?: true
+  connectorRequest?: ConnectorRequest
+  profileReview?: { type: 'permissions' | 'source' } | { type: 'capability'; kind: string; name: string;
+    source: string; version: string; dependencies: string[]; environment: string; permissions: string[]; requiresRestart: boolean | null }
   reason?: string
   impact?: string
   evidence?: string
@@ -48,6 +53,13 @@ interface AttentionHead { attentionId: string }
 const headKey = (ticketId: string) => JSON.stringify(['attention-head', ticketId])
 const historyPrefix = (ticketId: string) => JSON.stringify(['attention', createHash('sha256').update(ticketId).digest('hex')])
 export const attentionPathApproval = 'Allow this path access'
+export const localReviewNotice = 'This request needs approval on the host. Open the original Main work card to continue.'
+
+export function requiresLocalReview(attention: QuestionContext & { requestedPathGrants?: PathGrant[] }) {
+  return !!(attention.localOnly || attention.connectorRequest || attention.profileReview || attention.requestedPathGrants?.length)
+}
+
+export const pendingConnectorPrefix = 'connector-wait:'
 
 export class Attentions {
   constructor(
@@ -60,12 +72,15 @@ export class Attentions {
     private readonly now: () => number = Date.now,
   ) {}
 
-  ask(tx: AsyncTx, request: QuestionContext & { ticketId: string; assignmentId: string; sessionId: string; question: string; options: string[];
+  async ask(tx: AsyncTx, request: QuestionContext & { ticketId: string; assignmentId: string; sessionId: string; question: string; options: string[];
+    profileStep?: { resume: ProfileResume; key: string };
     input?: WorkInput; pathGrants?: PathGrant[]; freeText?: boolean }) {
     const pathGrants = normalizePathGrants(request.pathGrants)
-    return this.create(tx, { ...request, ...(pathGrants ? { pathGrants } : {}),
+    const attention = await this.create(tx, { ...request, ...(pathGrants ? { pathGrants } : {}),
       options: pathGrants ? [...request.options, attentionPathApproval] : request.options,
       ...(pathGrants ? { pathGrantApproval: attentionPathApproval } : {}) })
+    if (request.profileStep) await tx.insert('attention-meta', 'profile-step:' + attention.id, request.profileStep)
+    return attention
   }
 
   askView(tx: AsyncTx, request: QuestionContext & { ticketId: string; assignmentId: string; sessionId: string; title: string; view: ProductViewCard; input?: WorkInput }) {
@@ -78,7 +93,9 @@ export class Attentions {
     if (!request.question.trim() || Buffer.byteLength(request.question) > 4096) throw new CoreError('INVALID_INPUT', 'A human question needs bounded nonempty text.')
     if (!Array.isArray(request.options) || request.options.length > 10 || request.options.some(option => !option.trim() || Buffer.byteLength(option) > 512)) throw new CoreError('INVALID_ATTENTION', 'Attention options must contain at most ten bounded labels.')
     if (request.freeText === false && !request.options.length) throw new CoreError('INVALID_ATTENTION', 'A choice is required when text is disabled.')
-    const context: QuestionContext = {}
+    const context: QuestionContext = request.profileReview ? { profileReview: structuredClone(request.profileReview) } : {}
+    if (request.connectorRequest) context.connectorRequest = structuredClone(request.connectorRequest)
+    if (request.localOnly || requiresLocalReview(context) || request.pathGrants?.length) context.localOnly = true
     for (const key of ['reason', 'impact', 'evidence'] as const) {
       const value = request[key]?.trim()
       if (!value) continue
@@ -108,6 +125,8 @@ export class Attentions {
         && previous.assignmentId === request.assignmentId && previous.sessionId === request.sessionId
         && previous.directionVersion === directionVersion && (previous.freeText ?? true) === (request.freeText ?? true)
         && previous.reason === context.reason && previous.impact === context.impact && previous.evidence === context.evidence
+        && JSON.stringify(previous.profileReview) === JSON.stringify(context.profileReview)
+        && previous.localOnly === context.localOnly && JSON.stringify(previous.connectorRequest) === JSON.stringify(context.connectorRequest)
         && previous.destination.actorId === destination.actorId && previous.destination.eventId === destination.eventId
         && previous.destination.sourceInstanceId === destination.sourceInstanceId && previous.destination.threadId === destination.threadId
         && previous.options.length === options.length && previous.options.every((option, index) => option === options[index])
@@ -116,7 +135,10 @@ export class Attentions {
         && previous.pathGrantApproval === request.pathGrantApproval) {
         return previous
       }
-      if (previous?.status === 'waiting') await tx.replace('attention', previous.id, { ...previous, status: 'superseded', supersededAt: this.now(), supersededBy: id })
+      if (previous?.status === 'waiting') {
+        if (previous.connectorRequest) await tx.remove('attention-meta', pendingConnectorPrefix + previous.id)
+        await tx.replace('attention', previous.id, { ...previous, status: 'superseded', supersededAt: this.now(), supersededBy: id })
+      }
     }
     const sequenceKey = JSON.stringify(['attention-meta', request.ticketId])
     const sequence = (await tx.get<number>('attention-meta', sequenceKey) ?? 0) + 1
@@ -129,25 +151,31 @@ export class Attentions {
     if (request.pathGrants?.length) attention.requestedPathGrants = structuredClone(request.pathGrants)
     if (request.pathGrantApproval) attention.pathGrantApproval = request.pathGrantApproval
     await tx.insert('attention', id, attention)
+    if (attention.connectorRequest) await tx.insert('attention-meta', pendingConnectorPrefix + id, id)
     if (!await tx.replace('attention-head', headKey(request.ticketId), { attentionId: id })) await tx.insert('attention-head', headKey(request.ticketId), { attentionId: id })
     await tx.replace('ticket', ticket.id, { ...ticket, constraint: { kind: 'waiting-human', attentionId: id, reason: request.question } })
     await tx.replace('intent', ticket.id, { ...intent, state: 'pending', reason: 'waiting-human' })
     const deliveryId = `${ticket.id}:attention:${id}`
     const effect = await this.effects.enqueue(tx, { key: `attention:${id}`, stream: 'outbox', scope: ticket.id,
       payload: { purpose: 'attention', ticketId: ticket.id, attentionId: id, deliveryId } })
-    await this.deliveries.record(tx, { id: deliveryId, ticketId: ticket.id, purpose: 'attention', text: attention.question,
+    const external = destination.sourceInstanceId !== 'product-desktop'
+    await this.deliveries.record(tx, { id: deliveryId, ticketId: ticket.id, purpose: 'attention',
+      text: external && requiresLocalReview(attention) ? localReviewNotice : attention.question,
       destination, basis: { kind: 'waiting-attention', attentionId: id }, effectId: effect.id, effectGeneration: effect.generation }, effect)
     return attention
   }
 
   async answer(tx: AsyncTx, request: { ticketId: string; attentionId: string; text: string; commandId: string; actorId: string;
-    sourceEventId?: string; expectedGeneration?: string; expectedVersion?: number; viewAnswer?: ProductViewAnswer }) {
+    sourceEventId?: string; expectedGeneration?: string; expectedVersion?: number; viewAnswer?: ProductViewAnswer; connectorNote?: string }) {
     identifier(request.ticketId, 'ticketId'); identifier(request.attentionId, 'attentionId'); identifier(request.commandId, 'commandId'); identifier(request.actorId, 'actorId')
     if (!request.text.trim() || Buffer.byteLength(request.text) > 65536) throw new CoreError('INVALID_INPUT', 'An Attention answer needs bounded nonempty text.')
     const attention = await tx.get<Attention>('attention', request.attentionId)
     const head = await tx.get<AttentionHead>('attention-head', headKey(request.ticketId))
     const ticket = await tx.get<Work['ticket']>('ticket', request.ticketId)
     if (!attention || !head || !ticket) throw new CoreError('NOT_FOUND', 'The Attention does not exist.')
+    if (request.sourceEventId && requiresLocalReview(attention) || attention.connectorRequest && !request.connectorNote) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', localReviewNotice)
+    }
     const waitingCurrent = ticket.constraint?.kind === 'waiting-human' && ticket.constraint.attentionId === attention.id
     if (ticket.constraint?.kind === 'stopped') throw new CoreError('TICKET_STOPPED', 'A stopped work item cannot receive an Attention answer.')
     if (attention.ticketId !== request.ticketId || head.attentionId !== attention.id || !waitingCurrent
@@ -166,8 +194,10 @@ export class Attentions {
       throw new CoreError('INVALID_INPUT', 'Choose one of the listed answers.')
     }
     const answerEventId = request.sourceEventId ?? JSON.stringify(['attention-answer', attention.id, request.commandId])
+    const step = attention.profileReview && await tx.get<{ resume: ProfileResume; key: string }>('attention-meta', 'profile-step:' + attention.id)
     const input = await this.inputs.attachSyntheticInput(tx, { ticketId: request.ticketId, sourceEventId: answerEventId,
-      threadId: attention.destination.threadId ?? '__attention__', text: request.text, authorId: request.actorId,
+      ...(step ? { profileResume: { ...step.resume, decisions: [...step.resume.decisions, { key: step.key, answer: request.text }] } } : {}),
+      threadId: attention.destination.threadId ?? '__attention__', text: request.connectorNote ?? request.text, authorId: request.actorId,
       reason: `Answer to ${attention.id}`, dispatch: true })
     const approvedPathGrants = request.text.trim() === (attention.pathGrantApproval ?? attentionPathApproval)
       ? attention.requestedPathGrants : undefined
@@ -180,6 +210,7 @@ export class Attentions {
       ...(request.viewAnswer ? { answerView: structuredClone(request.viewAnswer) } : {}),
       ...(approvedPathGrants && retainedPathGrants?.length ? { approvedPathGrants: structuredClone(retainedPathGrants) } : {}) }
     await tx.replace('attention', attention.id, answered)
+    if (attention.connectorRequest) await tx.remove('attention-meta', pendingConnectorPrefix + attention.id)
     const updatedTicket = (await tx.get<Work['ticket']>('ticket', request.ticketId))!
     const { constraint: _constraint, ...openTicket } = updatedTicket
     await tx.replace('ticket', ticket.id, { ...openTicket, state: 'open' })
@@ -189,6 +220,7 @@ export class Attentions {
   async supersedeForStop(tx: AsyncTx, ticketId: string) {
     const current = await this.current(tx, ticketId)
     if (current?.status !== 'waiting') return
+    if (current.connectorRequest) await tx.remove('attention-meta', pendingConnectorPrefix + current.id)
     await tx.replace('attention', current.id, { ...current, status: 'superseded', supersededAt: this.now(), supersededBy: 'human-stop' })
   }
 

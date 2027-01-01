@@ -4,6 +4,8 @@ import type { AsyncTx, Storage } from './storage.js'
 import type { Artifact, LocalJob, LocalJobResult, RemoteJobObservation } from './local-environment.js'
 import { BackgroundWork } from './background.js'
 import { Previews, type PreviewRecord } from './previews.js'
+import { createHash } from 'node:crypto'
+import { canonicalJson } from './commands.js'
 
 export type JobState = 'starting' | 'running' | 'cancelling' | 'exited' | 'cancelled' | 'unknown'
 export type JobCancelReason = 'human' | 'worker' | 'deadline' | 'stop' | 'assignment-ended'
@@ -13,6 +15,8 @@ export interface JobOutput { stdout: JobStream; stderr: JobStream }
 
 /** One durable background job owned by the Assignment that started it. */
 export interface JobRecord {
+  background?: boolean
+  resultDelivery?: JobResultDelivery
   id: string
   ticketId: string
   assignmentId: string
@@ -59,6 +63,8 @@ export interface JobHandlers {
 }
 
 export interface JobView {
+  generation?: string
+  resultDelivery?: JobResultDelivery
   id: string
   ticketId: string
   assignmentId: string
@@ -78,6 +84,16 @@ export interface JobView {
 }
 
 const jobPrefix = (ticketId: string) => JSON.stringify(['job', ticketId])
+export interface JobResultDelivery {
+  resultVersion: string
+  notifiedAt?: number
+  consumed?: { assignmentId: string; generation: string; sessionId: string; turnId: string; at: number }
+}
+
+function jobResultVersion(record: JobRecord) {
+  return createHash('sha256').update(canonicalJson([record.id, record.ticketId, record.assignmentId, record.generation,
+    record.state, record.exitCode ?? null, record.output ?? null, record.finishedAt ?? null])).digest('hex')
+}
 const jobKey = (ticketId: string, jobId: string) => `${jobPrefix(ticketId)}:${jobId}`
 const remotePrefix = (ticketId: string) => JSON.stringify(['remote-job', ticketId])
 const remoteKey = (ticketId: string, jobId: string) => `${remotePrefix(ticketId)}:${jobId}`
@@ -85,6 +101,7 @@ const historyKey = (ticketId: string) => JSON.stringify(['job-history', ticketId
 interface JobHistory { ticketId: string; ids: string[] }
 const emptyStream: JobStream = { text: '', lossy: false }
 const settledStates: JobState[] = ['exited', 'cancelled']
+const resultStates: JobState[] = [...settledStates, 'unknown']
 
 /**
  * Durable background work. A job record spans start, bounded output/exit queries and settlement, and belongs to
@@ -170,7 +187,7 @@ export class Jobs {
     identifier(request.ticketId, 'ticketId'); identifier(request.assignmentId, 'assignmentId'); identifier(request.environmentId, 'environmentId')
     await this.assertCapacity(tx, request.ticketId)
     const record: JobRecord = { id: request.jobId, ticketId: request.ticketId, assignmentId: request.assignmentId,
-      generation: request.generation, environmentId: request.environmentId,
+      generation: request.generation, environmentId: request.environmentId, background: true,
       ...(request.environmentKind ? { environmentKind: request.environmentKind } : {}),
       command: request.command, state: 'starting', startedAt: this.now(), runtimeToken: this.runtimeToken }
     await tx.insert('job', jobKey(record.ticketId, record.id), record)
@@ -201,18 +218,29 @@ export class Jobs {
     await this.index.remove(tx, ticketId, jobId)
   }
 
-  /** Persists the original remote identity before any start request can leave the Host. */
   private async updateJob(tx: AsyncTx, record: JobRecord) {
+    if (record.background !== false && resultStates.includes(record.state) && !await this.previews.isPreview(tx, record.ticketId, record.id)) {
+      const resultVersion = jobResultVersion(record)
+      if (record.resultDelivery?.resultVersion !== resultVersion) record.resultDelivery = { resultVersion }
+      if (record.resultDelivery.notifiedAt === undefined && record.resultDelivery.consumed === undefined
+        && (settledStates.includes(record.state) || record.cancelReason === 'deadline')
+        && !['human', 'worker', 'stop', 'assignment-ended'].includes(record.cancelReason ?? '')) {
+        const key = 'job-result:' + createHash('sha256').update(JSON.stringify([record.ticketId, record.id])).digest('hex')
+        if (!await tx.get('work-command', key)) await tx.insert('work-command', key, { ticketId: record.ticketId, jobId: record.id })
+      }
+    }
     await tx.replace('job', jobKey(record.ticketId, record.id), record)
     await recordRemoteOperationIn(tx, record)
   }
 
+  /** Persists the original remote identity before any start request can leave the Host. */
   async beginRemote(tx: AsyncTx, request: { ticketId: string; assignmentId: string; generation: string; environmentId: string
-    command: string; jobId: string; remote: RemoteJobObservation }) {
+    command: string; jobId: string; remote: RemoteJobObservation; background?: boolean }) {
     identifier(request.ticketId, 'ticketId'); identifier(request.assignmentId, 'assignmentId'); identifier(request.environmentId, 'environmentId')
     await this.assertCapacity(tx, request.ticketId)
     const record: JobRecord = { id: request.jobId, ticketId: request.ticketId, assignmentId: request.assignmentId,
       generation: request.generation, environmentId: request.environmentId, environmentKind: 'remote', command: request.command,
+      background: request.background ?? true,
       state: 'starting', startedAt: this.now(), runtimeToken: this.runtimeToken, remote: request.remote }
     await tx.insert('job', jobKey(record.ticketId, record.id), record)
     await recordRemoteOperationIn(tx, record)
@@ -220,6 +248,36 @@ export class Jobs {
     await this.index.add(tx, record.ticketId, { id: record.id, assignmentId: record.assignmentId })
     await this.remember(tx, record.ticketId, record.id)
     return record
+  }
+
+  async noteResultNotification(tx: AsyncTx, record: JobRecord) {
+    const current = await this.getRaw(tx, record.ticketId, record.id)
+    if (!current || !resultStates.includes(current.state) || jobResultVersion(current) !== jobResultVersion(record)) return
+    const delivery = current.resultDelivery ?? { resultVersion: jobResultVersion(current) }
+    if (delivery.consumed || delivery.notifiedAt !== undefined) return
+    await tx.replace('job', jobKey(current.ticketId, current.id), { ...current,
+      resultDelivery: { ...delivery, notifiedAt: this.now() } })
+    await this.forgetResult(tx, current.ticketId, current.id)
+  }
+
+  async consumeResult(tx: AsyncTx, job: JobRecord, consumed: NonNullable<JobResultDelivery['consumed']>) {
+    const current = await this.getRaw(tx, job.ticketId, job.id)
+    if (!current || !resultStates.includes(current.state) || jobResultVersion(current) !== jobResultVersion(job)) {
+      throw new CoreError('JOB_CHANGED', 'The background result changed before it was consumed.')
+    }
+    const delivery = current.resultDelivery ?? { resultVersion: jobResultVersion(current) }
+    if (delivery.consumed) return
+    await tx.replace('job', jobKey(current.ticketId, current.id), { ...current, resultDelivery: { ...delivery, consumed } })
+    await this.forgetResult(tx, current.ticketId, current.id)
+  }
+
+  async forgetResult(tx: AsyncTx, ticketId: string, jobId: string) {
+    const key = 'job-result:' + createHash('sha256').update(JSON.stringify([ticketId, jobId])).digest('hex')
+    await tx.remove('work-command', key)
+  }
+
+  pendingResults(tx: AsyncTx, after = 'job-result:') {
+    return tx.scan<{ ticketId: string; jobId: string }>('work-command', { after, limit: 100 })
   }
 
   /** Binds the committed start intent to the provider handle and only then watches the range. */
@@ -801,7 +859,8 @@ export class Jobs {
   }
 
   private facts(record: JobRecord): Omit<JobView, 'output'> {
-    return { id: record.id, ticketId: record.ticketId, assignmentId: record.assignmentId, command: record.command, state: record.state,
+    return { id: record.id, ticketId: record.ticketId, assignmentId: record.assignmentId, generation: record.generation,
+      ...(record.resultDelivery ? { resultDelivery: structuredClone(record.resultDelivery) } : {}), command: record.command, state: record.state,
       // Only a confirmed exit or cancellation settles a job; a pending cancel or an unknown exit never reads as done.
       settled: settledStates.includes(record.state),
       succeeded: record.state === 'exited' && record.exitCode === 0 && !record.cancelled && !record.truncated,

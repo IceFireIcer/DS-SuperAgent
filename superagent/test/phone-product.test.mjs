@@ -95,7 +95,7 @@ test('a paired phone reaches Main through encrypted link, with explicit send per
 
   const writer = await connect(true)
   await assert.rejects(rpc(writer.client, 'send', { ...send, attachments: ['local-ref'] }), { code: 'SOURCE_NOT_AUTHORIZED' })
-  await rpc(writer.client, 'send', send)
+  assert.equal((await rpc(writer.client, 'send', send)).status, 'completed')
   const history = await until(async () => {
     const result = await local('history')
     return result.messages.some(item => item.text === 'The phone reached Main.') && result

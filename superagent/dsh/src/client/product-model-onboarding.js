@@ -23,7 +23,7 @@ export function SuperagentModelChoice(props) {
   return h(ModelChoice, { ...props, key: props.instanceId })
 }
 
-function ModelChoice({ setup, options = [], signIn, saveKey, chooseModel, refreshModels, focusMain, openModels, openCustomModels,
+function ModelChoice({ setup, options = [], signIn, saveKey, chooseModel, refreshModels, focusMain, openModels,
   openRoles, initialExpanded = false, readFailed }) {
   const [expanded, setExpanded] = useState(initialExpanded)
   const [editingKey, setEditingKey] = useState(false)
@@ -166,7 +166,7 @@ function ModelChoice({ setup, options = [], signIn, saveKey, chooseModel, refres
         setProgress('idle')
         setEditingKey(true)
       }, keyTrigger) : null,
-      choice(openCustomModels ? 'Open settings to set up a custom model' : 'Open Models settings', openCustomModels ?? openModels)),
+      choice('Open Models settings', openModels)),
     editingKey && setup.keyProvider ? h('form', { className: 'bt-q bt-main-model-key', onSubmit: event => { void submit(event) },
       onKeyDown: event => {
         if (event.key !== 'Escape' || event.defaultPrevented) return

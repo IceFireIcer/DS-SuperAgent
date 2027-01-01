@@ -4,8 +4,15 @@ import { decideOperationIn, operationBlockedIn, operationForQuestionIn, readOper
 import { linkIncidentTicket } from './proactive-incidents.js'
 import { resolveRouterCapabilities } from './router-capabilities.js'
 import { isExecutionPaused } from './execution-pauses.js'
+import { dependencyState, revisePlan, type PlanRevisionRequest } from './work-dependencies.js'
+import { dispatchPlanAction, type PlanActionEndpoint } from './work-plan-revisions.js'
+import { WorkerNodes, type workerNodeFields } from './worker-nodes.js'
 import type { UsageBudgets } from './usage-budgets.js'
 import { readWorkCheckpoints, recordWorkCheckpoint } from './work-checkpoints.js'
+import { ProductWorktrees, type WorktreeEndpoint } from './worktree.js'
+import { jointDeliveryBlockedIn } from './work-integration.js'
+import { dispatchIntegration, type IntegrationAccess, type IntegrationEndpoint } from './work-writeback.js'
+import { dispatchVerification, verificationFields, type VerificationEndpoint } from './work-verification.js'
 import type { SourceClassificationOptions } from './source-classification.js'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { CoreError, identifier, triggerDeliveryTarget, type CommandRecord, type DesktopSource, type EventRecord, type IntakePolicy, type Receipt, type RecordKind, type Source, type SubmitRequest, type Work } from './model.js'
@@ -22,29 +29,33 @@ import type { NativeSessions } from './native-sessions.js'
 import { environmentLocation, sameEnvironment, type EnvironmentLocation, type EnvironmentProbe, type ExecutionEnvironment } from './environment.js'
 import { unsupportedAssetCapabilities, assertReferenceShape, attachmentBytes, UnsupportedEnvironmentCombination,
   type EnvironmentAssetCapabilities, type EnvironmentAssetReference } from './environment-assets.js'
-import { feishuQuestionAnswer, humanInputDenial, sourceHumanGrant } from './source-ownership.js'
+import { feishuQuestionAnswer, humanInputDenial, requesterForPolicy, sourceHumanGrant } from './source-ownership.js'
+import type { ImBinding } from './im-accounts/types.js'
+import type { ImDestination } from './main-source.js'
 import { routeSourceIntake } from './source-intake.js'
 import { SourceEvents, isCurrentSourceEvent, sourceIntakeForEvent, type AcceptSourceRequest, type ReceiveSourceEvent, type SourceEvent, type SourceObjectRef } from './source-events.js'
 import { SourceEvaluations, validateIntakePolicy, type SourceEvaluation } from './source-evaluations.js'
 import { associatedInput, WorkInputs, type TicketDirection, type WorkInput, type WorkNote } from './work-inputs.js'
-import { Attentions, type Attention } from './attention.js'
+import { Attentions, localReviewNotice, requiresLocalReview, type Attention } from './attention.js'
+import { answerConnectorIn, settleRequests } from './product-connectors/requests.js'
 import { Slots, type SlotOptions, type SlotSnapshot } from './slots.js'
 import { Jobs, type JobsOptions, type JobView } from './jobs.js'
 import type { Previews, PreviewView } from './previews.js'
 import { Subagents, type SubagentsOptions, type SubagentView } from './subagents.js'
 import { Deliveries, type Delivery, type DeliveryOptions, type DeliveryView } from './deliveries.js'
 import { Outbox } from './outbox.js'
-import { HostLease, type HostOptions } from './host.js'
+import { HostLease, type HostAcquisition, type HostOptions } from './host.js'
 import { ClientAccess, type ClientIdentity } from './client-access.js'
 import { checkQuestionIn, type MainAnswerTarget } from './main-questions.js'
 import { feishuQuestionCode } from './feishu-delivery.js'
 import { ProductCredentialManager } from './product-credential-manager.js'
 import { ProductCredentialImports, type CredentialImportAdapter } from './product-credential-imports.js'
 import type { WorkerMcpBinding } from './worker-mcp-tool.js'
+import type { ConnectorServices } from './product-connectors/services.js'
 import { ProductMcpConfiguration } from './product-mcp-configuration.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
-import type { OperationPolicy } from './operation-policy.js'
-import { CapabilityLibrary, withCapabilityInstructions } from './capability-library.js'
+import { OperationPolicy } from './operation-policy.js'
+import { CapabilityLibrary, withCapabilityInstructions, type PluginInventory } from './capability-library.js'
 import type { WorkerMcpConfig } from './worker-mcp-tool.js'
 import { BrowserResources, type BrowserAdapter, type BrowserImportPreview } from './browser-resources.js'
 import type { ProductComputer } from './product-computer.js'
@@ -59,10 +70,13 @@ import { RoleConfigStore, validateRoleConfig, type RoleConfig, type RoleConfigUs
 import { resolveRoleModels } from './role-models.js'
 import { RolePresetStore, type RolePresetApplication } from './role-preset-store.js'
 import { prepareRolePresetApplication, type LegacyPresetCopy, type PresetRole } from './role-presets.js'
+import { WorkerProfileStore } from './worker-profiles.js'
+import { workerModelCatalog } from './worker-model-pool.js'
+import { applyRunBudgetIn, runPresetPreview, type RunPresetApplication, type RunPresetDraft, type RunPresetSave } from './run-presets.js'
 import { draftKey, instructionKey, validateBehaviorChange, type BehaviorChange, type BehaviorInterpreter,
   type BehaviorInstructionRecord, type ConfigDraft } from './config-instructions.js'
 import { DeliveryState, type DeliveryCondition, type DeliveryTarget } from './delivery-state.js'
-import { Proactive, type ProactiveCandidate, type ProactiveOptions, type ProactiveRule, type ProactiveRun } from './proactive.js'
+import { Proactive, awaitingAutomation, type ProactiveCandidate, type ProactiveOptions, type ProactiveRule, type ProactiveRun } from './proactive.js'
 import { SourceMembership, type MembershipSnapshot, type SourceMember } from './membership.js'
 import { ExecutionPolicyStore, loadExecutionSelection, selectExecutionTarget, targetMatches,
   type ExecutionPolicyConfig, type ExecutionPolicyView, type ExecutionTarget } from './execution-target.js'
@@ -102,10 +116,16 @@ import { preparationReviewNotices, type PreparationReviewGuard } from './prepara
 import { readContextEvidenceChain, type ContextEvidenceChainRequest } from './context-evidence-chain.js'
 import { readWorkBoard, type WorkBoardRequest } from './work-board.js'
 import { MainSourceHandoffs, type MainSourceDeliveryPage, type MainSourceDeliveryView, type MainSourceHandoff, type MainSourceView } from './main-source.js'
-import { ProductSchedules, authorizedScheduleEvent, scheduledOccurrenceKey, type ScheduleFamily,
+import { ensureAutomation, linkAutomationTicketIn, requireAutomationIn, type AutomationGuard, type AutomationOwner } from './automation-main.js'
+import { automationTarget, type AutomationTarget } from './product-workspaces.js'
+import { goalActiveIn } from './goal-scope.js'
+import { ProductGoals, type GoalRound } from './product-goals.js'
+import { PeriodicReports } from './periodic-reports.js'
+import { ProductSchedules, authorizedScheduleEvent, currentOccurrenceIn, scheduledOccurrenceKey, type ScheduleFamily,
   type ProductSchedule, type ScheduleCreate, type ScheduleTarget, type ScheduledOccurrence } from './product-schedules.js'
 import type { ProactiveWorkRecord } from './proactive-work.js'
 import { ProductMemory, memoryToolsFor, type MemoryReader, type MemoryScope, type MemorySideTarget } from './product-memory.js'
+import { ExternalMemory, type ExternalMemoryService } from './external-memory.js'
 import { ProductUsage, type ProductUsageReport } from './product-usage.js'
 
 interface StoredPolicy { revision: number; configuration: Omit<IntakePolicy, 'assess'>; origin: 'bootstrap' | 'manual' | 'sync'; sourceRevision?: string; updatedAt: number }
@@ -158,8 +178,11 @@ export class Engine {
   private readonly workDelegation?: WorkDelegation
   private readonly runtimeBoard?: Pick<WorkDelegation, 'boardPage'>
   private readonly workObservations: WorkObservations | undefined
+  readonly worktrees: ProductWorktrees
   private readonly mainSources: MainSourceHandoffs
   private readonly schedules: ProductSchedules
+  private readonly goals: ProductGoals
+  private readonly periodicReports: PeriodicReports
   private readonly memory: ProductMemory
   private readonly slots: Slots | undefined
   private readonly jobs: Jobs | undefined
@@ -175,15 +198,20 @@ export class Engine {
   private readonly outbox: Outbox
   private readonly storage: Storage
   private readonly host: HostLease
+  private hostRecovery: { epoch: number; done: Promise<void> } | undefined
   private readonly context: ContextReader
   private readonly sessions: NativeSessions | undefined
   private readonly roleConfig: RoleConfigStore
   private workspaces: ProductWorkspaces | undefined
   private capabilityLibrary: CapabilityLibrary | undefined
+  private connectorServices?: ConnectorServices
   private imSourceAuthority: ((tx: AsyncTx, event: SourceEvent) => Promise<boolean>) | undefined
   private readonly productUsage: ProductUsage
   private readonly initialWorkDirectoryId: string | undefined
   private readonly rolePresets: RolePresetStore
+  private readonly workerProfiles: WorkerProfileStore
+  private readonly workerNodes: WorkerNodes
+  private usageBudgets?: UsageBudgets
   private readonly executionPolicy: ExecutionPolicyStore
   private readonly hostCapabilities: HostCapabilities
   private readonly deliveryState: DeliveryState
@@ -372,6 +400,7 @@ export class Engine {
         ...(sessions?.followMain?.worker ? { modelSource: 'main' } : {}), instructions: '', skills: [] },
     }, Date.now)
     this.rolePresets = new RolePresetStore(storage, instanceId)
+    this.workerProfiles = new WorkerProfileStore(storage, instanceId, tx => this.assertHostAdmissionIn(tx))
     this.executionPolicy = new ExecutionPolicyStore(storage, instanceId, Date.now)
     if (!Array.isArray(source.allowedActorIds)) throw new CoreError('INVALID_CONFIG', 'allowedActorIds must be explicitly configured.')
     for (const actor of source.allowedActorIds) identifier(actor, 'allowedActorId')
@@ -403,6 +432,7 @@ export class Engine {
     this.membership = new SourceMembership(storage, instanceId, this.source.sourceInstanceId, Date.now)
     this.deliveryState = new DeliveryState(storage, instanceId, this.sourceEvents, Date.now)
     this.proactive = proactiveOptions ? new Proactive(storage, instanceId, { ...proactiveOptions,
+      ...((source.kind ?? 'desktop') === 'desktop' ? { automationHost: () => this } : {}),
       guard: async (tx, candidate) => {
         const event = await tx.get<SourceEvent>('source-event', candidate.eventId)
         const scheduled = candidate.scheduleActorId === source.actorId && event?.source.kind === 'schedule'
@@ -423,9 +453,20 @@ export class Engine {
       : { ...effectsOptions, owner: effectsOptions.owner ?? source.sourceInstanceId })
     this.configureEffectsGate()
     this.deliveries = new Deliveries(storage, instanceId, this.effects, Date.now)
+    const goalOptions: import('./product-goals.js').GoalOptions = {
+      ensure: (target, guard) => this.ensureAutomationMain(target, guard),
+      authorizeIn: (tx, owner) => this.automationOwnerIn(tx, owner),
+      canReadTicket: trigger => this.canReadTicket(trigger), deliveries: this.deliveries,
+    }
+    this.goals = new ProductGoals(storage, instanceId, source.actorId, source.sourceInstanceId, goalOptions)
+    this.periodicReports = new PeriodicReports(storage, instanceId, source.actorId,
+      { ...goalOptions, usage: this.productUsage, effects: this.effects, board: () => this.workBoardOptions() })
     this.inputs = new WorkInputs(storage, instanceId, this.source, this.sourceEvents, (tx, request) => this.effects.enqueue(tx, request), Date.now,
       async (tx, event) => await this.imSourceAuthority?.(tx, event) ?? false)
-    this.outbox = new Outbox(storage, instanceId, this.deliveries, this.sourceEvents, this.deliveryState, this.inputs, deliveryOptions.channel)
+    this.environments = [...environments]
+    this.workerNodes = new WorkerNodes(storage, instanceId, source.actorId, this.environments, tx => this.assertHostAdmissionIn(tx))
+    const jointAccess = { nodes: this.workerNodes, environments: this.environments, operations: new OperationPolicy(storage, instanceId) }
+    this.outbox = new Outbox(storage, instanceId, this.deliveries, this.sourceEvents, this.deliveryState, this.inputs, deliveryOptions.channel, jointAccess)
     this.attentions = new Attentions(storage, instanceId, this.sourceEvents, this.inputs, this.effects, this.deliveries, Date.now)
     this.workObservations = sessions ? new WorkObservations(storage, instanceId, sessions, this.attentions) : undefined
     this.context = new ContextReader(storage, instanceId, this.sourceEvents, this.attentions, this.deliveries,
@@ -444,7 +485,8 @@ export class Engine {
       (tx, eventId, evaluationId) => this.inputs.claimRequeue(tx, eventId, evaluationId),
       (tx, eventId, evaluationId) => this.inputs.consumeRequeue(tx, eventId, evaluationId),
       (tx, eventId, evaluationId) => this.inputs.releaseRequeue(tx, eventId, evaluationId)) : undefined
-    this.environments = [...environments]
+    this.worktrees = new ProductWorktrees(storage, instanceId, source, sessions, this.environments,
+      environment => this.registerWorkDirectory(environment), tx => this.assertHostAdmissionIn(tx))
     if (new Set(environments.map(environment => environment.config.id)).size !== environments.length) throw new CoreError('INVALID_CONFIG', 'Local Environment IDs must be unique within an Engine.')
     this.slots = sessions ? new Slots(storage, instanceId, randomUUID(), slotOptions, Date.now) : undefined
     const jobRuntimeToken = randomUUID()
@@ -466,7 +508,7 @@ export class Engine {
         },
         (ticketId, assignment) => source.sourceInstanceId === 'product-desktop'
           ? [...memoryToolsFor(this.memory, { role: 'worker', ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId, generation: assignment.generation }),
-            ...this.secretTools(ticketId, assignment)] : [])
+            ...this.secretTools(ticketId, assignment)] : [], this.workerNodes)
       this.effects.setStartup(async () => {
         try { await this.execution!.reconcileRemoteWork() }
         catch { /* Keep the independent Input recovery scan running when the remote recovery budget is exhausted. */ }
@@ -483,6 +525,7 @@ export class Engine {
       : hostOptions.initialWorkDirectoryId ?? undefined
     if (sessions?.mainRoute && this.execution) {
       const delegation = (mode: 'normal' | 'health') => new WorkDelegation({ storage, instanceId, source, sessions, effects: this.effects,
+        jointAccess,
         workspaces: () => this.workspaces,
         environmentId: this.initialWorkDirectoryId ?? 'unconfigured',
         defaultEnvironmentId: async transaction => (await this.instanceDirectoryIn(transaction))?.environmentId,
@@ -492,6 +535,7 @@ export class Engine {
         environmentKind: id => this.environments.find(candidate => candidate.config.id === id
           && candidate.config.instanceId === instanceId && candidate.config.allowedActorIds.includes(source.actorId))?.kind,
         createTicket: (brief, item, binding) => this.createDelegatedWorkItem(brief, item, binding),
+        validateBaselineIn: (tx, id, environmentId) => this.worktrees.validateIn(tx, id, environmentId),
         readTicket: async ticketId => {
           const { conversation, ticket: currentTicket, deliveries } = await this.conversationSnapshot(ticketId, mode)
           const submitted = conversation.reports[0]
@@ -508,8 +552,13 @@ export class Engine {
             && currentTicket?.id === ticketId && !currentTicket.constraint && submitted.directionVersion === currentTicket.directionVersion
             && assignment?.ticketId === ticketId && submitted.assignmentId === assignment.id && submitted.sessionId === assignment.sessionId
             ? submitted : undefined
-          const handoffCopy = await storage.transaction(instanceId,
-            tx => loadHandoffCopy(tx, ticketId))
+          const { handoffCopy, nodeControl, destinations } = await storage.transaction(instanceId, async tx => ({
+            handoffCopy: await loadHandoffCopy(tx, ticketId),
+            nodeControl: assignment?.nodeId && await this.workerNodes.controlIn(tx, ticketId, assignment.nodeId),
+            destinations: assignment?.nodeId && assignment.state === 'running'
+              ? await this.workerNodes.handoffDestinationsIn(tx, ticketId, assignment.nodeId) : undefined,
+          }))
+          const mayStart = !assignment?.nodeId || !!nodeControl && nodeControl.start
           const handoffRecord = conversation.environmentHandoff?.state === 'completed' && handoffCopy
             && handoffCopy.assignmentId === assignment?.id
             && handoffCopy.preparedAt > (conversation.environmentHandoff.completedAt ?? 0)
@@ -523,6 +572,8 @@ export class Engine {
               message: 'The requesting actor no longer has access to this work.' }] : []),
             ...(this.processingPaused ? [{ code: 'processing-paused',
               message: 'Processing is paused, so a handoff cannot start.' }] : []),
+            ...(destinations && !destinations.size ? [{ code: 'target-ineligible',
+              message: 'Verify the original run and an approved destination Worker node.' }] : []),
             ...(!currentTicket || currentTicket.state !== 'open' ? [{ code: 'ticket-ended',
               message: 'The Ticket is not open.' }] : []),
             ...(activeStop ? [{ code: 'ticket-stopping', message: 'The Ticket has an active stop request.' }] : []),
@@ -540,7 +591,8 @@ export class Engine {
           ]
           const canHandoff = handoffBoundaryBlockers.length === 0 && !handoffActive
           const handoffTargets = canHandoff ? this.environments
-            .filter(environment => environment.config.id !== assignment?.environment?.id)
+            .filter(environment => environment.config.id !== assignment?.environment?.id
+              && (!destinations || destinations.has(environment.config.id)))
             .filter(environment => {
               try {
                 environment.authorize({ instanceId, actorId: this.source.actorId })
@@ -588,9 +640,9 @@ export class Engine {
             permissions: {
               actorId: this.source.actorId,
               canStop: actorAllowed && !['ready', 'stopped', 'stopping'].includes(status),
-              canResume: actorAllowed && stop?.state === 'stopped' && !stop.pendingDeviceConfirmation
+              canResume: actorAllowed && mayStart && stop?.state === 'stopped' && !stop.pendingDeviceConfirmation
                 && stop.cancellationConfirmedAt !== undefined && attention?.status !== 'waiting',
-              canRetry: actorAllowed && status !== 'unknown' && (conversation.reason === 'worker-idle'
+              canRetry: actorAllowed && mayStart && status !== 'unknown' && (conversation.reason === 'worker-idle'
                 || conversation.reason === 'recovery-blocked' || conversation.reason === 'recovery-exhausted'),
               canAnswer: attention?.status === 'waiting' && unavailable === undefined,
               canHandoff,
@@ -602,6 +654,9 @@ export class Engine {
             ...(actorAllowed ? { handoff: handoffProjection } : {}),
             ...(attention ? { attention: { id: attention.id, version: attention.sequence, status: attention.status,
               question: attention.question, options: [...attention.options], freeText: attention.freeText ?? true,
+              ...(requiresLocalReview(attention) ? { localOnly: true } : {}),
+              ...(attention.connectorRequest ? { connectorRequest: structuredClone(attention.connectorRequest) } : {}),
+              ...(attention.profileReview ? { profileReview: structuredClone(attention.profileReview) } : {}),
               ...(attention.directionVersion === undefined ? {} : { directionVersion: attention.directionVersion }),
               ...(unavailable ? { unavailable } : {}),
               ...(attention.reason ? { reason: attention.reason } : {}),
@@ -621,6 +676,7 @@ export class Engine {
           }
           return { ticketId, status, reason: conversation.reason, lifecycle: conversation.lifecycle,
             progress: {
+              ...(conversation.resources?.length ? { resources: conversation.resources } : {}),
               running: currentTicket?.id === ticketId && currentTicket.state === 'open' && !currentTicket.constraint && status === 'running'
                 && assignment?.ticketId === ticketId && assignment.state === 'running'
                 && (conversation.reason === 'worker-running' || conversation.reason === 'worker-background'),
@@ -653,7 +709,10 @@ export class Engine {
         },
         notifyMain: async (notification, signal, isCurrent) =>
           (await this.mainForId(notification.mainId)).notify(notification, signal, isCurrent),
-        notifyMainSource: (handoff, signal) => this.main.notifySource(handoff, signal),
+        notifyMainSource: async (handoff, signal) => {
+          const main = handoff.imDestination ? await this.mainForId(handoff.mainId) : this.main
+          return main.notifySource(handoff, signal)
+        },
         authorizeImSource: async (tx, event) => await this.imSourceAuthority?.(tx, event) ?? false,
         applyFollowUp: (tx, request) => this.inputs.attachMainFollowUp(tx, request),
         readContext: request => this.context.read(request),
@@ -672,7 +731,7 @@ export class Engine {
     } : {}), outbox: this.outbox.handler() })
   }
 
-  private async admitSource(tx: AsyncTx, event: SourceEvent, mainId?: string) {
+  private async admitSource(tx: AsyncTx, event: SourceEvent, mainId?: string, destination?: ImDestination) {
     const policy = await tx.get<StoredPolicy>('policy-state', this.policyKey())
     return routeSourceIntake(tx, event, {
       source: this.source, policy: policy?.configuration, policyRevision: policy?.revision,
@@ -681,12 +740,12 @@ export class Engine {
       attentions: this.attentions,
       proactive: this.processingPaused ? undefined : this.proactive,
       ...(mainId ? { handoff: (transaction: AsyncTx, input: SourceEvent) =>
-        this.enqueueMainSource(transaction, input, mainId, `main-source:${input.id}`) } : {}),
+        this.enqueueMainSource(transaction, input, mainId, `main-source:${input.id}`, destination) } : {}),
     })
   }
 
-  private async enqueueMainSource(tx: AsyncTx, event: SourceEvent, mainId: string, commandId: string) {
-    const handoff = await this.mainSources.create(tx, { event, mainId, commandId })
+  private async enqueueMainSource(tx: AsyncTx, event: SourceEvent, mainId: string, commandId: string, destination?: ImDestination) {
+    const handoff = await this.mainSources.create(tx, { event, mainId, commandId, ...(destination && { imDestination: destination }) })
     await this.effects.enqueue(tx, { key: `handoff:${handoff.id}`, stream: 'notice', scope: `main:${mainId}`,
       payload: { type: 'main-source-handoff', handoffId: handoff.id } })
     return handoff
@@ -723,11 +782,12 @@ export class Engine {
    * Source-local Main intake. A Thread with existing ownership keeps normal fan-out; every other
    * authorized human request becomes a Main handoff without starting an Eval or Ticket.
    */
-  async receiveSourceForMain(event: ReceiveSourceEvent) {
+  async receiveSourceForMain(event: ReceiveSourceEvent, destination?: ImDestination) {
     await this.ensurePolicy()
     await this.assertHostAdmission()
-    const mainId = await this.main.sourceDestination({ instanceId: this.instanceId })
-    const receipt = await this.sourceEvents.receive(event, (tx, sourceEvent) => this.admitSource(tx, sourceEvent, mainId))
+    if (destination && this.source.kind !== 'im') throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only a paired chat can select its Main.')
+    const mainId = destination?.mainId ?? await this.main.sourceDestination({ instanceId: this.instanceId })
+    const receipt = await this.sourceEvents.receive(event, (tx, sourceEvent) => this.admitSource(tx, sourceEvent, mainId, destination))
     if (receipt.status === 'recorded') this.evaluations?.scheduleClassifications()
     // Legacy receipts predate atomic admission and may have been committed without their handoff.
     if (receipt.status === 'recorded' && !receipt.intake && receipt.eventId && event.type !== 'deleted'
@@ -774,7 +834,7 @@ export class Engine {
       }
       const policy = await tx.get<StoredPolicy>('policy-state', this.policyKey())
       const allowed = policy?.configuration.allowedRequesterIds ?? this.source.intake?.allowedRequesterIds ?? this.source.allowedActorIds
-      if (event.authorKind !== 'human' || event.addressing === 'ambient' || !allowed.includes(event.authorId)) {
+      if (event.authorKind !== 'human' || event.addressing === 'ambient' || !allowed.includes(requesterForPolicy(event))) {
         throw new CoreError('ACTOR_NOT_ALLOWED', 'Only a currently authorized addressed human request can enter Main.')
       }
       const handoff = await this.enqueueMainSource(tx, event, mainId, command.commandId)
@@ -998,16 +1058,42 @@ export class Engine {
         ? await authorizedScheduleEvent(tx, event, this.source.actorId, 'main').catch(() => undefined) : undefined
       if (!handoff || handoff.mainId !== brief.mainId || handoff.workBriefId !== brief.id || handoff.state !== 'delegated'
         || !event || !await isCurrentSourceEvent(tx, event) || event.authorId !== handoff.authorId
-        || (event.source.kind === 'schedule' ? !scheduled : !policy?.configuration.allowedRequesterIds.includes(event.authorId))) {
+        || (event.source.kind === 'schedule' ? !scheduled : !policy?.configuration.allowedRequesterIds.includes(requesterForPolicy(event)))) {
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The delegated Ticket no longer has a current authorized Main source.')
       }
       if (scheduled) return undefined
       return { sourceEventId: event.id, source: event.source, authorId: event.authorId, eventId: event.objectId,
         ...(event.threadId ? { threadId: event.threadId } : {}), nativeVersion: event.version, reference: handoff.reference }
     }) : undefined
+    const byRef = brief.isolation?.byRef
+    const override = item.ref && byRef && Object.hasOwn(byRef, item.ref) ? byRef[item.ref] : undefined
+    const baselineId = override ?? brief.isolation?.baselineId
+    const parentId = override ? undefined : brief.environmentId
+    const authorize = async (tx: AsyncTx) => {
+      if (binding) {
+        const state = await tx.get<import('./work-delegation.js').WorkRouterSessionState>('work-router-state', binding.routerSessionId)
+        if (!state || state.sessionId !== binding.sessionId || state.generation !== binding.generation || state.pendingHandoffId) {
+          throw new CoreError('STALE_ROUTER', 'This Router generation no longer has scheduling authority.')
+        }
+      }
+      await this.sourceEvents.requireDirectMode(tx)
+      await this.assertHostAdmissionIn(tx)
+      if (await isExecutionPaused(tx, { workBriefId: brief.id, workItemId: item.id })) {
+        throw new CoreError('EXECUTION_PAUSED', 'Resume this work before establishing its Ticket.')
+      }
+      if (brief.workspace) await this.workspaces?.assertCurrentIn(tx, brief.workspace)
+      await assertExpectedPairingIn(tx, this.workspaces, brief)
+      if (baselineId) await this.worktrees.validateIn(tx, baselineId, parentId)
+    }
+    let environmentId = brief.environmentId
+    if (baselineId) {
+      await this.storage.transaction(this.instanceId, authorize)
+      environmentId = (await this.worktrees.ensureForItem(baselineId, item.id, parentId)).config.id
+    }
     const trigger: Work['trigger'] = { id: triggerId, instanceId: this.instanceId, source, eventId: brief.sourceEventId,
       text, ...(brief.workspace ? { workspace: brief.workspace } : {}),
-      ...(brief.environmentId ? { environmentId: brief.environmentId } : {}), target: brief.target ?? 'local-only',
+      ...(environmentId ? { environmentId } : {}), target: brief.target ?? 'local-only',
+      ...(brief.workerNode ? { workerNode: brief.workerNode } : {}),
       ...(brief.expectedPairedAt === undefined ? {} : { expectedPairedAt: brief.expectedPairedAt }),
       targetSource: brief.environmentId ? 'explicit' : 'ticket',
       ...(brief.pathGrants?.length ? { pathGrants: structuredClone(brief.pathGrants), pathGrantVersion: 1 } : {}),
@@ -1016,27 +1102,17 @@ export class Engine {
     const commandId = `main-work-ticket:${brief.id}:${item.id}`
     const fingerprint = `sha256:main-work-item-${brief.attachments ? 'v2' : 'v1'}:${createHash('sha256').update(canonicalJson([
       this.instanceId, source, brief.sourceEventId, item.id, item.goal, item.constraints, item.acceptanceCriteria,
-      brief.environmentId ?? null, brief.target ?? 'local-only', brief.capabilities ?? [],
+      environmentId ?? null, brief.target ?? 'local-only', brief.capabilities ?? [],
+      ...(baselineId ? [{ baselineId }] : []), ...(brief.delivery ? [brief.delivery] : []),
+      ...(brief.workerNode ? [{ workerNode: brief.workerNode }] : []),
       deliveryOrigin?.sourceEventId ?? null, ...(brief.workspace ? [brief.workspace] : []), ...(brief.attachments ? [item.attachmentIds, resources, images] : []),
       ...(brief.pathGrants?.length ? [brief.pathGrants] : []),
       ...(brief.expectedPairedAt === undefined ? [] : [{ expectedPairedAt: brief.expectedPairedAt }]),
     ])).digest('hex')}`
     return commandTransaction(this.storage, this.instanceId, async transaction => {
-      if (binding) {
-        const state = await transaction.get<import('./work-delegation.js').WorkRouterSessionState>('work-router-state', binding.routerSessionId)
-        if (!state || state.sessionId !== binding.sessionId || state.generation !== binding.generation || state.pendingHandoffId) {
-          throw new CoreError('STALE_ROUTER', 'This Router generation no longer has scheduling authority.')
-        }
-      }
-      await this.sourceEvents.requireDirectMode(transaction)
+      await authorize(transaction)
       const existing = await transaction.get<CommandRecord>('command', commandId)
       if (existing) return this.replay(existing, fingerprint, 'command')
-      await this.assertHostAdmissionIn(transaction)
-      if (await isExecutionPaused(transaction, { workBriefId: brief.id, workItemId: item.id })) {
-        throw new CoreError('EXECUTION_PAUSED', 'Resume this work before establishing its Ticket.')
-      }
-      if (brief.workspace) await this.workspaces?.assertCurrentIn(transaction, brief.workspace)
-      await assertExpectedPairingIn(transaction, this.workspaces, brief)
       if (deliveryOrigin?.source.kind === 'im') {
         const event = await transaction.get<SourceEvent>('source-event', deliveryOrigin.sourceEventId)
         if (!event || !await this.imSourceAuthority?.(transaction, event)) {
@@ -1363,6 +1439,49 @@ export class Engine {
       || current?.verifiedAt !== previous?.verifiedAt || current?.patch.sha256 !== previous?.patch.sha256) {
       throw new CoreError('HANDOFF_STALE', 'The selected work copy changed during inspection.')
     }
+  }
+
+  async workerNodeCommand(endpoint: keyof typeof workerNodeFields, request: Record<string, unknown>): Promise<unknown> {
+    this.assertAuthoringActor()
+    if (!this.source.allowedActorIds.includes(this.source.actorId) || this.source.sourceInstanceId !== 'product-desktop') {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Worker nodes require the authorized desktop actor.')
+    }
+    await this.assertProductAdmission()
+    const receipt = await this.workerNodes.dispatch(endpoint, request)
+    if (endpoint === 'worker-node-register' || request.action === 'remove') this.stopRetiredWorkerNodes()
+    return receipt
+  }
+
+  stopRetiredWorkerNodes() {
+    // Registration changes commit first. An unreachable device cannot delay withdrawal of the grant.
+    void this.execution?.stopRetiredNodes().catch(() => { /* Reconcile persisted retirements on startup. */ })
+  }
+
+  async worktreeCommand(endpoint: WorktreeEndpoint, request: Record<string, unknown>) {
+    await this.assertProductAdmission()
+    return this.worktrees.dispatch(endpoint, request)
+  }
+
+  async integrationCommand(endpoint: IntegrationEndpoint | VerificationEndpoint, request: Record<string, unknown>) {
+    await this.assertProductAdmission()
+    const access: IntegrationAccess = {
+      storage: this.storage, instanceId: this.instanceId, actor: this.source, sessions: this.sessions,
+      worktrees: this.worktrees, environments: this.environments, roles: () => this.getRoleConfig(), deliveries: this.deliveries,
+      authorize: async (tx, brief) => {
+        await this.assertHostAdmissionIn(tx)
+        if (brief.workspace) await this.workspaces?.assertCurrentIn(tx, brief.workspace)
+        if (this.processingPaused || await isExecutionPaused(tx, { workBriefId: brief.id })) {
+          throw new CoreError('EXECUTION_PAUSED', 'Resume this work before integrating results.')
+        }
+      },
+      repair: (commandId, brief, conversationId, text) => this.sendMainMessage({ instanceId: this.instanceId,
+        conversationId, commandId, text, ...(brief.environmentId ? { environmentId: brief.environmentId } : {}) }),
+    }
+    const result = Object.hasOwn(verificationFields, endpoint)
+      ? await dispatchVerification(access, endpoint as VerificationEndpoint, request)
+      : await dispatchIntegration(access, endpoint as IntegrationEndpoint, request)
+    if (endpoint === 'work-joint-release') this.effects.wake()
+    return result
   }
 
   async prepareHandoffCopy(command: { commandId: string; ticketId: string; targetEnvironmentId: string;
@@ -1834,22 +1953,33 @@ export class Engine {
       await this.main.initializeSession(await this.openMain({ instanceId: this.instanceId }))
     }
     if (!acquired.previous && !await this.storage.transaction(this.instanceId, transaction => this.hostTakeoverPending(transaction))) {
+      if (initializeMain) await this.worktrees.recover()
       return acquired.lease
     }
-    if (!this.execution) {
-      await this.completeTakeoverWithoutRuntime()
-      return acquired.lease
+    // A concurrent renewal can see the pending epoch while its owner is still reconciling jobs.
+    const { epoch } = acquired.lease
+    if (this.hostRecovery?.epoch !== epoch) {
+      const done = this.recoverHost(acquired).finally(() => {
+        if (this.hostRecovery?.epoch === epoch) this.hostRecovery = undefined
+      })
+      this.hostRecovery = { epoch, done }
     }
+    await this.hostRecovery.done
+    return acquired.lease
+  }
+
+  private async recoverHost(acquired: HostAcquisition) {
+    if (!this.execution) return this.completeTakeoverWithoutRuntime()
     await this.execution.takeOverHost({ epoch: acquired.lease.epoch,
       ...(acquired.previous ? { previousHostId: acquired.previous.hostId, previousEpoch: acquired.previous.epoch,
         previousToken: acquired.previous.token } : {}) })
+    await this.worktrees.recover()
     if (!this.processingPaused) {
       try { await this.recoverInterruptedHandoffs() }
       catch { /* A blocked handoff stays visible without holding ordinary Input recovery. */ }
       try { await this.execution.recoverInputs() }
       catch { /* The next start retries the durable Input scan. */ }
     }
-    return acquired.lease
   }
 
   getHostLease() {
@@ -1896,6 +2026,32 @@ export class Engine {
     this.imSourceAuthority = authorize
   }
 
+  async imDestination(binding: ImBinding & { chatType?: 'direct' | 'group' }, threadId?: string): Promise<ImDestination> {
+    const { workspaceId, mainId } = binding
+    if (workspaceId !== undefined) identifier(workspaceId, 'workspaceId')
+    if (mainId !== undefined) identifier(mainId, 'mainId')
+    const index = mainId && (await this.scanAll<MainConversationIndex>('main-conversation')).find(item => item.value.mainId === mainId)?.value
+    const workspace = await this.storage.transaction(this.instanceId, async tx => {
+      if (mainId) {
+        if (!index || index.conversationId.startsWith('automation:')
+          || !(await activeConversations(tx, await navigationScope(tx, this.source.actorId), [index])).length
+          || (await this.conversationBindingIn(tx, index.conversationId)).mainId !== mainId) {
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Choose an active Main conversation in this instance.')
+        }
+        if (index.projectId && !workspaceId) throw new CoreError('ENVIRONMENT_DENIED', 'Choose the workspace of the selected Main conversation.')
+      }
+      if (!workspaceId) return
+      if (!this.workspaces) throw new CoreError('UNAVAILABLE', 'Workspace selection is unavailable.')
+      return this.workspaces.chatIn(tx, workspaceId, index ? index.projectId : undefined, this.source.actorId)
+    })
+    // Direct pairs retain their transcript in Main and their separate per-thread DSH Session.
+    const dedicated = threadId && (workspace || binding.chatType === 'group')
+    const conversationId = index ? index.conversationId : dedicated ? threadId : 'main'
+    const request = { instanceId: this.instanceId, conversationId }
+    const target = mainId ?? await this.mainFor(request).sourceDestination(request)
+    return { mainId: target, conversationId, ...(workspace && { workspace }), ...(mainId || dedicated ? { useMainSession: true } : {}) }
+  }
+
   productExtensionStorage(): Storage {
     const guard = (storage: Storage, ownsConnection: boolean): Storage => ({
       transaction: (instanceId, operation) => {
@@ -1923,13 +2079,21 @@ export class Engine {
 
   private configureEffectsGate() {
     this.effects.setGate({
-      hold: async (tx, { payload }) => {
+      hold: async (tx, { payload, stream }) => {
         if (payload.type === 'source-stop') return false
         const update = typeof payload.updateId === 'string'
           ? (await tx.get<import('./work-delegation.js').MainWorkNotification>('work-update', payload.updateId))?.update : undefined
         const source = typeof payload.handoffId === 'string' ? await this.mainSources.get(tx, payload.handoffId) : undefined
+        if (source?.goal && !await goalActiveIn(tx, source.goal)) return true
         const ticketId = typeof payload.ticketId === 'string' ? payload.ticketId : update?.ticketId
         const workBriefId = typeof payload.workBriefId === 'string' ? payload.workBriefId : update?.workBriefId
+        if (ticketId && (payload.type === 'report-ready' || payload.purpose === 'result' || update?.status === 'success')
+          && await jointDeliveryBlockedIn(tx, ticketId)) return true
+        if (ticketId && (payload.type === 'request-accepted' || payload.type === 'report-ready' || payload.purpose === 'result'
+          || stream === 'relay') && (await dependencyState(tx, ticketId)).blocked) {
+          const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+          if (ticket?.state === 'open' && !ticket.constraint) return true
+        }
         return isExecutionPaused(tx, { ...(ticketId ? { ticketId } : {}), ...(workBriefId ? { workBriefId } : {}),
           ...(typeof payload.inputId === 'string' ? { inputId: payload.inputId } : {}),
           background: payload.type === 'proactive-work' || !!source?.sourceInstanceId.startsWith('schedule:') })
@@ -2512,6 +2676,11 @@ export class Engine {
     }
   }
 
+  configureExternalMemory(services: readonly ExternalMemoryService[]) {
+    this.requireProductMemory({ instanceId: this.instanceId })
+    return new ExternalMemory(this.productExtensionStorage(), this.instanceId, this.memory, services)
+  }
+
   async listProductMemory(request: { instanceId: string; after?: string; limit?: number; query?: string }) {
     this.requireProductMemory(request)
     return this.memory.list(request.limit, request.after, request.query)
@@ -2602,8 +2771,6 @@ export class Engine {
     return this.memory.decide(request)
   }
   private async authorizeScheduledTarget(tx: AsyncTx, target: ScheduleTarget) {
-    const binding = await tx.get<{ mainId: string }>('main-state', 'main')
-    if (!binding) throw new CoreError('MAIN_NOT_CONFIGURED', 'Open the authorized Main before creating schedules.')
     if (target.kind === 'main' || target.kind === 'proactive') return
     const item = await tx.get<MainWorkItem>('work-item', target.workItemId)
     const brief = item ? await tx.get<import('./work-delegation.js').MainWorkBrief>('work-brief', item.workBriefId) : undefined
@@ -2612,10 +2779,24 @@ export class Engine {
     const ticket = await tx.get<Work['ticket']>('ticket', target.ticketId)
     const mandate = ticket ? await tx.get<Work['mandate']>('mandate', ticket.mandateId) : undefined
     const decision = mandate ? await tx.get<Work['decision']>('decision', mandate.decisionId) : undefined
+    const origin = brief && await tx.get<MainSessionLink>('main-session-link', brief.mainSessionId)
+    const conversationId = target.conversationId ?? origin?.conversationId ?? 'main'
+    const { binding } = await this.conversationIndexIn(tx, conversationId)
+    const reverse = await tx.get<{ workItemId: string; workBriefId: string }>('work-ticket', target.ticketId)
+    const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
     if (!item || !brief || brief.instanceId !== this.instanceId || brief.mainId !== binding.mainId
+      || origin && (origin.mainId !== binding.mainId || origin.conversationId !== conversationId)
+      || reverse?.workItemId !== item.id || reverse.workBriefId !== brief.id || index?.ticketId !== target.ticketId
+      || !trigger || !this.canReadTicket(trigger) || trigger.eventId !== item.sourceEventId || trigger.source.actorId !== this.source.actorId
+      || brief.authorization.actorId !== this.source.actorId || brief.authorization.sourceInstanceId !== this.source.sourceInstanceId
       || receipt?.status !== 'accepted' || (receipt.ticketId ?? index?.ticketId) !== target.ticketId
       || !ticket || !mandate || !decision || mandate.scope !== item.goal || decision.outcome !== 'accept') {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The scheduled target is not an established authorized Main work item.')
+    }
+    if (brief.workspace?.automationActorId) await this.workspaces?.assertCurrentIn(tx, brief.workspace)
+    if (trigger.proactive) {
+      if (!this.proactive) throw new CoreError('PROACTIVE_REVOKED', 'The original rule is unavailable.')
+      await this.proactive.assertPreparedIn(tx, trigger.proactive.runId)
     }
   }
 
@@ -2675,9 +2856,10 @@ export class Engine {
   }
 
   configureUsageBudgets(budgets: UsageBudgets) {
+    this.usageBudgets = budgets
     this.sessions?.configureBudgets(budgets)
     this.subagents?.configureBudgets(budgets)
-    this.execution?.configureBackground(budgets.background)
+    this.execution?.configureUsageBudgets(budgets)
     this.evaluations?.configureBackgroundBudget(budgets.background)
     this.proactive?.configureBackground(budgets.background)
   }
@@ -2726,16 +2908,29 @@ export class Engine {
 
   configureWorkScopes(workspaces: ProductWorkspaces, operations: OperationPolicy) {
     this.workspaces = workspaces
+    this.connectorServices?.configureWorkspaces(workspaces)
     this.execution?.configureWorkScopes(workspaces, operations)
   }
 
-  configureCapabilityLibrary(credentials?: WorkerMcpBinding['credentials']) {
+  configureConnectorServices(services: ConnectorServices) {
+    this.connectorServices = services
+    if (this.workspaces) services.configureWorkspaces(this.workspaces)
+    this.execution?.configureConnectorServices(services)
+  }
+
+  async reconcileConnectorRequests() {
+    if (!this.connectorServices || this.processingPaused) return
+    await settleRequests(this.productExtensionStorage(), this.instanceId, this.connectorServices, command => this.answerMainAttention(command))
+  }
+
+  configureCapabilityLibrary(credentials?: WorkerMcpBinding['credentials'], inventory?: PluginInventory,
+    manager?: () => import('./extension-installation.js').ExtensionInstaller | undefined) {
     if ((this.source.kind ?? 'desktop') !== 'desktop' || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Capability settings require an authorized product actor.')
     }
     this.assertAuthoringActor()
     if (this.capabilityLibrary) return this.capabilityLibrary
-    this.capabilityLibrary = new CapabilityLibrary(this.storage, this.instanceId, tx => this.assertHostAdmissionIn(tx), credentials)
+    this.capabilityLibrary = new CapabilityLibrary(this.storage, this.instanceId, tx => this.assertHostAdmissionIn(tx), credentials, inventory, manager)
     this.execution?.configureCapabilities(this.capabilityLibrary)
     return this.capabilityLibrary
   }
@@ -2823,9 +3018,16 @@ export class Engine {
   }
   closeBrowserResources() { return this.browserResources?.close() ?? Promise.resolve() }
 
+  async dispatchGoal(endpoint: string, payload: Record<string, unknown>) {
+    this.requireProductScheduleActor()
+    await this.assertHostAdmission()
+    if (endpoint.startsWith('report-')) return this.periodicReports.dispatch(endpoint, payload)
+    return this.goals.dispatch(endpoint, payload)
+  }
+
   async createSchedule(request: ScheduleCreate, family: ScheduleFamily = 'calendar') {
     this.requireProductScheduleActor()
-    await this.main.open({ instanceId: request?.instanceId })
+    if (request?.target?.kind === 'main' && !request.target.workspaceId) await this.main.open({ instanceId: request.instanceId })
     return this.schedules.create(request, family)
   }
   cancelSchedule(request: { instanceId: string; commandId: string; ruleId: string }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.cancel(request, family) }
@@ -2835,11 +3037,40 @@ export class Engine {
   }
   getScheduleSource(request: { instanceId: string }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.sourceState(request, family) }
   setScheduleSource(request: { instanceId: string; commandId: string; enabled: boolean }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.setSource(request, family) }
-  tickSchedules(now?: number) { this.requireProductScheduleActor(); return this.schedules.tick(now) }
+  async tickSchedules(now?: number) {
+    this.requireProductScheduleActor()
+    if (!this.processingPaused && (await this.schedules.sourceState({ instanceId: this.instanceId })).enabled) {
+      await this.goals.tick(now)
+      await this.periodicReports.tick(now)
+    }
+    const result = await this.schedules.tick(now)
+    if (this.proactive) await this.reconcileProactiveCandidates()
+    return result
+  }
+
+  async ensureAutomationMain(target: AutomationTarget, guard: AutomationGuard) {
+    this.requireProductScheduleActor()
+    const { sessions, workspaces } = this
+    if (!sessions?.mainRoute || !workspaces) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'The automation Main needs an authorized local directory.')
+    const owner = await this.withMainRegistry(() => ensureAutomation(this.storage, this.instanceId, this.source.actorId, target, workspaces, sessions, async tx => {
+      await this.assertHostAdmissionIn(tx)
+      return !this.processingPaused && await guard(tx)
+    }))
+    if (owner) this.mainsById.set(owner.mainId, this.mainFor({ instanceId: this.instanceId, conversationId: owner.conversationId }))
+    return owner
+  }
+
+  async automationOwnerIn(tx: AsyncTx, owner: AutomationOwner) {
+    this.requireProductScheduleActor()
+    return requireAutomationIn(tx, owner, this.source.actorId, this.workspaces)
+  }
 
   private async receiveScheduledOccurrence(rule: ProductSchedule, occurrence: ScheduledOccurrence): Promise<Partial<ScheduledOccurrence>> {
     await this.ensurePolicy()
     await this.assertHostAdmission()
+    const target = rule.target.kind === 'main' ? automationTarget(rule.target) : undefined
+    const owner = target && await this.ensureAutomationMain(target, tx => currentOccurrenceIn(tx, rule, occurrence))
+    if (target && !owner) throw new CoreError('EXECUTION_PAUSED', 'The scheduled occurrence needs a fresh claim.')
     const source = new SourceEvents(this.storage, this.instanceId, { kind: 'schedule', sourceInstanceId: `schedule:${rule.ruleId}`,
       actorId: 'schedule', allowedActorIds: ['schedule'], allowedThreadIds: [`schedule:${rule.ruleId}`], versionOrder: 'sequence' })
     const receipt = await source.receive({ commandId: `schedule:${rule.ruleId}:${occurrence.dueAt}`,
@@ -2857,13 +3088,27 @@ export class Engine {
         state = this.proactive ? await this.proactive.enqueueScheduled(tx, event, this.source.actorId)
           : { status: 'blocked', reason: 'PROACTIVE_UNAVAILABLE' }
       } else if (current.target.kind === 'main') {
-        const binding = await tx.get<{ mainId: string }>('main-state', 'main')
+        if (owner && !await currentOccurrenceIn(tx, current, occurrence)) throw new CoreError('EXECUTION_PAUSED', 'The schedule changed during admission.')
+        const binding = owner ? await this.automationOwnerIn(tx, owner) : await tx.get<MainBinding>('main-state', 'main')
         if (!binding) throw new CoreError('MAIN_NOT_CONFIGURED', 'The scheduled Main is unavailable.')
+        if (owner && await isExecutionPaused(tx, { background: true, projectId: owner.projectId })) {
+          throw new CoreError('EXECUTION_PAUSED', 'This project is paused.')
+        }
         const handoff = await this.mainSources.create(tx, { event, mainId: binding.mainId,
           commandId: `schedule-handoff:${event.id}`, authorizedBy: this.source.actorId })
+        if (owner) await tx.replace('main-source-handoff', handoff.id, { ...handoff, automation: owner, environmentId: owner.environmentId,
+          ...(current.goal ? { goal: current.goal } : {}) })
+        if (current.goal) {
+          const round = await tx.get<GoalRound>('product-goal-round', current.goal.roundId)
+          if (!round || round.ruleId !== current.ruleId || round.goalId !== current.goal.goalId
+            || round.revision !== current.goal.revision || round.handoffId && round.handoffId !== handoff.id) {
+            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The planned goal check changed.')
+          }
+          await tx.replace('product-goal-round', round.roundId, { ...round, handoffId: handoff.id })
+        }
         await this.effects.enqueue(tx, { key: `handoff:${handoff.id}`, stream: 'notice', scope: `main:${binding.mainId}`,
           payload: { type: 'main-source-handoff', handoffId: handoff.id } })
-        state = { status: 'accepted', handoffId: handoff.id }
+        state = { status: 'accepted', handoffId: handoff.id, ...(owner && { automation: owner, conversationId: owner.conversationId, mainId: owner.mainId }) }
       } else {
         await this.authorizeScheduledTarget(tx, current.target)
         const ticket = await tx.get<Work['ticket']>('ticket', current.target.ticketId)
@@ -2880,7 +3125,6 @@ export class Engine {
       await tx.replace('product-schedule-occurrence', key, { ...pending, ...state, eventId: event.id, updatedAt: Date.now() })
     })
     if (receipt.status === 'filtered') return { status: 'blocked', reason: receipt.reason ?? 'SOURCE_FILTERED' }
-    if (rule.target.kind === 'proactive') await this.reconcileProactiveCandidates()
     return this.storage.transaction(this.instanceId, async tx => {
       const recorded = await tx.get<ScheduledOccurrence>('product-schedule-occurrence', scheduledOccurrenceKey(rule.ruleId, occurrence.dueAt))
       if (!recorded || !recorded.eventId) throw new CoreError('INCOMPLETE_STATE', 'The scheduled source receipt is missing.')
@@ -3018,6 +3262,7 @@ export class Engine {
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A Main message target is local-only, remote-only or auto.')
     }
+    if (request.workerNode !== undefined) this.assertAuthoringActor()
     let target = request.target
     if (request.environmentId !== undefined) {
       const environment = this.environments.find(candidate => candidate.config.id === request.environmentId
@@ -3093,7 +3338,7 @@ export class Engine {
     const canCommand = (this.source.intake?.allowedRequesterIds ?? this.source.allowedActorIds).includes(this.source.actorId)
       && (!client || client.revokedAt === undefined && !!grant?.capabilities.includes('command'))
     return dispatchWorkControl(endpoint, payload, { instanceId: this.instanceId, storage: this.storage,
-      actorId: this.source.actorId, clientId: client?.id, remote: !!client, canCommand, execution: this.execution,
+      actorId: this.source.actorId, clientId: client?.id, remote: !!client, canCommand, execution: this.execution, workerNodes: this.workerNodes,
       assertAdmissionIn: tx => this.assertHostAdmissionIn(tx),
       canRead: trigger => this.canReadTicket(trigger),
       bindingIn: async (tx, target) => (await this.conversationIndexIn(tx, target.conversationId)).binding })
@@ -3254,8 +3499,14 @@ export class Engine {
       if (tickets.has(job.ticketId) || this.jobs.hasLiveRange(job.id)) continue
       if (!devices.has(job.environmentId)) devices.set(job.environmentId, await online(job.environmentId))
       if (!devices.get(job.environmentId)) continue
-      await this.assertHostAdmission()
-      await this.execution.reconcileRemoteWork(job.ticketId)
+      try {
+        await this.assertHostAdmission()
+        await this.execution.reconcileRemoteWork(job.ticketId)
+      } catch (error) {
+        // A probe belongs to the expired epoch. The replacement will inspect the original job.
+        if (error instanceof CoreError && (error.code === 'HOST_LEASED' || error.code === 'HOST_LEASE_EXPIRED')) return
+        throw error
+      }
       tickets.add(job.ticketId)
     }
   }
@@ -3309,7 +3560,8 @@ export class Engine {
 
   async workBoard(request: WorkBoardRequest, clientId?: string, channels: SourceCenterChannels = {}) {
     this.checkNavigation(request.instanceId)
-    const options = { ...this.workBoardOptions(clientId), sourceAccess: this.sourceCenterOptions(channels, clientId) }
+    const options = { ...this.workBoardOptions(clientId), sourceAccess: this.sourceCenterOptions(channels, clientId),
+      environments: this.environments }
     return readWorkBoard(request, options)
   }
 
@@ -3509,6 +3761,45 @@ export class Engine {
     }
     const binding = await this.mainFor(request).open(request)
     return this.workDelegation.plan(binding.mainId, request.workBriefId)
+  }
+
+  async planAction(endpoint: PlanActionEndpoint, request: Record<string, unknown>): Promise<unknown> {
+    const result = await dispatchPlanAction(endpoint, request, {
+      storage: this.storage, instanceId: this.instanceId, source: this.source, environments: this.environments,
+      effects: this.effects, sessions: this.sessions, roles: () => this.getRoleConfig(),
+      authorize: async (tx, conversationId, mainId) => {
+        await this.assertHostAdmissionIn(tx)
+        const { binding, index } = await this.conversationIndexIn(tx, conversationId)
+        if (!this.source.allowedActorIds.includes(this.source.actorId) || binding.mainId !== mainId
+          || !(await activeConversations(tx, await navigationScope(tx, this.source.actorId), [index])).length) {
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Open the original authorized Main conversation.')
+        }
+        if (endpoint !== 'work-plan-status' && this.processingPaused) throw new CoreError('EXECUTION_PAUSED', 'Resume planning first.')
+      },
+      attach: (tx, change) => this.inputs.attachMainFollowUp(tx, change),
+    })
+    if (endpoint !== 'work-plan-status') this.effects.wake()
+    return result
+  }
+
+  async reviseMainWorkPlan(request: PlanRevisionRequest) {
+    if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This plan is outside the current authorization.')
+    }
+    const revised = await revisePlan(this.storage, request, { kind: 'authorized-main-actor', actorId: this.source.actorId,
+      sourceInstanceId: this.source.sourceInstanceId }, async tx => {
+      await this.assertHostAdmissionIn(tx)
+      const { binding, index } = await this.conversationIndexIn(tx, request.conversationId ?? 'main')
+      if (binding.mainId !== request.mainId || !(await activeConversations(tx,
+        await navigationScope(tx, this.source.actorId), [index])).length) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Main cannot revise that work.')
+      }
+      if (this.processingPaused || await isExecutionPaused(tx, { workBriefId: request.workBriefId })) {
+        throw new CoreError('EXECUTION_PAUSED', 'Resume the work before revising the plan.')
+      }
+    }, (tx, change) => this.inputs.attachMainFollowUp(tx, change))
+    this.effects.wake()
+    return revised
   }
 
   async getMainWorkCard(request: MainAddress & { workItemId: string }): Promise<MainWorkCard> {
@@ -3776,6 +4067,83 @@ export class Engine {
     return this.rolePresets.list(request)
   }
 
+  listWorkerProfiles(instanceId: string) {
+    this.assertPresetAccess(instanceId)
+    return this.workerProfiles.list()
+  }
+
+  workerModelCatalog(instanceId: string) {
+    this.assertPresetAccess(instanceId)
+    if (!this.sessions) throw new CoreError('UNAVAILABLE', 'Connect a model provider before selecting a Worker model.')
+    return workerModelCatalog(this.sessions.context)
+  }
+
+  async previewRunPreset(instanceId: string, draft: RunPresetDraft) {
+    this.assertPresetAccess(instanceId)
+    if (!this.usageBudgets || !this.slots || !this.sessions) throw new CoreError('UNAVAILABLE', 'The Host requires model budgets and execution limits.')
+    const [current, catalog] = await Promise.all([this.getRoleConfig(), this.workerModelCatalog(instanceId)])
+    const provider = this.sessions.context.get('llm')
+    if (!provider) throw new CoreError('UNAVAILABLE', 'The public model service is unavailable on this Host.')
+    const models = await Promise.all(catalog.map(async item => {
+      const info = await provider.resolveModelInfo?.(item.provider, item.model).catch(() => undefined)
+      return { provider: item.provider, model: item.model,
+        ...(info?.context?.contextWindow ? { contextWindow: info.context.contextWindow } : {}),
+        ...(info?.defaultMaxTokens ? { outputTokens: info.defaultMaxTokens } : {}) }
+    }))
+    return runPresetPreview(current, draft, models, this.usageBudgets, this.slots.maxSlots)
+  }
+
+  async applyRunPreset(instanceId: string, input: RunPresetSave, checks: RoleChecks = {}) {
+    this.assertPresetAccess(instanceId, true)
+    const command = structuredClone(input)
+    identifier(command.commandId, 'commandId')
+    const fingerprint = createHash('sha256').update(canonicalJson(['run-preset-v1', command])).digest('hex')
+    const key = this.commandKey(command.commandId)
+    const previous = async (tx: AsyncTx) => {
+      const receipt = await tx.get<{ fingerprint: string; application?: RunPresetApplication }>('work-command', key)
+      if (!receipt) return
+      if (receipt.fingerprint !== fingerprint || !receipt.application) throw new CoreError('IDENTITY_CONFLICT', 'This preset command has different input.')
+      return receipt.application
+    }
+    const prior = await this.storage.transaction(instanceId, previous)
+    if (prior) return prior
+    const preview = await this.previewRunPreset(instanceId, command.draft)
+    if (preview.revision !== command.expectedRevision) throw new CoreError('CONFIG_REVISION_CONFLICT', 'The role configuration changed. Keep this draft and refresh its preview.')
+    const roles = await verifyRoleModels(preview.roles, await this.getRoleConfig(), checks)
+    const result = await commandTransaction(this.storage, instanceId, async tx => {
+      await this.assertHostAdmissionIn(tx)
+      const application = await previous(tx)
+      if (application) return application
+      const budget = await applyRunBudgetIn(tx, preview, command.expectedBudgetRevision)
+      const view = await this.roleConfig.write(tx, command.expectedRevision, roles)
+      const applied: RunPresetApplication = { mode: command.draft.mode, revision: view.revision,
+        budget: { id: budget.id, revision: budget.revision }, appliedAt: Date.now() }
+      await tx.insert('work-command', key, { fingerprint, application: applied })
+      return applied
+    })
+    await this.getRoleConfig()
+    return result
+  }
+
+  createWorkerProfile(command: { instanceId: string; commandId: string; profile: unknown }) {
+    this.assertPresetAccess(command?.instanceId, true)
+    identifier(command.commandId, 'commandId')
+    return this.workerProfiles.save(this.commandKey(command.commandId), command.profile, 0)
+  }
+
+  updateWorkerProfile(command: { instanceId: string; commandId: string; expectedRevision: number; profile: unknown }) {
+    this.assertPresetAccess(command?.instanceId, true)
+    identifier(command.commandId, 'commandId')
+    if (!(command.expectedRevision > 0)) throw new CoreError('INVALID_INPUT', 'Choose the saved profile revision.')
+    return this.workerProfiles.save(this.commandKey(command.commandId), command.profile, command.expectedRevision)
+  }
+
+  deleteWorkerProfile(command: { instanceId: string; commandId: string; expectedRevision: number; profileId: string }) {
+    this.assertPresetAccess(command?.instanceId, true)
+    identifier(command.commandId, 'commandId')
+    return this.workerProfiles.delete(this.commandKey(command.commandId), command.profileId, command.expectedRevision)
+  }
+
   previewRolePreset(command: { instanceId: string; commandId: string; copy: LegacyPresetCopy }) {
     this.assertPresetAccess(command?.instanceId, true)
     identifier(command.commandId, 'commandId')
@@ -4011,11 +4379,12 @@ export class Engine {
   }
 
   /** Only the trusted product Router calls this after a real prepared run; the model supplies no scope or source. */
-  async admitProactiveWork(runId: string, environment: ExecutionEnvironment): Promise<Receipt> {
+  async admitProactiveWork(runId: string, environment: ExecutionEnvironment, configurationRevision?: number): Promise<Receipt> {
     if (!this.proactive || !this.execution || !this.proactiveSourceAvailable) throw new CoreError('PROACTIVE_NOT_CONFIGURED', 'Proactive work needs an authorized product runtime.')
     identifier(runId, 'proactive run ID')
     await this.assertHostAdmission()
     const commandId = `proactive-ticket:${runId}`
+    const revision = configurationRevision ?? (await this.roleConfig.currentView()).revision
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const { run, rule, event, reservation } = await this.proactive!.assertPreparedIn(tx, runId)
       if (run.sourceInstanceId === this.source.sourceInstanceId || !this.proactiveSourceAvailable!(run.sourceInstanceId, event.source.actorId)
@@ -4051,7 +4420,10 @@ export class Engine {
       const receipt = await this.accept(tx, commandId, trigger, fingerprint, { strength: 'inferred',
         policyVersion: `proactive-rule:${rule.id}:${run.ruleRevision}`, mandateScope: scope, proactive: true,
         linkTicket: async (transaction, accepted) => {
-          await transaction.replace('proactive-work', runId, { ...link, status: 'accepted', ticketId: accepted.ticketId, updatedAt: Date.now() })
+          const owner = reservation.automation
+          const work = owner && await linkAutomationTicketIn(transaction, await this.automationOwnerIn(transaction, owner),
+            trigger, accepted.ticketId, scope, revision)
+          await transaction.replace('proactive-work', runId, { ...link, ...work, status: 'accepted', ticketId: accepted.ticketId, updatedAt: Date.now() })
           await transaction.insert('proactive-work-source', run.eventId, { runId, ticketId: accepted.ticketId })
           await linkIncidentTicket(transaction, reservation, accepted.ticketId)
         } })
@@ -4141,9 +4513,9 @@ export class Engine {
     return this.proactive.listRuns(ruleId)
   }
 
-  async getRecentProactiveNotices(): Promise<ProactiveRun[]> {
+  async getRecentProactiveNotices(mainId?: string): Promise<ProactiveRun[]> {
     if (!this.proactive) throw new CoreError('PROACTIVE_NOT_CONFIGURED', 'Configure a proactive root directory before reading notices.')
-    return this.proactive.recentNotices()
+    return (await this.proactive.recentNotices()).filter(run => !run.automation || run.automation.mainId === mainId)
   }
 
   async getProactiveIncident(runId: string) {
@@ -4188,8 +4560,8 @@ export class Engine {
     if (!this.proactive || await this.storage.transaction(this.instanceId, tx => isExecutionPaused(tx, { background: true }))) return 0
     const candidates = await this.proactive.pending(this.source.sourceInstanceId)
     for (const pending of candidates) {
-      await this.proactive.evaluate(pending.candidate, pending.ruleRevision, pending.controlRevision)
-      await this.proactive.completePending(pending.id)
+      const runs = await this.proactive.evaluate(pending.candidate, pending.ruleRevision, pending.controlRevision, pending.queuedAt)
+      if (!runs.some(awaitingAutomation)) await this.proactive.completePending(pending.id)
     }
     return candidates.length
   }
@@ -4479,7 +4851,7 @@ export class Engine {
   /** Stops every managed background process range and releases this Host's lease. */
   async shutdown(mode?: 'reset') {
     this.evaluations?.stopClassifications()
-    try { await this.closeMainConversations(); await this.execution?.shutdown(mode) }
+    try { await this.closeMainConversations(); await this.execution?.shutdown(mode); await this.worktrees.close() }
     finally { await this.host.release().catch(() => {}) }
   }
 
@@ -4636,8 +5008,8 @@ export class Engine {
       const external = github || im || sourceInstanceId.startsWith('feishu:') || this.source.kind && this.source.kind !== 'desktop'
       const origin = trigger.deliveryOrigin
       const allowed = async (id: string, actor: string) => (await sourceHumanGrant(tx, this.source, id)).allowedRequesterIds.includes(actor)
-      const authorized = (!origin || await allowed(origin.source.sourceInstanceId, origin.authorId))
-        && (!external || await allowed(sourceInstanceId, actorId))
+      const authorized = (!origin || await allowed(origin.source.sourceInstanceId, requesterForPolicy(origin)))
+        && (!external || await allowed(sourceInstanceId, im ? this.source.actorId : actorId))
       if (im) {
         const event = await tx.get<SourceEvent>('source-event', origin?.sourceEventId ?? trigger.id)
         if (!event || event.instanceId !== this.instanceId || event.source.sourceInstanceId !== sourceInstanceId
@@ -4840,6 +5212,9 @@ export class Engine {
       await this.assertHostAdmissionIn(tx)
       const attention = await tx.get<Attention>('attention', command.attentionId)
       if (!attention) throw new CoreError('NOT_FOUND', 'The Attention does not exist.')
+      if (requiresLocalReview(attention) && (command.sourceEventId || receiver || mainAnswer?.client || this.source.kind && this.source.kind !== 'desktop')) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', localReviewNotice)
+      }
       if (command.ticketId !== undefined && command.ticketId !== attention.ticketId) {
         throw new CoreError('ATTENTION_STALE', 'The named work no longer owns this question.')
       }
@@ -4879,14 +5254,24 @@ export class Engine {
         crossQuestionInput = input
       } else if (originTicket && attention.questionSourceEventId) {
         const question = await tx.get<SourceEvent>('source-event', attention.questionSourceEventId)
-        const ownerships = await this.inputs.ownershipsForEventInTransaction(tx, attention.questionSourceEventId)
-        const ownership = ownerships.find(candidate => candidate.ticketId === attention.ticketId && candidate.state === 'owned')
-        const input = ownership ? await this.inputs.getInput(tx, ownership.inputId) : undefined
-        if (!question || !input || !await isCurrentSourceEvent(tx, question)
+        // Main delegates the original event directly. Only later human inputs have Worker ownership records.
+        const original = managedOrigin && trigger.deliveryOrigin?.sourceEventId === attention.questionSourceEventId
+        const policy = await sourceHumanGrant(tx, this.source, attention.destination.sourceInstanceId)
+        if (!question || !await isCurrentSourceEvent(tx, question) || question.authorKind !== 'human'
+          || !policy.allowedRequesterIds.includes(requesterForPolicy(question)) || policy.selfActorIds?.includes(question.authorId)
+          || question.source.kind === 'im' && !await this.imSourceAuthority?.(tx, question)
           || question.source.sourceInstanceId !== attention.destination.sourceInstanceId
           || question.authorId !== attention.destination.actorId || question.objectId !== attention.destination.eventId
           || question.threadId !== attention.destination.threadId) {
-          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The original-source Attention is no longer backed by an active human Input.')
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The original source of this question is no longer authorized.')
+        }
+        if (!original) {
+          const ownerships = await this.inputs.ownershipsForEventInTransaction(tx, question.id)
+          const ownership = ownerships.find(candidate => candidate.ticketId === attention.ticketId && candidate.state === 'owned')
+          const input = ownership && await this.inputs.getInput(tx, ownership.inputId)
+          if (input?.sourceEventId !== question.id || input.ticketId !== attention.ticketId) {
+            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The original-source Attention is no longer backed by an active human Input.')
+          }
         }
       }
       const answerers = this.source.intake?.allowedRequesterIds ?? this.source.allowedActorIds
@@ -4908,11 +5293,14 @@ export class Engine {
       }
       if (!command.sourceEventId && !answerers.includes(actorId)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This actor cannot answer work questions.')
       if (!foreign && !originTicket && !managedOrigin && actorId !== attention.destination.actorId) throw new CoreError('ANSWER_ACTOR_MISMATCH', 'The current actor does not match the question recipient.')
+      const connectorNote = await answerConnectorIn(tx, this.connectorServices, attention, mainAnswer?.target, answerText)
       const result = await this.attentions.answer(tx, { ticketId: attention.ticketId, attentionId: attention.id, text: answerText,
+        ...(connectorNote ? { connectorNote } : {}),
         commandId: command.commandId, actorId, ...(command.sourceEventId ? { sourceEventId: command.sourceEventId } : {}),
         ...(command.expectedGeneration === undefined ? {} : { expectedGeneration: command.expectedGeneration }),
         ...(command.expectedVersion === undefined ? {} : { expectedVersion: command.expectedVersion }),
         ...(checkedViewAnswer ? { viewAnswer: checkedViewAnswer.answer } : {}) })
+      await this.capabilityLibrary?.answerRequestIn(tx, attention.id, mainAnswer?.target.workItemId, answerText)
       if (command.sourceEventId && crossQuestionInput?.association) {
         result.input = { ...result.input, association: { ...crossQuestionInput.association, sourceActorId: actorId,
           reason: `Authorized native answer to ${attention.id}`, checkedAt: Date.now() } }

@@ -515,3 +515,28 @@ test('the Gemini protocol requires a key before discovery or creation', async co
   assert.equal(findButton('Fetch models', form).disabled, false)
   assert.equal(findButton('Add', form).disabled, false)
 })
+
+test('the product editor selects a preset and submits the chosen model and revision through the Host', async context => {
+  const preset = { id: 'stepfun-plan-cn', name: 'StepFun Step Plan CN', tileName: 'StepFun', region: 'cn',
+    billing: 'token-plan', aliases: ['阶跃星辰'], preset: true }
+  const { page, click, fill, findButton, requests } = await openProviders(context, {
+    providers: () => ({ ...view, editor: true, addable: [preset] }),
+    'provider-detail': ({ provider }) => ({ ...preset, id: provider, revision: 19, isNew: true, family: 'pi-ai', declared: true,
+      fields: ['displayName', 'api', 'baseURL', 'models'], displayName: { value: preset.name }, key: { configured: false, writable: true },
+      baseURL: { value: 'https://relay.example/v1' }, api: { value: protocols[0], choices: protocols },
+      models: { user: [{ id: 'selected-model' }], listable: true } }),
+    'provider-add': () => ({ ...view, editor: true, revision: 20 }),
+  })
+  await click(findButton('Add a provider', page))
+  await fill(page.querySelector('input[aria-label="Search providers"]'), '阶跃星辰')
+  await click(page.querySelector('.bt-pv-grid-tiles button'))
+  await fill(page.querySelector('input[aria-label="API key"]'), 'fixture-only')
+  await click(findButton('Add provider', page))
+  const payload = requests.find(item => item.endpoint === 'provider-add').payload
+  assert.equal(payload.provider, preset.id)
+  assert.equal(payload.revision, 19)
+  assert.deepEqual(payload.models, [{ id: 'selected-model' }])
+  assert.equal(payload.baseURL, 'https://relay.example/v1')
+  assert.equal(payload.name, preset.name)
+  assert.equal(payload.api, protocols[0])
+})

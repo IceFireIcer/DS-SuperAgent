@@ -1,4 +1,8 @@
-import type { Attention, Attentions } from './attention.js'
+import { requiresLocalReview, type Attention, type Attentions } from './attention.js'
+import { imViewChoices } from './im/view-choices.js'
+import { parseImViewForm } from './im/view-form.js'
+import { validateProductViewAnswer } from './product-views.js'
+import type { ImAddress } from './im-accounts/types.js'
 import { feishuQuestionCode } from './feishu-delivery.js'
 import type { DesktopSource, IntakePolicy, Source, Work } from './model.js'
 import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
@@ -6,6 +10,22 @@ import type { AsyncTx } from './storage.js'
 import type { ThreadSubscription, WorkInputs } from './work-inputs.js'
 
 export type ImSourceAuthority = (tx: AsyncTx, event: SourceEvent) => Promise<boolean>
+
+// IM policy authorizes the receiving account. Its live pairing authorizes each chat participant.
+export function requesterForPolicy(event: Pick<SourceEvent, 'source' | 'authorId'>) {
+  return event.source.kind === 'im' ? event.source.actorId : event.authorId
+}
+
+export async function sameImRequester(tx: AsyncTx, event: SourceEvent, originalId: string) {
+  if (event.source.kind !== 'im') return true
+  const read = (id: string) => tx.get<{ threadId: string; address: ImAddress }>('im-main-address', id)
+  const original = await read(originalId)
+  const reply = await read(event.objectId)
+  if (!original || !reply || original.threadId !== event.threadId || reply.threadId !== event.threadId) return false
+  const a = original.address, b = reply.address
+  return a.accountId === b.accountId && a.platform === b.platform && a.pairId === b.pairId && a.senderId === b.senderId
+    && a.conversationId === b.conversationId && a.tenantKey === b.tenantKey && a.threadId === b.threadId
+}
 
 export type SourceControl = { kind: 'answer'; code: string; text: string } | { kind: 'stop'; ticketId?: string }
 
@@ -17,6 +37,8 @@ export function sourceControl(event: SourceEvent): SourceControl | undefined {
   let text = event.text?.trim() ?? ''
   if (kind === 'feishu' && event.addressing === 'mention') text = text.replace(/^@_user_\d+\s+/u, '')
   if (kind !== 'github') {
+    const card = kind === 'im' && /^!card[ \t]+([a-f0-9]{16})(?=\s|$)([\s\S]*)$/iu.exec(text)
+    if (card) return { kind: 'answer', code: card[1]!.toLowerCase(), text: card[2]!.trimStart() || ' ' }
     const answer = /^Q-([a-f0-9]{16}):([\s\S]*)$/iu.exec(text)
     if (answer) return { kind: 'answer', code: answer[1]!.toLowerCase(), text: answer[2]!.trim() }
   }
@@ -47,14 +69,14 @@ export async function answerSourceQuestion(tx: AsyncTx, event: SourceEvent, answ
   let match: Attention | undefined
   for (const subscription of workers) {
     const question = await attentions.current(tx, subscription.ticketId)
-    if (!question || question.status !== 'waiting' || question.view || question.instanceId !== tx.instanceId
+    if (!question || question.status !== 'waiting' || requiresLocalReview(question) || question.view && event.source.kind !== 'im' || question.instanceId !== tx.instanceId
       || question.ticketId !== subscription.ticketId || question.destination.sourceInstanceId !== event.source.sourceInstanceId
       || question.destination.threadId !== event.threadId || question.destination.actorId !== event.authorId
       || question.destination.eventId === event.objectId || feishuQuestionCode(question.id) !== answer.code) continue
     if (match) return undefined
     match = question
   }
-  if (!match) return undefined
+  if (!match || !await sameImRequester(tx, event, match.destination.eventId)) return undefined
   const ticket = await tx.get<Work['ticket']>('ticket', match.ticketId)
   if (ticket?.constraint?.kind !== 'waiting-human' || ticket.constraint.attentionId !== match.id) return undefined
   const trigger = await tx.get<Work['trigger']>('trigger', ticket.triggerId)
@@ -70,7 +92,25 @@ export async function answerSourceQuestion(tx: AsyncTx, event: SourceEvent, answ
       if (!ownerships.some(owner => owner.ticketId === ticket.id && owner.state === 'owned')) return undefined
     }
   }
-  const { input } = await attentions.answer(tx, { ticketId: ticket.id, attentionId: match.id, text: answer.text,
+  const assignment = await tx.get<{ id: string; generation: string; sessionId: string }>('assignment', ticket.id)
+  if (assignment && (assignment.id !== match.assignmentId || assignment.sessionId !== match.sessionId)) return undefined
+  let text = answer.text
+  let submitted: ReturnType<typeof validateProductViewAnswer> | undefined
+  if (event.source.kind === 'im') {
+    const index = /^[1-9]\d*$/u.test(text) ? Number(text) - 1 : undefined
+    if (match.view) {
+      const choices = imViewChoices(match.view.view)
+      const choice = choices.length ? choices[index ?? -1] : parseImViewForm(match.view.view, text)
+      if (!choice || 'error' in choice) return undefined
+      submitted = validateProductViewAnswer(match.view, choice.action, choice.values)
+      text = submitted.text
+    } else if (index !== undefined && match.options.length) {
+      text = match.options[index] ?? (match.freeText !== false ? text : '')
+    }
+    if (!text.trim() || match.freeText === false && !match.options.includes(text)) return undefined
+  }
+  const { input } = await attentions.answer(tx, { ticketId: ticket.id, attentionId: match.id, text,
+    ...(submitted && { viewAnswer: submitted.answer }), ...(assignment && { expectedGeneration: assignment.generation }),
     commandId: `source-answer:${event.id}`, actorId: event.authorId, sourceEventId: event.id, expectedVersion: match.sequence })
   return input.ticketId
 }
@@ -87,10 +127,10 @@ export async function sourceHumanGrant(tx: AsyncTx, source: DesktopSource, sourc
 
 export async function humanInputDenial(tx: AsyncTx, event: SourceEvent, grant: HumanGrant, authorizeIm?: ImSourceAuthority) {
   if (grant.selfActorIds?.includes(event.authorId)) return 'SOURCE_SELF_MESSAGE'
-  if (event.authorKind !== 'human' || !grant.allowedRequesterIds.includes(event.authorId)) {
+  if (event.authorKind !== 'human' || !grant.allowedRequesterIds.includes(requesterForPolicy(event))) {
     return 'ACTOR_NOT_ALLOWED'
   }
-  if (event.source.kind === 'im' && (event.authorId !== event.source.actorId || event.addressing !== 'direct'
+  if (event.source.kind === 'im' && (event.addressing !== 'direct'
     || !await authorizeIm?.(tx, event))) return 'IM_AUDIENCE_CHANGED'
   return undefined
 }

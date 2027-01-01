@@ -5,6 +5,25 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
+import { t55ControlsReply, t55Question } from '../dsh/dev/t55-controls-model.mjs'
+
+test('T55 waits for the alpha answer before starting verification', () => {
+  const user = 'Goal:\nT55 alpha note'
+  const body = { tools: [{ name: 'ask_human' }, { name: 'report_ready' }], messages: [{ role: 'user', content: user }] }
+  const question = t55ControlsReply(body, user, 'ask')
+  assert.equal(question.input.question, t55Question)
+  body.messages.push({ role: 'assistant', content: [question] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'ask', content: 'Waiting for an answer.' }] })
+  assert.equal(t55ControlsReply(body, user, 'wait'), undefined)
+  body.messages.push({ role: 'user', content: 'Yes' })
+  assert.equal(t55ControlsReply(body, 'Yes', 'write').name, 'write_file')
+})
+
+test('T55 acknowledges the authorized answer through the Router tool', () => {
+  const name = 'acknowledge_attention_answer'
+  const body = { tools: [{ name }], messages: [{ role: 'user', content: 'Record this authorized human answer.' }] }
+  assert.equal(t55ControlsReply(body, body.messages[0].content, 'ack')?.name, name)
+})
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'ds-superagent-t55-cli-'))

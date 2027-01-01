@@ -52,7 +52,7 @@ async function currentWork(tx: AsyncTx, { brief, receipt, control }: MainWorkCar
   const ticketId = receipt.ticketId
   if (!ticketId) {
     if (control) changed()
-    return { owner, assignment: undefined, stop: undefined }
+    return { owner, assignment: undefined, stop: undefined, ticket: undefined }
   }
   type Link = { workBriefId: string; workItemId?: string; ticketId?: string }
   const link = await tx.get<Link>('work-ticket', ticketId)
@@ -61,7 +61,7 @@ async function currentWork(tx: AsyncTx, { brief, receipt, control }: MainWorkCar
     || (split || link.ticketId !== undefined) && link.ticketId !== ticketId
     || split && (!forward || forward.workBriefId !== brief.id || forward.workItemId !== brief.workItemId
       || forward.ticketId !== ticketId)) changed()
-  if (!control) return { owner, assignment: undefined, stop: undefined }
+  if (!control) return { owner, assignment: undefined, stop: undefined, ticket: undefined }
   const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
   const assignment = await tx.get<Assignment>('assignment', ticketId)
   const location = assignment?.environment
@@ -82,7 +82,7 @@ async function currentWork(tx: AsyncTx, { brief, receipt, control }: MainWorkCar
     || stop?.resumedAt !== undefined && (!stop.resumeCommandId || stop.state !== 'stopped' || stop.pendingDeviceConfirmation
       || stop.resumedAt < (stop.cancellationConfirmedAt ?? stop.requestedAt)
       || control.stop && control.stop.resumedAt === undefined)) changed()
-  return { owner, assignment, stop }
+  return { owner, assignment, stop, ticket }
 }
 
 async function remoteRanges(tx: AsyncTx, jobs: Jobs, assignment: Assignment, location: EnvironmentLocation, resumedAt?: number) {
@@ -98,7 +98,7 @@ async function remoteRanges(tx: AsyncTx, jobs: Jobs, assignment: Assignment, loc
     const receipt = await readOperationIn(tx, operationId)
     if (!remote || remote.deviceId !== location.deviceId || remote.deviceIncarnation !== location.deviceIncarnation
       || !matchesRemoteOperation(job, receipt)) {
-      ranges.push({ id: job.id, state: 'unknown', attached: false, revision: 0 })
+      ranges.push({ id: job.id, state: 'unknown', attached: false, revision: 0, evidence: { kind: 'identity-mismatch' } })
       continue
     }
     const external = receipt?.externalReceipt
@@ -107,10 +107,18 @@ async function remoteRanges(tx: AsyncTx, jobs: Jobs, assignment: Assignment, loc
       : receipt?.state === 'unknown' ? 'unknown' : job.state
     const resumed = receipt?.decision === 'stop' && resumedAt !== undefined && receipt.decidedAt !== undefined
       && receipt.decidedAt <= resumedAt && state !== 'unknown'
+    const recovery = remote.recovery
+    const applied = receipt?.state === 'applied'
+    const attached = state === 'running' && jobs.hasLiveRange(job.id)
+    const verifiedAt = applied ? receipt.updatedAt : receipt?.lastVerifiedAt
+      ?? (recovery?.kind === 'live-process' ? recovery.observedAt
+        : !recovery && state !== 'starting' && state !== 'unknown' ? remote.recoveredAt ?? job.finishedAt ?? job.startedAt : undefined)
+    const evidence = { kind: applied ? 'receipt' : recovery?.kind ?? (verifiedAt !== undefined || attached ? 'device-state' : 'dispatch-intent'),
+      ...(recovery ? { observedAt: recovery.observedAt, processAlive: recovery.processAlive,
+        rangeAlive: recovery.rangeAlive, rangeEvidence: recovery.rangeEvidence } : {}) }
     ranges.push({ id: job.id, state, decision: resumed ? undefined : receipt?.decision, decidedAt: receipt?.decidedAt,
-      verifiedAt: receipt?.state === 'applied' ? receipt.updatedAt : receipt?.lastVerifiedAt ?? remote.recoveredAt
-        ?? remote.recovery?.observedAt ?? job.finishedAt ?? (job.state === 'starting' ? undefined : job.startedAt),
-      attached: state === 'running' && jobs.hasLiveRange(job.id), revision: receipt?.revision ?? 0, attempts: receipt?.attempts })
+      verifiedAt, evidence, deadlineAt: remote.deadlineAt,
+      attached, revision: receipt?.revision ?? 0, attempts: receipt?.attempts })
   }
   return ranges
 }
@@ -140,7 +148,7 @@ async function currentDelivery(tx: AsyncTx, deliveries: Deliveries, card: MainWo
 // Job output, credentials, physical locations and supervisor evidence stay on the Host.
 export async function healthWorkIn(tx: AsyncTx, card: MainWorkCard, jobs: Jobs | undefined, deliveries: Deliveries) {
   const { brief, receipt, control, status } = card
-  const { owner, assignment, stop } = await currentWork(tx, card)
+  const { owner, assignment, stop, ticket } = await currentWork(tx, card)
   const location = assignment?.environment ?? card.executionLocation ?? card.executionSelection?.selected ?? brief.workspace?.environment
   const handoff = owner.sourceHandoffId ? await tx.get<MainSourceHandoff>('main-source-handoff', owner.sourceHandoffId) : undefined
   const ranges = jobs && assignment && location?.kind === 'remote'
@@ -158,6 +166,7 @@ export async function healthWorkIn(tx: AsyncTx, card: MainWorkCard, jobs: Jobs |
     environmentId: location?.id ?? brief.environmentId, environmentKind: location?.kind,
     deviceId: location?.deviceId, incarnation: location?.deviceIncarnation,
     generation: assignment?.generation, assignmentRevision: control?.assignment?.revision, ticketVersion: control?.ticketVersion, ranges,
+    sessionId: assignment?.sessionId, assignmentState: assignment?.state, ticketState: ticket?.state,
     updatedAt: card.outcome?.updatedAt ?? card.update?.createdAt ?? assignment?.createdAt ?? brief.createdAt,
     stop: stop && stop.resumedAt === undefined ? { state: stop.state, pending: !!stop.pendingDeviceConfirmation,
       confirmed: stop.cancellationConfirmedAt !== undefined, at: stop.cancellationConfirmedAt ?? stop.requestedAt } : undefined,
@@ -292,6 +301,7 @@ export function createRuntimeHealth(options: Options) {
     const watchdog = monitoring?.watchdog
     return { instanceId, conversationId: target.conversationId, mainId: target.mainId, checkedAt: now,
       position: facts.position, epoch: lease?.epoch, hostAt: lease?.renewedAt ?? now, storage: options.database,
+      hostExpiresAt: lease?.expiresAt, hostState: !lease ? 'unobservable' : lease.expiresAt <= now ? 'expired' : 'active',
       main: { state: facts.main.state, confirmedAt: facts.main.updatedAt }, models,
       devices: paired.filter(device => registry.get(device.id) === remote.get(device.id)), channels: sources,
       supervision: { state: run?.status ?? 'unobservable', confirmedAt: run?.at },

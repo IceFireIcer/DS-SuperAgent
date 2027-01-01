@@ -12,6 +12,7 @@ import { observationId, type WorkObservationHistory, type WorkObservations } fro
 import { workerHandoffView } from './worker-handoff-view.js'
 import { workerStopIn } from './worker-handoff.js'
 import { mcpBlockIn } from './worker-mcp-calls.js'
+import { workerModelRoutingIn } from './worker-model-pool.js'
 
 export interface WorkerObservationRequest {
   instanceId: string
@@ -284,7 +285,9 @@ export async function readWorkerObservation(request: WorkerObservationRequest, r
     const page = details ? await readWorkCheckpoints(tx, ticketId, { limit: 100 }) : undefined
     const { runs, handoff } = await workerHandoffView(tx, target, current, page?.items, state.report)
     if (page?.cursor) handoff.partial = true
+    const modelRouting = details ? await workerModelRoutingIn(tx, selected.id) : undefined
     return {
+      ...(modelRouting ? { modelRouting } : {}),
       instanceId, conversationId, mainId: binding.mainId, ticketId, workBriefId: item.workBriefId, workItemId: item.id,
       observationId: id, goal: clean(target.item.goal), assignmentId: selected.id, generation, sessionId,
       current: target.current, runs: runsView(target, runs, details), handoff, status: state.status, reason: state.reason,

@@ -186,6 +186,40 @@ test('seven assignments collapse into keyboard-operable groups, cross-branch lin
   assert.match(WORK_BOARD_CSS, /\.bt-timeline-scroll/u)
 })
 
+test('an authorized prerequisite outside the filter reopens its own page and restores the original branch by keyboard', async t => {
+  const snapshot = page(2)
+  snapshot.items.reverse()
+  snapshot.graph.branches.reverse()
+  const target = snapshot.graph.branches[0]
+  target.dependencies = []
+  target.plan = { revision: 2, impact: { scope: 'direct', action: 'recheck' },
+    links: [{ workItemId: '1', goal: 'Verify 1', artifact: 'contract.txt', condition: 'verified',
+      requiredVersion: 2, currentVersion: 2, status: 'satisfied', reported: true, available: true, passed: true }],
+    references: [{ mode: 'reference', kind: 'work' }, { mode: 'interface', kind: 'work' }] }
+  const filtered = { ...snapshot, items: snapshot.items.slice(0, 1), total: 1,
+    graph: { ...snapshot.graph, branches: [target] } }
+  const { document, window, click, row, context, position } = await mount(t, filtered)
+  const seen = []
+  context.call = async (_endpoint, payload) => {
+    seen.push(payload)
+    return payload.focusItem ? snapshot : filtered
+  }
+  assert.match(row('2').textContent, /Plan v2.*Recheck required.*contract.txt.*Must pass verification.*Verification passed.*Reference only.*Interface subscription/u)
+  await click('Graph')
+  await click(row('2').querySelector('[data-prerequisite]'))
+  assert.equal(seen[0].focusItem, '1')
+  assert.equal(seen[0].scope, 'all')
+  assert.equal(document.activeElement, row('1').querySelector('.bt-graph-work'))
+  await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })))
+  assert.equal(document.activeElement, row('2').querySelector('.bt-graph-work'))
+  await click('Back to filtered work')
+  assert.equal(document.activeElement, row('2').querySelector('.bt-graph-work'))
+  assert.equal(seen[1].query, 'Verify')
+  assert.equal(seen[1].projectId, 'desktop')
+  assert.equal(seen[1].after, 'visible')
+  assert.equal(position.previousPage, undefined)
+})
+
 test('stale graph metadata cannot repopulate another generation, scope or subset, and revoking a timeline clears the board', async t => {
   const snapshot = page(2)
   const errors = []

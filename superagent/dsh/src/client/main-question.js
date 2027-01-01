@@ -4,6 +4,7 @@ import { t } from './i18n.js'
 import { roleName } from './roles.js'
 import { createSource } from './sources.js'
 import { ProductWorkView, WorkAnswerFields } from './product-work-view.js'
+import { ConnectorCard } from './connector-card.js'
 
 const prefix = 'ds-superagent:question:'
 
@@ -98,6 +99,31 @@ function plainAnswer(draft) {
   return [draft.choice, draft.text?.trim()].filter(Boolean).join('\n')
 }
 
+function profileQuestion(attention) {
+  const review = attention.profileReview
+  if (!review) return attention
+  const reasons = { approval: 'Needs approval', missing: 'Not installed', environment: 'Different execution environment',
+    connection: 'Reconnect to verify', 'missing tool': 'Tool missing from MCP server',
+    disabled: 'Disabled by policy', binding: 'No matching binding', credential: 'No matching credential grant',
+    'unverified source': 'Unverified source', 'different capability kind': 'Different capability type', manual: 'Requires manual selection' }
+  const permissions = { read: 'Read files', write: 'Write files', command: 'Command', 'tool credential': 'Tool credential',
+    'Worker binding': 'Worker binding' }
+  const names = items => items.map(item => Object.hasOwn(permissions, item) ? t(permissions[item]) : item).join(', ') || t('None')
+  const environment = id => id === 'No working directory' ? t(id) : id
+  const details = { ...attention, question: t(attention.question) }
+  if (review.type === 'permissions') {
+    return { ...details, reason: environment(attention.reason), evidence: names(attention.evidence.split(', ')) }
+  }
+  details.reason = Object.hasOwn(reasons, attention.reason) ? t(reasons[attention.reason]) : t('Capability unavailable')
+  if (review.type === 'source') return details
+  const source = review.source === 'Local capability library' ? t(review.source) : review.source
+  const state = review.requiresRestart === null ? t('Not verified') : t(review.requiresRestart ? 'Yes' : 'No')
+  return { ...details, question: t('Review {kind} · {name}', { kind: review.kind, name: review.name }), impact: t(attention.impact),
+    evidence: [source, review.version, t('Dependencies · {items}', { items: review.dependencies.join(', ') || t('None') }),
+      t('Environment · {name}', { name: environment(review.environment) }), t('Permissions · {items}', { items: names(review.permissions) }),
+      t('Restart required · {state}', { state })].join('\n') }
+}
+
 function AnswerForm({ attention, draft, change, submit, busy }) {
   const answer = plainAnswer(draft)
   const canSubmit = !busy && answer && (attention.freeText !== false || attention.options.includes(answer))
@@ -110,7 +136,7 @@ function AnswerForm({ attention, draft, change, submit, busy }) {
       const selected = draft.choice === option
       return h('button', { key: option, className: 'bt-question-option', type: 'button', 'aria-pressed': selected,
         disabled: busy, onClick: () => change({ choice: selected ? undefined : option }) },
-      selected ? h(CheckIcon) : null, option)
+      selected ? h(CheckIcon) : null, attention.profileReview ? t(option) : option)
     })) : null,
   attention.freeText !== false ? h('textarea', { className: 'bt-input', value: draft.text ?? '', readOnly: busy,
     rows: 1, maxLength: 65536, 'aria-label': t('Answer this work question'),
@@ -157,8 +183,9 @@ function Evidence({ load, onFailure, redact }) {
       onClick: more }, t(error ? 'Retry' : 'Load more evidence')) : null)
 }
 
-export function MainQuestion({ control, goal, state, edits, expanded, call, onSettled, onFailure, redact }) {
-  const { attention, assignment } = control
+export function MainQuestion({ control, goal, state, edits, expanded, call, onSettled, onFailure, redact, openConnectors }) {
+  const { assignment } = control
+  const attention = profileQuestion(control.attention)
   const { id, version, view } = attention
   const key = questionVersion(control)
   const target = { instanceId: state.binding.instanceId, conversationId: state.conversationId ?? 'main',
@@ -172,7 +199,7 @@ export function MainQuestion({ control, goal, state, edits, expanded, call, onSe
   const answering = useRef(false)
   const titleId = useId()
   const panelId = useId()
-  const allowed = !state.connection?.connected || state.connection.capabilities.includes('command')
+  const allowed = !state.connection?.connected || !attention.localOnly && state.connection.capabilities.includes('command')
   const reason = unavailable(control, allowed) ?? edit.lock
   const read = edit.read || attention.read
   useLayoutEffect(() => {
@@ -213,9 +240,13 @@ export function MainQuestion({ control, goal, state, edits, expanded, call, onSe
     }
   }
   const answer = attention.status === 'answered' ? attention : edit.receipt
+  const connector = attention.connectorRequest
+  const connectorStatus = !answer ? reason === 'expired' ? 'expired' : 'pending'
+    : ({ 'Allow for this work': 'connected', 'Connection ready': 'connected', 'Connection request expired': 'expired',
+      'Decline for this work': 'declined' })[answer.answerText] ?? 'canceled'
   const controls = { draft: edit.draft ?? {}, busy: edit.busy, submit,
     change: patch => update({ draft: { ...edit.draft, ...patch }, attempt: null, error: null }) }
-  const title = view?.title || attention.question
+  const title = connector ? t('Connector request') : view?.title || (attention.localOnly ? t(attention.question) : attention.question)
   const toggle = () => {
     if (!open) void markRead()
     setOpen(!open)
@@ -243,12 +274,16 @@ export function MainQuestion({ control, goal, state, edits, expanded, call, onSe
       t('Answer goes to {role} · {goal}', { role: roleName('worker'), goal })) : null,
     reason === 'permission' ? h('p', { key: 'permission' }, t('You can view this question, but only an authorized user can answer.')) : null,
     reason && view ? h(ProductWorkView, { key: 'result', title: '', view: view.view, answer: answer?.answerView ?? null }) : null,
-    reason && !view && attention.options?.length ? h('p', { key: 'options', className: 'bt-question-note' }, attention.options.join(' · ')) : null,
-    answer && !view ? h('p', { key: 'answer', className: 'bt-question-answer' }, answer.answeredBy ? `${t('Answered by')} ${answer.answeredBy} · ` : '', answer.answerText) : null,
+    connector ? h(ConnectorCard, { key: 'connector', request: { ...connector, status: connectorStatus },
+      actions: { submit, openConnectors }, readOnly: Boolean(reason), busy: !!edit.busy, error: edit.error ? t(edit.error) : '' }) : null,
+    reason && !connector && !view && attention.options?.length ? h('p', { key: 'options', className: 'bt-question-note' },
+      attention.options.map(option => attention.profileReview ? t(option) : option).join(' · ')) : null,
+    answer && !connector && !view ? h('p', { key: 'answer', className: 'bt-question-answer' }, answer.answeredBy ? `${t('Answered by')} ${answer.answeredBy} · ` : '',
+      attention.profileReview && answer.answerText ? t(answer.answerText) : answer.answerText) : null,
     ...Object.entries(records).filter(([id]) => id !== key || reason).map(([id, value]) => h(DraftReview, { key: id, edit: value })),
-    !reason ? h('div', { key: 'fields', className: 'bt-question-fields', 'aria-busy': !!edit.busy,
+    !reason && !connector ? h('div', { key: 'fields', className: 'bt-question-fields', 'aria-busy': !!edit.busy,
       onFocus: () => void markRead() }, view ? h(WorkAnswerFields, { ...controls, view: view.view }) : h(AnswerForm, { ...controls, attention })) : null,
-    edit.error && !reason ? h('p', { key: 'error', role: 'alert', className: 'bt-main-error' }, t(edit.error)) : null,
+    edit.error && !reason && !connector ? h('p', { key: 'error', role: 'alert', className: 'bt-main-error' }, t(edit.error)) : null,
     h('div', { key: 'context', className: 'bt-question-context' },
       h(Evidence, { onFailure, redact, load: after => call('evidence', { instanceId: target.instanceId,
         conversationId: target.conversationId, workItemId: target.workItemId, ref: { kind: 'trigger' }, maxBytes: 4096, after }) }),
@@ -264,6 +299,8 @@ export function MainQuestion({ control, goal, state, edits, expanded, call, onSe
 }
 
 export const MAIN_QUESTION_CSS = `
+.bt-connector-card .bt-q-foot{flex-wrap:wrap}
+.bt-connector-card .bt-q-error{color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-main-questions{
   display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content;align-content:start;
   box-sizing:border-box;width:min(100%,880px);margin:8px auto;background:var(--bt-surface-raised);

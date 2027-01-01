@@ -12,7 +12,8 @@ const ReceiptAccess = createContext(null)
 function receiptBinding(endpoint, result) {
   if (endpoint === 'connector-registry') return result.items?.map(row => [row.provider, row.revision, row.state, row.sourceConfigured])
   if (endpoint === 'mailbox-account') return result.items?.map(row => [row.id, row.revision])
-  if (endpoint === 'im-accounts') return result.accounts?.map(row => [row.platform, row.revision, row.configured, row.paired])
+  if (endpoint === 'im-accounts') return result.accounts?.map(row => [row.platform, row.accountId, row.revision, row.configured,
+    row.paused, row.paired, row.pairs?.map(pair => pair.pairId)])
   if (endpoint === 'phone-status') return [result.on, result.phones?.map(row => [row.id, row.pairedAt, row.command])]
 }
 
@@ -51,6 +52,7 @@ function AuthorizedPage({ component, call, onRevoked, localOnly, ...props }) {
     active.throwIfAborted()
     try {
       const allowedRead = endpoint === 'connector-registry' || endpoint === 'channel-receipts' || endpoint === 'im-accounts' && payload.operation === 'list'
+        || endpoint === 'connector-x' && payload.action === 'status'
         || (endpoint === 'mailbox-account' || endpoint === 'mailbox-rule') && payload.action === 'list'
       if (props.readOnly && !allowedRead) {
         throw Object.assign(new Error(), { code: 'SOURCE_NOT_AUTHORIZED' })

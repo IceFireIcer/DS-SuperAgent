@@ -17,6 +17,7 @@ import WebSocket from 'ws'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { routerResponse, textResponse, toolResponse } from '../../superagent/dev/native-mock.mjs'
 import { checkAdoptedTurns } from './check-adopted-turn.mjs'
+import { checkConnectionProfile } from './check-connection-profile.mjs'
 import { backupBeforeProfileChange, completeProductRestore, restoreProductBackup } from '../src/product-backups.mjs'
 
 const log = console.log
@@ -184,6 +185,10 @@ try {
   }
   ctx.llm.registerAdapter(['mock'], new MockRoleAdapter())
   const binding = await ctx.superagentProduct.dispatch('open')
+  if (!checkClassic) {
+    await checkConnectionProfile(ctx)
+    log('Verified independent MCP mounts and a cancellable Responses relay through the product profile settings.')
+  }
   assert.ok(ctx.get('sessionController') !== ctx.get('superagentSessionReader'), 'the native controller stays isolated')
   assert.equal(ctx.get('sessionReferenceResolver'), undefined, 'native Session discovery is unavailable')
   const nativeCreated = await ctx.typertGateway.invoke({ namespace: 'session', method: 'create', args: {

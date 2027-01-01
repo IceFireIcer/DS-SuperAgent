@@ -1,13 +1,14 @@
 import { createElement as h, useEffect, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { focusMenuItem, useAnchoredMenu } from './anchored-menu.js'
-import { ClockIcon, ConnectorIcon, GaugeIcon, GearIcon, SlidersIcon, SwitchIcon } from './icons.js'
+import { ClockIcon, ConnectorIcon, GaugeIcon, GearIcon, SideIcon, SlidersIcon, SwitchIcon } from './icons.js'
 import { t } from './i18n.js'
 
 const destinations = [
   ['Usage', GaugeIcon, 'usage-overview'],
   ['Models and API keys', SlidersIcon, 'models'],
   ['Connectors', ConnectorIcon, 'connectors'],
+  ['IM', SideIcon, 'im'],
   ['Automation tasks', ClockIcon, 'scheduled-tasks'],
   ['Settings', GearIcon, 'overview'],
 ]
@@ -59,6 +60,8 @@ export function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, 
       },
     }),
     launcher('Connectors', ConnectorIcon, 'connectors'),
+    launcher('IM', SideIcon, 'im'),
+    launcher('Providers', SlidersIcon, 'providers'),
     shownPlace ? createPortal(h('div', { ref: menu, id: menuId, className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu',
       'aria-label': t('Account'), inert: leaving, 'aria-hidden': leaving || undefined,
       'data-leaving': leaving ? '' : undefined, style: shownPlace, onKeyDown },

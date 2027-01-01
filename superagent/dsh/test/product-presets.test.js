@@ -504,3 +504,84 @@ test('preview reads only the target scope and distinguishes missing skills from 
     assert.equal(reads.at(-1)[1], 'router')
   })
 })
+
+test('run presets preserve edited role destinations and budget drafts across conflicts, cancellation and revoked access', async () => {
+  const calls = []
+  let revision = 7
+  let budgetRevision = 0
+  let revoked = false
+  const modes = ['low-cost', 'balanced', 'high-performance', 'autonomous']
+  const call = async (endpoint, payload) => {
+    calls.push([endpoint, payload])
+    if (endpoint === 'preset-list') return { items: [] }
+    if (revoked) throw Object.assign(new Error('revoked'), { code: 'CLIENT_REVOKED' })
+    if (endpoint === 'usage-budget-list') return { budgets: [{ id: 'run-preset-execution', level: 'purpose',
+      targetId: 'execution', revision: budgetRevision, period: 'day', limits: { calls: 5, concurrency: 1 } }] }
+    if (endpoint === 'preset-run-preview') return { draft: payload.draft, revision,
+      targets: ['main', 'router', 'worker'].map(role => ({ role, provider: 'mock', model: role + '-model',
+        available: true, source: payload.draft.targets?.[role]?.modelSource ?? 'custom', missingPrice: true })),
+      budget: { id: 'run-preset-execution', expectedRevision: budgetRevision,
+        requested: { calls: payload.draft.calls ?? 80, concurrency: payload.draft.concurrency ?? 2 },
+        effective: { calls: 5, concurrency: 1 }, hostWorkerSlots: 2,
+        restrictions: [{ id: 'upper', revision: 1, level: 'global', period: 'day', limits: { calls: 5, concurrency: 1 } }] },
+      automation: { scope: payload.draft.mode === 'autonomous' ? 'enabled-rules-only' : 'existing-rules',
+        requiresAuthorization: ['enable-rule', 'grant-resources', 'high-risk-action'] } }
+    if (endpoint === 'preset-run-apply') {
+      if (payload.expectedRevision !== revision || payload.expectedBudgetRevision !== budgetRevision) {
+        throw Object.assign(new Error('changed'), { code: 'CONFIG_REVISION_CONFLICT' })
+      }
+      return { mode: payload.draft.mode, revision: ++revision, appliedAt: 1,
+        budget: { id: 'run-preset-execution', revision: ++budgetRevision } }
+    }
+    throw new Error('Unexpected run preset command ' + endpoint)
+  }
+  await withPresets(call, 7, async ({ doc, click, change, render, applied }) => {
+    const saved = () => calls.filter(([endpoint]) => endpoint === 'preset-run-apply')
+    const existing = settings(7)
+    existing.roles.router.model.effort = 'high'
+    existing.roles.worker.model.effort = 'low'
+    await render({ ...existing, runPresets: modes })
+    await click('Low cost')
+    assert.equal(doc.activeElement.matches('[data-run-preset-preview]'), true)
+    assert.match(doc.querySelector('[data-run-presets]').textContent, /Missing price/u)
+    assert.match(doc.body.textContent, /Host Worker slots2/u)
+    await click('Cancel')
+    assert.equal(doc.activeElement.dataset.runPresetMode, 'low-cost')
+    assert.equal(doc.querySelector('[data-run-preset-draft]'), null)
+    assert.equal(saved().length, 0)
+    await click('Autonomous')
+    assert.match(doc.body.textContent, /Only enabled rules may run/u)
+    assert.match(doc.body.textContent, /Approve a high-risk action/u)
+    await change('Router model for this preset', 'main')
+    await change('Worker model for this preset', 'mock/worker-model')
+    await change('Execution calls per day', '5')
+    await change('Concurrent execution calls', '1')
+    assert.equal(doc.querySelector('[data-run-preset-save]').disabled, true)
+    await click('Preview changes')
+    revision = 8
+    budgetRevision = 2
+    await click('Save run preset')
+    assert.match(doc.body.textContent, /draft is still here/u)
+    assert.equal(doc.querySelector('[data-run-preset-field=calls]').value, '5')
+    assert.equal(doc.querySelector('[data-run-preset-model=router]').dataset.value, 'main')
+    assert.equal(doc.querySelector('[data-run-preset-save]').disabled, true)
+    await click('Refresh preview')
+    await click('Save run preset')
+    assert.equal(saved().length, 2)
+    assert.equal(saved()[0][1].expectedRevision, 7)
+    assert.equal(saved()[1][1].expectedRevision, 8)
+    assert.equal(saved()[1][1].expectedBudgetRevision, 2)
+    assert.deepEqual(JSON.parse(JSON.stringify(saved()[1][1].draft)), { mode: 'autonomous',
+      targets: { router: { provider: 'mock', model: 'main-model', modelSource: 'main', effort: 'high' },
+        worker: { provider: 'mock', model: 'worker-model', modelSource: 'custom', effort: 'low' } }, calls: 5, concurrency: 1 })
+    assert.equal(applied[0].revision, 9)
+    await render({ ...settings(9), runPresets: modes })
+    assert.equal(doc.querySelector('[data-run-preset-applied]').dataset.runPresetApplied, '9')
+    assert.match(doc.querySelector('[data-run-preset-applied]').textContent, /Execution budget v3 · 5 calls per day · 1 concurrent/u)
+    revoked = true
+    await click('Balanced')
+    assert.equal(doc.querySelector('[data-run-presets]'), null)
+    assert.equal(doc.querySelector('button'), null)
+    assert.equal(saved().length, 2)
+  })
+})

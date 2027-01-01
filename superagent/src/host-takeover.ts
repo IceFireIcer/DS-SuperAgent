@@ -7,7 +7,7 @@ export type HostTakeoverOutcome = 'resumed' | 'waiting-job' | 'waiting-human' | 
 export type HostTakeoverBlockerCode = 'device-unconfirmed' | 'waiting-human' | 'authority-revoked'
   | 'handoff-pending' | 'unknown-effect' | 'unknown-mcp' | 'unknown-job' | 'unknown-subagent' | 'unconfirmed-subagent'
   | 'preview-pending' | 'takeover-failed'
-  | 'unknown-browser' | 'checkpoint-unverified'
+  | 'unknown-browser' | 'checkpoint-unverified' | 'execution-paused'
 
 export interface HostTakeoverBlocker {
   code: HostTakeoverBlockerCode

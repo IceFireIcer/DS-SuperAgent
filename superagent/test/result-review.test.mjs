@@ -78,6 +78,10 @@ function fixture() {
       tables[kind][id] = structuredClone(value)
       return true
     },
+    async remove(kind, id) {
+      if (tables[kind]?.[id] === undefined) return false
+      return delete tables[kind][id]
+    },
     async scan(kind, { limit, after = '' }) {
       reads.push(kind)
       const ids = Object.keys(tables[kind] ?? {}).filter(id => id > after).sort()
@@ -170,9 +174,11 @@ async function runReportTurn({ tables, tx }, prepared, submit) {
   tables.assignment.ticket.state = 'running'
   Object.assign(tables.intent.ticket, { state: 'running', reason: 'worker-running' })
   const storage = { transaction: async (id, operation) => { assert.equal(id, instanceId); return operation(tx) } }
-  const environment = { kind: 'local', config: { id: 'lab', root: 'C:\\lab', permissions: ['read', 'command'],
+  const root = process.cwd()
+  tables.assignment.ticket.environment.root = root
+  const environment = { kind: 'local', authorize() {}, config: { id: 'lab', root, permissions: ['read', 'command'],
     commands: { verify: {}, office: {} }, skillsPath: 'skills' },
-    prepare: async () => ({ cwd: 'C:\\lab', sanitize: text => text, ...prepared }) }
+    prepare: async () => ({ cwd: root, sanitize: text => text, ...prepared }) }
   let turnError
   const sessions = { run: async ({ tools, signal, sessionId }) => {
     const invoke = (name, args) => tools.find(tool => tool.name === name).execute(args, signal)
@@ -182,7 +188,8 @@ async function runReportTurn({ tables, tx }, prepared, submit) {
   const execution = new Execution(storage, instanceId, { enqueue: async () => {} }, sessions, {}, {}, {},
     [source.actorId], [environment], undefined, undefined, undefined, undefined, {}, { bindWorkerTool: tool => tool }, {})
   await execution.runTurn({ ticketId: link.ticketId, assignment: tables.assignment.ticket, trigger: tables.trigger.trigger,
-    environment, cause: 'launch', profile: { skills: [] }, configuration: {}, bindings: [], workItemId: link.workItemId })
+    environment, turnId: 'turn', directionVersion: tables.ticket.ticket.directionVersion, mandateId: tables.ticket.ticket.mandateId,
+    cause: 'launch', profile: { skills: [] }, configuration: {}, bindings: [], workItemId: link.workItemId })
   if (turnError) throw turnError
   assert.equal(tables.intent.ticket.reason, 'ready-report')
 }

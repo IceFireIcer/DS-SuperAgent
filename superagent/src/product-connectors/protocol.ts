@@ -2,12 +2,13 @@ import { CoreError, identifier } from '../model.js'
 
 export const connectorFields: Readonly<Record<string, ReadonlyArray<string>>> = Object.freeze({
   'connector-registry': ['instanceId', 'scope'],
+  'connector-service': ['instanceId', 'scope', 'action', 'id', 'commandId', 'expectedRevision', 'settings', 'grants', 'items', 'loginId'],
   'connector-save': ['instanceId', 'scope', 'commandId', 'provider', 'expectedRevision', 'clientId', 'clientSecret', 'repositoryAccess'],
   'connector-auth': ['instanceId', 'scope', 'action', 'provider', 'loginId', 'commandId', 'expectedRevision'],
   'connector-import': ['instanceId', 'scope', 'commandId', 'provider', 'expectedRevision', 'pendingId', 'sourceRef', 'credentialId'],
-  'mailbox-account': ['instanceId', 'scope', 'action', 'commandId', 'accountId', 'expectedRevision', 'account', 'password'],
-  'mailbox-rule': ['instanceId', 'scope', 'action', 'commandId', 'accountId', 'ruleId', 'expectedRevision', 'rule'],
-  'mailbox-reply': ['instanceId', 'scope', 'action', 'commandId', 'accountId', 'messageKey', 'text'],
+  'mailbox-account': ['instanceId', 'scope', 'action', 'commandId', 'accountId', 'expectedRevision', 'account', 'password', 'email', 'loginId'],
+  'mailbox-rule': ['instanceId', 'scope', 'action', 'commandId', 'accountId', 'ruleId', 'expectedRevision', 'rule', 'recipient'],
+  'mailbox-reply': ['instanceId', 'scope', 'action', 'commandId', 'accountId', 'messageKey', 'text', 'workItemIds', 'requestId', 'fields', 'rule'],
 })
 
 export type ConnectorProvider = 'github' | 'feishu'
@@ -38,6 +39,8 @@ export interface ConnectorView {
 export interface MailboxAccount {
   id: string
   revision: number
+  disabled?: boolean
+  auth?: 'google'
   label: string
   email: string
   username: string

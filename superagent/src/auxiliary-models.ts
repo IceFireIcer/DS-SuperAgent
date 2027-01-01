@@ -7,6 +7,7 @@ import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier, type RecordKind } from './model.js'
 import type { SessionTokenUsage } from './native-sessions.js'
 import { classifyProviderError } from './product-providers.js'
+import { providerGate } from './provider-gate.js'
 import type { ProductAuxiliaryUsage } from './product-usage.js'
 import type { AsyncTx, Storage } from './storage.js'
 
@@ -51,7 +52,7 @@ export interface AuxiliaryAccess {
   expectedRoute?: string
   allowForward: boolean
   /** Recheck the source or Session grant using this transaction, including the exact destination. */
-  canForward: (tx: AsyncTx, target: AuxiliaryTarget) => boolean | Promise<boolean>
+  canForward: (tx: AsyncTx, target: AuxiliaryTarget, phase?: 'response') => boolean | Promise<boolean>
 }
 
 export type PinnedAuxiliaryAccess = AuxiliaryAccess & { expectedRevision: number; expectedRoute: string }
@@ -163,6 +164,7 @@ export class AuxiliaryModels {
     }
     const parts: unknown[] = [provider, model, entry?.defaultBaseURL, profile]
     if (nonce) parts.push(entry?.settingsNs, entry?.settingsPath, nonce)
+    if (entry?.baseURLEnv?.length) parts.push(entry.baseURLEnv.map(name => [name, process.env[name] ?? null]))
     return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
   }
 
@@ -407,13 +409,14 @@ export class AuxiliaryModels {
         await this.authorize(pinned)
       }
     })
-    await this.transaction(tx => this.verify(tx, target, 'checkedRoute'))
+    await this.authorize({ ...pinned, canForward: (tx, destination) => pinned.canForward(tx, destination, 'response') })
     checkSignal(deadline)
     return { ...target, ...result }
   }
 
   private async generate({ target, nonce }: Binding, prepared: PreparedLlmCall, text: string, signal: AbortSignal, work: Attribution,
     durationMs: number, beforeDispatch: () => Promise<unknown>) {
+    using slot = await providerGate(this.context).admit({ provider: target.provider, signal })
     checkSignal(signal)
     const callId = randomUUID()
     const at = Date.now()
@@ -436,7 +439,8 @@ export class AuxiliaryModels {
     let complete = false
     let failure: unknown
     try {
-      const response = prepared.stream({ ...prepared.config, provider, model, signal, messages: [{ role: 'user', content: [{ type: 'text', text }] }] })
+      const response = slot!.stream(() => prepared.stream({ ...prepared.config, provider, model, signal,
+        messages: [{ role: 'user', content: [{ type: 'text', text }] }] }))
       for await (const chunk of response) {
         if (chunk.type === 'usage') usage = usageOf(chunk.usage)
         if (chunk.type === 'block-end' && chunk.block.type === 'text') output += chunk.block.text

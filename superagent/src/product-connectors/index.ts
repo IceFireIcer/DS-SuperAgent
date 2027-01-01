@@ -6,8 +6,13 @@ import { CoreError } from '../model.js'
 import type { CredentialImportAdapter } from '../product-credential-imports.js'
 import { ProductCredentialVault, assertCredentialValue, type ProductCredentialRecords } from '../product-credential-vault.js'
 import type { AsyncTx, Storage } from '../storage.js'
-import { publicMailboxTransport, type MailboxTransport, type ReceivedMail } from './mail-transport.js'
+import type { ExecutionEnvironment } from '../environment.js'
+import { createMailboxTransport, mailError, type MailboxTransport, type ReceivedMail } from './mail-transport.js'
+import { googleSignIn } from './mail-google.js'
+import { PRESETS, presetOf } from './mail-presets.js'
+import { WorkerMail, type MailAuthority } from './mail-worker.js'
 import { ConnectorOAuth, verifyConnectorToken, type ConnectorBinding, type OAuthOptions } from './oauth.js'
+import { ConnectorServices } from './services.js'
 import { connectorFields as existingFields, displayText, inputId, mainScope, providerId, revision, strictFields, textValue,
   type ConnectorAuthorizationRequest, type ConnectorProvider, type ConnectorSourceBindings, type ConnectorView,
   type MailboxAccount, type MailboxMessage, type MailboxRule, type RepositoryAccess } from './protocol.js'
@@ -23,6 +28,7 @@ export interface ProductConnectorOptions {
 }
 
 export interface ProductConnectorHostOptions extends ProductConnectorOptions {
+  environments?: readonly ExecutionEnvironment[]
   storage: Storage
   instanceId: string
   records?: ProductCredentialRecords
@@ -89,15 +95,19 @@ function portOf(value: unknown) {
 }
 
 function parseAccount(raw: unknown) {
-  const value = strictFields(raw, ['label', 'email', 'username', 'incoming', 'outgoing'])
-  const incoming = strictFields(value.incoming, ['host', 'port'])
-  const outgoing = strictFields(value.outgoing, ['host', 'port', 'security'])
+  const value = strictFields(raw, ['label', 'email', 'username', 'incoming', 'outgoing', 'provider'])
   const email = emailAddress(value.email)
+  const preset = value.provider === undefined && email && !value.incoming && !value.outgoing
+    ? presetOf(email) : PRESETS.find(entry => entry.id === value.provider)
+  if (value.provider !== undefined && value.provider !== 'other' && !preset) throw mailboxMissing()
+  const incoming = preset ? preset.imap : strictFields(value.incoming, ['host', 'port'])
+  const outgoing = preset ? { ...preset.smtp, security: preset.smtp.starttls ? 'starttls' : 'tls' }
+    : strictFields(value.outgoing, ['host', 'port', 'security'])
   if (!email || outgoing.security !== 'tls' && outgoing.security !== 'starttls') {
     throw new CoreError('INVALID_INPUT', 'Enter an email address and choose TLS or STARTTLS for outgoing mail.')
   }
   const security: MailboxAccount['outgoing']['security'] = outgoing.security
-  return { label: textValue(value.label, 'the mailbox name', 100), email, username: textValue(value.username, 'the username', 254),
+  return { label: textValue(value.label ?? email, 'the mailbox name', 254), email, username: textValue(value.username ?? email, 'the username', 254),
     incoming: { host: hostField(incoming.host), port: portOf(incoming.port) },
     outgoing: { host: hostField(outgoing.host), port: portOf(outgoing.port), security } }
 }
@@ -127,10 +137,14 @@ function optionalRepositoryAccess(value: unknown): RepositoryAccess | undefined 
 }
 
 export class ProductConnectors {
+  readonly services: ConnectorServices
   private readonly oauth: ConnectorOAuth
   private readonly receipts: ChannelReceipts | undefined
   private readonly vault: ProductCredentialVault | undefined
   private readonly transport: MailboxTransport
+  private readonly google: ReturnType<typeof googleSignIn>
+  private readonly mail: WorkerMail
+  private readonly verifying = new Map<string, AbortController>()
   private readonly shutdown = new AbortController()
   private readonly mailboxOperations = new Set<string>()
   private readonly replyTargets = new Map<string, ReplyTarget>()
@@ -138,8 +152,20 @@ export class ProductConnectors {
 
   constructor(private readonly options: ProductConnectorHostOptions) {
     this.oauth = new ConnectorOAuth(options.oauth)
-    this.transport = options.mailbox ?? publicMailboxTransport
+    this.google = googleSignIn(options.oauth?.fetch)
+    this.transport = options.mailbox ?? createMailboxTransport(this.google, options.oauth?.fetch ?? fetch,
+      (account, old, next) => this.rotateGoogle(account, old, next))
     this.vault = options.records ? new ProductCredentialVault(options.records) : undefined
+    this.services = new ConnectorServices(options, this.vault)
+    this.mail = new WorkerMail(options, this.services, {
+      accounts: async tx => (await this.readStateIn(tx)).accounts.filter(item => !item.disabled).map(accountView),
+      use: (account, signal, consume) => this.track(this.withMailbox(account.id, async (live, password, deadline) => {
+        if (live.revision !== account.revision || !this.transport.use) throw mailboxMissing()
+        return this.transport.use(live, password, AbortSignal.any([signal, deadline]), consume)
+      })),
+    } satisfies MailAuthority)
+    this.services.registerTools('mail', async tx => Boolean(this.vault) && (await this.readStateIn(tx)).accounts.some(item => !item.disabled),
+      scope => this.mail.tools(scope))
     if (options.receiptAccess) {
       this.receipts = new ChannelReceipts(options.storage, options.instanceId, { ...options.receiptAccess,
         connector: (tx, provider, sourceId) => this.receiptAuthorization(tx, provider, sourceId),
@@ -154,8 +180,12 @@ export class ProductConnectors {
 
   async close() {
     this.oauth.close()
+    this.services.close()
     this.shutdown.abort()
+    this.google.close()
+    this.mail.close()
     await Promise.allSettled(this.operations)
+    await this.transport.close?.()
     this.replyTargets.clear()
   }
 
@@ -181,11 +211,13 @@ export class ProductConnectors {
         const { connectors } = await this.readState()
         const items = await Promise.all((['github', 'feishu'] as const).map(provider => this.connectorView(provider, connectors[provider])))
         const login = this.oauth.current()
-        return { items: remote ? items.map(item => ({ ...item, clientId: null, hasClientSecret: false, redirectUri: null, repository: null })) : items,
+        return { catalog: await this.services.catalog(remote),
+          items: remote ? items.map(item => ({ ...item, clientId: null, hasClientSecret: false, redirectUri: null, repository: null })) : items,
           canStoreCredentials: !remote && Boolean(this.vault), canImport: !remote && Boolean(this.vault && this.options.importAdapter),
           login: remote && login ? { loginId: login.loginId, state: login.state } : login, ...(remote ? { readOnly: true } : {}) }
       }
       case 'connector-save': return this.saveConnector(payload)
+      case 'connector-service': return this.services.dispatch(payload)
       case 'connector-auth': return this.authorizeConnector(payload, remote)
       case 'connector-import': return this.importConnector(payload)
       case 'mailbox-account': return this.mailboxAccount(payload, remote)
@@ -284,7 +316,7 @@ export class ProductConnectors {
   }
 
   private async change<Result>(input: Record<string, unknown>, fingerprint: string, secret: string | undefined,
-    apply: (state: ConnectorState, key: string) => Promise<{ result: Result; secretReference?: string; cleanup?: (string | null)[] }>) {
+    apply: (state: ConnectorState, key: string, tx: AsyncTx) => Promise<{ result: Result; secretReference?: string; cleanup?: (string | null)[] }>) {
     const commandId = inputId(input.commandId, 'commandId')
     const outcome = await commandTransaction(this.options.storage, this.options.instanceId, async tx => {
       const existing = await tx.get<CommandReceipt<Result>>(commandKind, commandId)
@@ -299,7 +331,7 @@ export class ProductConnectors {
       }
       this.shutdown.signal.throwIfAborted()
       const state = await tx.get<ConnectorState>(stateKind, stateId) ?? emptyState()
-      const updated = await apply(state, `connector:${digest(commandId)}`)
+      const updated = await apply(state, `connector:${digest(commandId)}`, tx)
       await this.storeState(tx, state)
       await tx.insert(commandKind, commandId, { fingerprint, result: updated.result,
         ...(updated.secretReference ? { secretReference: updated.secretReference } : {}) })
@@ -471,64 +503,153 @@ export class ProductConnectors {
     return result
   }
 
+  private async rotateGoogle(view: MailboxAccount, old: string, next: string) {
+    const previous = await commandTransaction(this.options.storage, this.options.instanceId, async tx => {
+      const state = await this.readStateIn(tx)
+      const account = accountOf(state, view.id)
+      if (account.disabled || account.auth !== 'google' || account.revision !== view.revision) throw fieldMismatch()
+      const current = account.reference
+      if (!await this.vaultAccess().withSecret(this.options.instanceId, current, async value => value === old)) throw fieldMismatch()
+      account.reference = await this.storeSecret(next, randomUUID())
+      await this.storeState(tx, state)
+      return current
+    })
+    await this.removeSecrets([previous])
+  }
+
   private async mailboxAccount(input: Record<string, unknown>, remote: boolean) {
     if (input.action === 'list') {
       actionFields(input, [])
       const state = await this.readState()
       return { items: remote ? state.accounts.map(account => ({ id: account.id, label: account.label, revision: account.revision }))
-        : state.accounts.map(accountView), canStoreCredentials: !remote && Boolean(this.vault), ...(remote ? { readOnly: true } : {}) }
+        : state.accounts.map(accountView), canStoreCredentials: !remote && Boolean(this.vault), ...(remote ? { readOnly: true } : {}),
+        ...(!remote && this.google.ready() && this.vault ? { google: true } : {}) }
+    }
+    if (input.action === 'google') {
+      actionFields(input, ['email', 'expectedRevision', 'accountId'])
+      this.vaultAccess()
+      const email = input.email ? emailAddress(input.email)?.toLowerCase() : ''
+      if (email === undefined || !this.google.ready()) throw new CoreError('INVALID_INPUT', 'Check the Gmail address and Google sign-in settings.')
+      const expectedRevision = revision(input.expectedRevision)
+      const current = input.accountId ? accountOf(await this.readState(), inputId(input.accountId, 'accountId')) : undefined
+      if (current && current.email.toLowerCase() !== email || expectedRevision !== (current?.revision ?? 0)) throw fieldMismatch()
+      try {
+        return await this.google.start(email, async (address, grant, signal) => {
+          const account = parseAccount({ email: address, provider: 'gmail', label: current?.label ?? address })
+          await this.saveMailbox({ commandId: randomUUID(), expectedRevision, accountId: current?.id }, account, grant, signal)
+        })
+      } catch { throw new CoreError('CONNECTOR_OAUTH_FAILED', 'Google sign-in could not start.') }
+    }
+    if (input.action === 'google-status' || input.action === 'google-cancel') {
+      actionFields(input, ['loginId'])
+      return { state: this.google.status(inputId(input.loginId, 'loginId'), input.action === 'google-cancel') }
+    }
+    if (input.action === 'cancel') {
+      actionFields(input, ['commandId'])
+      const pending = this.verifying.get(inputId(input.commandId, 'commandId'))
+      pending?.abort()
+      return { cancelled: Boolean(pending) }
     }
     if (input.action === 'check') {
       actionFields(input, ['accountId'])
       const accountId = inputId(input.accountId, 'accountId')
       return this.withMailbox(accountId, async (account, password, signal) => {
+        await this.transport.disconnect?.(accountId)
         await this.transport.verify(account, password, signal)
         return { verified: true }
       })
     }
-    if (input.action === 'remove') {
+    const action = input.action
+    if (action === 'remove' || action === 'enable' || action === 'disable') {
       actionFields(input, ['commandId', 'accountId', 'expectedRevision'])
       const accountId = inputId(input.accountId, 'accountId')
       const expected = revision(input.expectedRevision)
-      return this.change(input, digest(['mailbox-remove', accountId, expected]), undefined, async state => {
-        const account = accountOf(state, accountId)
-        this.assertMailboxIdle(accountId)
-        if (account.revision !== expected) throw fieldMismatch()
-        state.accounts = state.accounts.filter(item => item.id !== accountId)
-        state.rules = state.rules.filter(rule => rule.accountId !== accountId)
-        return { result: { id: accountId, removed: true }, cleanup: [account.reference] }
-      })
+      const result = await this.change<{ id: string; removed: boolean } | MailboxAccount>(input,
+        digest(['mailbox-' + action, accountId, expected]), undefined, async (state, _key, tx) => {
+          const account = accountOf(state, accountId)
+          this.assertMailboxIdle(accountId)
+          if (account.revision !== expected) throw fieldMismatch()
+          this.google.disconnect(account.email.toLowerCase())
+          await this.mail.invalidateIn(tx, account.id, action === 'enable')
+          if (action !== 'remove') {
+            if (action === 'enable') await this.vaultAccess().assertReference(this.options.instanceId, account.reference)
+            account.disabled = action === 'disable'
+            account.revision++
+            return { result: accountView(account) }
+          }
+          state.accounts = state.accounts.filter(item => item.id !== accountId)
+          state.rules = state.rules.filter(rule => rule.accountId !== accountId)
+          return { result: { id: accountId, removed: true }, cleanup: [account.reference] }
+        })
+      await this.transport.disconnect?.(accountId)
+      return result
     }
-    if (input.action !== 'save') throw new CoreError('INVALID_INPUT', 'Choose a mailbox account action.')
+    if (action !== 'save') throw new CoreError('INVALID_INPUT', 'Choose a mailbox account action.')
     actionFields(input, ['commandId', 'accountId', 'expectedRevision', 'account', 'password'])
-    const accountId = input.accountId === undefined ? null : inputId(input.accountId, 'accountId')
-    const expected = revision(input.expectedRevision)
-    const account = parseAccount(input.account)
     const password = input.password
     if (password !== undefined) assertCredentialValue(password)
-    return this.change(input, digest(['mailbox-save', accountId, expected, account, password !== undefined]), password, async (state, key) => {
-      const current = accountId ? accountOf(state, accountId) : null
-      if (accountId) this.assertMailboxIdle(accountId)
-      if (expected !== (current?.revision ?? 0)) throw fieldMismatch()
-      if (!current && state.accounts.length >= 20) throw new CoreError('MAILBOX_LIMIT', 'Remove a mailbox before adding another one.')
-      if (password === undefined && (!current || digest({ ...account, label: current.label }) !== digest({
-        label: current.label, email: current.email, username: current.username, incoming: current.incoming, outgoing: current.outgoing,
-      }))) throw new CoreError('INVALID_INPUT', 'Enter the mailbox password for these server settings.')
-      const reference = password === undefined ? current!.reference : await this.storeSecret(password, key)
-      const updated: StoredAccount = { ...account, id: accountId ?? randomUUID(), revision: expected + 1, reference }
-      state.accounts = [...state.accounts.filter(item => item.id !== accountId), updated]
-      return { result: accountView(updated), ...(password === undefined ? {} : { secretReference: reference, cleanup: [current?.reference ?? null] }) }
-    })
+    return this.saveMailbox(input, parseAccount(input.account), password)
+  }
+
+  private async saveMailbox(input: Record<string, unknown>, account: ReturnType<typeof parseAccount>, password?: string, google?: AbortSignal) {
+    this.vaultAccess()
+    const commandId = inputId(input.commandId, 'commandId')
+    const accountId = input.accountId === undefined ? null : inputId(input.accountId, 'accountId')
+    const expected = revision(input.expectedRevision)
+    const fingerprint = digest(['mailbox-save', accountId, expected, account, password !== undefined, ...(google ? ['google'] : [])])
+    const previous = await this.options.storage.transaction(this.options.instanceId, tx => tx.get<CommandReceipt<MailboxAccount>>(commandKind, commandId))
+    const candidate: MailboxAccount = { ...account, id: randomUUID(), revision: expected + 1, ...(google ? { auth: 'google' } : {}) }
+    const controller = new AbortController()
+    if (this.verifying.has(commandId)) throw new CoreError('MAILBOX_BUSY', 'Wait for the current mailbox operation to finish.')
+    const signal = AbortSignal.any([this.shutdown.signal, controller.signal, AbortSignal.timeout(20_000), ...(google ? [google] : [])])
+    let keepSession = false
+    try {
+      if (password !== undefined && !previous) {
+        this.verifying.set(commandId, controller)
+        try {
+          await this.transport.verify(candidate, password, signal)
+          signal.throwIfAborted()
+        } catch (error) { throw mailError(error) }
+        finally { this.verifying.delete(commandId) }
+      }
+      const saved = await this.change(input, fingerprint, password, async (state, key, tx) => {
+        const current = accountId ? accountOf(state, accountId) : null
+        if (accountId) this.assertMailboxIdle(accountId)
+        if (expected !== (current?.revision ?? 0)) throw fieldMismatch()
+        if (!current && state.accounts.length >= 20) throw new CoreError('MAILBOX_LIMIT', 'Remove a mailbox before adding another one.')
+        if (state.accounts.some(item => item.id !== accountId && item.email.toLowerCase() === account.email.toLowerCase())) throw fieldMismatch()
+        if (password === undefined && (!current || digest({ ...account, label: current.label }) !== digest({
+          label: current.label, email: current.email, username: current.username, incoming: current.incoming, outgoing: current.outgoing,
+        }))) throw new CoreError('INVALID_INPUT', 'Enter the mailbox password for these server settings.')
+        if (password !== undefined) await this.mail.invalidateIn(tx, accountId)
+        const reference = password === undefined ? current!.reference : await this.storeSecret(password, key, signal)
+        const updated: StoredAccount = { ...candidate, id: accountId ?? candidate.id, reference,
+          ...(password === undefined && current?.auth ? { auth: current.auth } : {}), ...(current?.disabled ? { disabled: true } : {}) }
+        state.accounts = [...state.accounts.filter(item => item.id !== accountId), updated]
+        return { result: accountView(updated), ...(password === undefined ? {} : { secretReference: reference, cleanup: [current?.reference ?? null] }) }
+      })
+      keepSession = saved.id === candidate.id
+      if (accountId && !previous) await this.transport.disconnect?.(accountId)
+      return saved
+    } finally {
+      if (!keepSession && password !== undefined && !previous) await this.transport.disconnect?.(candidate.id)
+    }
   }
 
   private async mailboxRule(input: Record<string, unknown>, remote: boolean) {
     const accountId = inputId(input.accountId, 'accountId')
+    if (input.action === 'revoke') {
+      actionFields(input, ['accountId', 'expectedRevision', 'ruleId', 'recipient'])
+      return this.mail.revoke(accountId, revision(input.expectedRevision), inputId(input.ruleId, 'ruleId'), input.recipient)
+    }
     if (input.action === 'list') {
       actionFields(input, ['accountId'])
       const state = await this.readState()
       accountOf(state, accountId)
       const items = state.rules.filter(rule => rule.accountId === accountId)
-      return { items: remote ? items.map(({ id, label, revision, enabled }) => ({ id, label, revision, enabled })) : items }
+      const sending = remote ? [] : await this.mail.rules(accountId)
+      return { items: remote ? items.map(({ id, label, revision, enabled }) => ({ id, label, revision, enabled })) : items,
+        ...(sending.length ? { sending } : {}) }
     }
     const action = input.action
     if (action !== 'remove' && action !== 'save') throw new CoreError('INVALID_INPUT', 'Choose a mailbox rule action.')
@@ -568,14 +689,14 @@ export class ProductConnectors {
 
   private async useMailbox<Result>(account: StoredAccount,
     operation: (account: MailboxAccount, password: string, signal: AbortSignal) => Promise<Result>) {
+    if (account.disabled) throw mailboxMissing()
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(30_000)])
     const result = await this.vaultAccess().withSecret(this.options.instanceId, account.reference, async password => {
       try {
         signal.throwIfAborted()
         return { value: await operation(accountView(account), password, signal) }
       } catch (error) {
-        return { failure: error instanceof CoreError && error.code === 'MAILBOX_HOST_DENIED' ? error
-          : new CoreError('MAILBOX_CONNECTION_FAILED', 'The mail server did not respond successfully. Check the server settings and credentials.') }
+        return { failure: error instanceof CoreError ? error : mailError(error) }
       }
     })
     if (result.failure) throw result.failure
@@ -583,6 +704,14 @@ export class ProductConnectors {
   }
 
   private async mailboxReply(input: Record<string, unknown>) {
+    if (input.action === 'requests') {
+      actionFields(input, ['workItemIds'])
+      return this.mail.pending(input.workItemIds)
+    }
+    if (input.action === 'confirm' || input.action === 'discard') {
+      actionFields(input, ['requestId', 'fields', 'rule'])
+      return this.mail.answer(inputId(input.requestId, 'requestId'), input.action, input.fields, input.rule)
+    }
     const accountId = inputId(input.accountId, 'accountId')
     if (input.action === 'inbox') {
       actionFields(input, ['accountId'])

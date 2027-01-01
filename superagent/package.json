@@ -1,6 +1,6 @@
 {
   "name": "ds-superagent",
-  "version": "1.8.2",
+  "version": "1.9.0",
   "type": "module",
   "main": "./dist/index.js",
   "description": "DS SuperAgent (ds-superagent): production engine, DSH host and product client",
@@ -25,7 +25,7 @@
   },
   "license": "Apache-2.0",
   "engines": {
-    "node": "^24.22.3 || >=26.13.1"
+    "node": "^24.22.3 || 25.x || >=26.13.1"
   },
   "exports": {
     ".": {
@@ -142,6 +142,7 @@
     "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
     "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
     "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-experimental-worktree": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.1",
     "@deepseek-ai/dsh-scope": "0.3.0-rc.1",
@@ -185,6 +186,7 @@
     "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
     "@deepseek-ai/dsh-attachment-local": "0.3.0-rc.1",
     "@deepseek-ai/dsh-credentials-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-experimental-worktree": "0.3.0-rc.1",
     "@deepseek-ai/dsh-fs": "0.3.0-rc.1",
     "@deepseek-ai/dsh-fs-local": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.1",

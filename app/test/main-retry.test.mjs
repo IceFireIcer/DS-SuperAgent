@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
-import { productReady, startApp, startEmptyUpdateFeed, startupView, trayQuit, waitFor, window } from './helpers/app-harness.mjs'
+import { productReady, startApp, startEmptyUpdateFeed, startupView, trayMenu, trayQuit, waitFor, window } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
 
 await installHooks()
@@ -88,8 +88,34 @@ test('the same visible Main window recovers from Host and page failures and igno
   assert.equal(state.quits, 0, 'the app goes on')
 })
 
+test('tray replay returns focus to the same workbench without another Host or navigation', async () => {
+  const main = window()
+  const starts = hostState.starts
+  const loads = main.loaded.length
+  const shown = main.shown
+  main.webContents.focused = false
+  const replay = trayMenu().find(item => item.label === 'Replay startup animation')
+  assert.equal(replay.enabled, true)
+  replay.click()
+  const overlay = startupView()
+  assert.match(readStartup(), /data-motion="manual".*data-clip="intro"/u)
+  const completed = Promise.withResolvers()
+  overlay.webContents.executeJavaScript = async code => code.includes('.wait()') ? completed.promise : false
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(startupView(), overlay)
+  completed.resolve(false)
+  await waitFor(productReady, 'finish the requested replay')
+  assert.equal(overlay.webContents.isDestroyed(), true)
+  assert.equal(main.webContents.focused, true)
+  assert.equal(main.webContents.throttled, true)
+  assert.equal(main.loaded.length, loads)
+  assert.equal(hostState.starts, starts)
+  assert.equal(main.shown, shown + 1)
+})
+
 test('quitting during a retry discards late success and failure callbacks', async () => {
   const main = window()
+  const shown = main.shown
   hostState.die(new Error('Host disconnected'))
   await waitFor(() => readStartup().includes('Host disconnected'), 'offer recovery')
   const start = startupView()
@@ -107,6 +133,6 @@ test('quitting during a retry discards late success and failure callbacks', asyn
   assert.equal(start.webContents.isDestroyed(), true)
   assert.equal(startupView(), undefined)
   assert.equal(state.windows.length, 1)
-  assert.equal(main.shown, 1)
+  assert.equal(main.shown, shown)
   assert.equal(hostState.starts, 6)
 })

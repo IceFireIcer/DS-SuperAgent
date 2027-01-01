@@ -33,8 +33,17 @@ function graphRows(items, graph, instanceId) {
         && (!branch.worker || branch.worker.generation === item.generation)
         && (!branch.result || branch.result.reportId === item.reportId)
     })
-  const rows = items.map((item, index) => ({ item, facts: current ? graph.branches[index] : undefined }))
-  const byId = new Map(rows.map(row => [row.item.id, row]))
+  const input = items.map((item, index) => ({ item, facts: current ? graph.branches[index] : undefined }))
+  const byId = new Map(input.map(row => [row.item.id, row]))
+  const rows = []
+  const visited = new Set()
+  function visit(row) {
+    if (!row || visited.has(row.item.id)) return
+    visited.add(row.item.id)
+    for (const edge of row.facts?.plan?.links ?? row.facts?.dependencies ?? []) visit(byId.get(edge.workItemId))
+    rows.push(row)
+  }
+  input.forEach(visit)
   const briefs = new Map()
   for (const row of rows) {
     const key = row.item.workBriefId ?? row.item.id
@@ -93,6 +102,34 @@ function Dependency({ link, source, item, actions }) {
       h('small', null, t('Required report · {id}', { id: link.requiredReportId }))) : null)
 }
 
+const blockers = {
+  'verification-pending': 'Waiting for same-version verification', 'verification-failed': 'Verification failed',
+  'artifact-missing': 'Required file missing', 'artifact-changed': 'Required file changed',
+  'artifact-unavailable': 'Required file unavailable', 'dependency-changed': 'Version changed · review this branch',
+  'dependency-pending': 'Waiting for the required result', 'plan-decision-pending': 'Waiting for a decision',
+  'interface-changed': 'Interface changed', 'operation-unconfirmed': 'Operation unconfirmed',
+}
+const decisions = { retain: 'Result retained', pause: 'Branch paused', recheck: 'Recheck required', reassign: 'Reassigned' }
+
+export function PlanEvidence({ plan, item, position, locate }) {
+  return h('div', { className: 'bt-plan-evidence', 'data-plan-revision': plan.revision },
+    plan.impact ? h('small', null, t('Plan v{version}', { version: plan.revision }), ' · ', t(decisions[plan.impact.action])) : null,
+    plan.blocked ? h('small', { 'data-blocker': plan.blocked }, t(blockers[plan.blocked] ?? 'A prerequisite is unavailable')) : null,
+    plan.links?.map(link => h('div', { key: JSON.stringify([link.workItemId, link.artifact]),
+      className: 'bt-graph-link', 'data-dependency': link.status, 'data-condition': link.condition },
+    h('button', { type: 'button', className: 'bt-graph-jump', 'data-prerequisite': link.workItemId,
+      onClick: () => locate ? locate(link.workItemId) : position.locateUpstream(link.workItemId, item.id) }, workTitle(link)),
+    edge('dependency', 'Prerequisite for'), h('span', null, link.artifact),
+    h('span', { className: 'bt-graph-impact', title: link.sha256 },
+      t('Requires v{required} · current v{current}', { required: link.requiredVersion, current: link.currentVersion }), ' · ',
+      t(link.condition === 'verified' ? 'Must pass verification' : 'Must be readable'), ' · ',
+      t(link.passed ? 'Verification passed' : link.available ? 'File available' : link.reported ? 'Report received' : 'Awaiting report'),
+      ' · ', t(impact[link.status] ?? impact.unverified)))),
+    plan.references?.map((entry, index) => h('small', { key: index, 'data-relation': entry.mode },
+      t(entry.mode === 'reference' ? 'Reference only' : 'Interface subscription'), ' · ',
+      t({ project: 'Project', memory: 'Memory', work: 'Work' }[entry.kind]))))
+}
+
 function SourceLinks({ item, facts, open }) {
   if (!item.ticketId || !open || !Number.isSafeInteger(facts?.sourceEventCount) || facts.sourceEventCount < 0
     || !Array.isArray(facts.sourceEvents)) return null
@@ -134,6 +171,7 @@ function Branch({ row, byId, actions, selected }) {
     facts?.worker ? edge('delegation', 'Assigned to') : null,
     facts?.worker ? roleNode('worker', row, actions) : null),
   facts?.dependencies?.map(link => h(Dependency, { key: link.ticketId, link, source: byId.get(link.workItemId)?.item, item, actions })),
+  facts?.plan ? h(PlanEvidence, { plan: facts.plan, item, locate: id => actions.locate(id, item.id) }) : null,
   facts?.subscriptions?.map(thread => h('div', { key: thread, className: 'bt-graph-link' },
     h('span', { title: thread }, readableLabel(thread) || t('Source')), edge('subscription', 'Direct subscription'),
     h('span', { title: ticketId }, t('Ticket')))),
@@ -223,9 +261,15 @@ export function WorkGraph({ items, graph, instanceId, position, details, onOpenR
   const toggle = (key, open) => setExpanded(previous => new Map(previous).set(key, open))
   const actions = {
     toggle,
-    locate(id) {
+    locate(id, from) {
       const group = groups.find(entry => entry.rows.some(row => row.item.id === id))
-      if (!group) return
+      if (!group) {
+        if (from) {
+          exit(false)
+          position.locateUpstream(id, from)
+        }
+        return
+      }
       toggle(group.key, true)
       details.selected.set(id)
       setFocus(id)
@@ -253,7 +297,18 @@ export function WorkGraph({ items, graph, instanceId, position, details, onOpenR
       onOpenRole(card)
     }),
   }
-  return h(dialog ? 'dialog' : 'section', { ref: frame, className: 'bt-work-graph', 'data-ordered': ordered,
+  function move(event) {
+    if (!event.target.matches('.bt-graph-work') || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+    const nodes = [...frame.current.querySelectorAll('.bt-graph-work')]
+    const index = nodes.indexOf(event.target)
+    const target = { ArrowDown: index + 1, ArrowRight: index + 1, ArrowUp: index - 1, ArrowLeft: index - 1,
+      Home: 0, End: nodes.length - 1 }[event.key]
+    if (!nodes[target]) return
+    event.preventDefault()
+    event.stopPropagation()
+    nodes[target].focus()
+  }
+  return h(dialog ? 'dialog' : 'section', { ref: frame, className: 'bt-work-graph', 'data-ordered': ordered, onKeyDown: move,
     'aria-label': t('Work relationships'), onCancel: event => { event.preventDefault(); exit() } },
   h('div', { className: 'bt-graph-tools' },
     h('button', { type: 'button', className: 'bt-soft', 'aria-pressed': ordered, onClick: () => setOrdered(!ordered) }, t('Ordered list')),

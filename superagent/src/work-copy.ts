@@ -86,7 +86,7 @@ function gitFailure(stdout: string, stderr: string, code: number | null) {
   return new CoreError('WORK_COPY_GIT_FAILED', `Git inspection failed${code === null ? '' : ` (${code})`}${detail ? `: ${detail}` : '.'}`)
 }
 
-function runGit(root: string, args: string[], limit: number): Promise<Buffer> {
+export function runGit(root: string, args: string[], limit: number): Promise<Buffer> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn('git', args, { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const chunks: Buffer[] = []

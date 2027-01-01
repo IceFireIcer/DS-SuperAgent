@@ -74,6 +74,7 @@ export interface Receipt {
 export interface Work {
   trigger: { workspace?: import('./product-workspaces.js').WorkspaceSnapshot; id: string; instanceId: string; source: Source; eventId: string; text: string; environmentId?: string; target?: 'local-only' | 'remote-only' | 'auto'; targetSource?: 'default' | 'ticket' | 'explicit'; capabilities?: CapabilityId[]; threadId?: string; nativeVersion?: { order: 'sequence' | 'opaque'; value: string }; nativeImages?: import('@deepseek-ai/dsh-attachment').ImageAttachmentRef[];
     expectedPairedAt?: number; pathGrants?: PathGrant[]; pathGrantVersion?: number;
+    workerNode?: import('./work-plan-options.js').WorkerNodeTarget
     proactive?: { runId: string; sourceInstanceId: string; sourceEventId: string; ruleRevision: number; maxArtifactBytes: number };
     deliveryOrigin?: { sourceEventId: string; source: Source; authorId: string; eventId: string; threadId?: string; nativeVersion: { order: 'sequence' | 'opaque'; value: string }; reference: string } }
   decision: { id: string; instanceId: string; triggerId: string; outcome: 'accept'; policyVersion: string }
@@ -97,10 +98,15 @@ export const recordKinds = [...coreRecordKinds, 'main-state', 'main-message', 'm
   'main-conversation', 'main-conversation-title', 'main-conversation-command', 'main-session-link',
   'conversation-organization', 'conversation-reading', 'conversation-organization-command', 'activity-cursor',
   'product-schedule', 'product-schedule-command', 'product-schedule-occurrence', 'product-schedule-source', 'proactive-control', 'proactive-notice', 'proactive-candidate', 'proactive-work', 'proactive-work-source',
+  'product-goal', 'product-goal-round', 'product-report', 'product-report-receipt',
   'main-turn-stop', 'main-turn-stop-command', 'main-update-command', 'main-active-command', 'main-reconcile-command',
   'main-health', 'runtime-device-health', 'main-source-handoff', 'main-source-command', 'main-source-reply', 'main-source-rollover', 'main-session-rollover',
   'work-brief', 'work-brief-command', 'work-review', 'work-adjustment', 'work-adjustment-message',
   'work-split', 'work-plan-conflict', 'work-plan-conflict-head', 'work-item', 'work-item-ticket', 'work-receipt',
+  'work-dependency-release',
+  'worktree-baseline', 'worktree-checkout', 'work-integration', 'work-verification', 'work-joint',
+  'work-plan-command', 'work-plan-revision',
+  'work-template', 'work-template-version', 'work-template-command',
   'work-ticket', 'work-router-binding', 'work-router-turn', 'work-router-state', 'work-router-handoff', 'work-follow-up', 'work-follow-up-command', 'work-update', 'work-update-head',
   'work-attention-answer', 'work-outcome', 'instance-directory', 'instance-directory-command', 'product-directory',
   'project-index',
@@ -115,9 +121,12 @@ export const recordKinds = [...coreRecordKinds, 'main-state', 'main-message', 'm
     'browser-import', 'browser-import-command', 'browser-import-source',
   'product-feishu-credential', 'product-feishu-credential-command', 'product-github-credential', 'product-github-credential-command',
   'product-mcp-selection', 'product-mcp-command', 'worker-mcp-call', 'worker-mcp-block', 'worker-mcp-denial',
+  'connector-services', 'connector-service-command',
   'role-preset', 'role-preset-version', 'role-preset-image', 'role-preset-command', 'role-preset-preview',
+  'worker-profile', 'worker-profile-version', 'worker-profile-command', 'worker-profile-selection', 'worker-model-routing',
+  'worker-node', 'worker-node-command', 'worker-node-run', 'worker-node-event', 'worker-node-session',
   'role-preset-import', 'role-preset-review', 'role-preset-source', 'role-preset-application', 'supervisor-run', 'supervisor-cursor-key',
-  'product-memory', 'product-memory-command', 'product-memory-access', 'product-memory-proposal',
+  'product-memory', 'product-memory-command', 'product-memory-access', 'product-memory-proposal', 'external-memory-grant',
   'product-memory-import', 'product-memory-import-item', 'product-memory-import-source', 'product-credential-import',
   'product-credential-import-command', 'main-work-direction', 'capability-definition', 'capability-command', 'capability-turn',
   'product-im-account', 'im-main-address', 'product-connectors-state', 'product-connectors-command', 'product-mailbox-reply',

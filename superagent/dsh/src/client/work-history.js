@@ -105,8 +105,8 @@ export function useWorkHistory({ enabled, instanceId, scopeKey, rows, page, call
   }
   const items = snapshot?.selection ?? rows?.map(address)
   const available = Boolean(items?.length && items.length <= 50 && items.every(item => item.workItemId && item.mainId && item.workBriefId && item.conversationId))
-  async function load() {
-    const at = new Date(time).getTime()
+  async function load(checkpoint) {
+    const at = checkpoint?.at ?? new Date(time).getTime()
     if (!Number.isSafeInteger(at) || at < 0 || at > Date.now()) { setError('Choose a recorded historical time.'); return }
     if (!available || pending || returning) return
     const request = ++serial.current
@@ -116,7 +116,8 @@ export function useWorkHistory({ enabled, instanceId, scopeKey, rows, page, call
       const result = await callbacks.current.call('work-history', { instanceId, items, at })
       if (!mounted.current || request !== serial.current) return
       if (!validSnapshot(result, instanceId, items, at)) throw new Error('Invalid historical snapshot')
-      history.set({ scopeKey, snapshot: result })
+      if (checkpoint) setTime(localTime(at))
+      history.set({ scopeKey, snapshot: result, checkpoint })
     } catch (failure) {
       if (revoke(failure) || !mounted.current || request !== serial.current) return
       setError(unavailable(failure) ? 'This Host does not provide work history.' : 'Could not load work history. Try again.')
@@ -142,7 +143,7 @@ export function useWorkHistory({ enabled, instanceId, scopeKey, rows, page, call
       setError('Could not verify current work. History remains read-only.')
     } finally { if (mounted.current && request === serial.current) setReturning(false) }
   }
-  return { enabled: Boolean(enabled && call), snapshot, time, setTime, pending, returning, error, load, returnToPresent,
+  return { enabled: Boolean(enabled && call), snapshot, checkpoint: saved?.checkpoint, time, setTime, pending, returning, error, load, returnToPresent,
     locked: Boolean(snapshot || pending || returning), newer: Boolean(snapshot && (page.position > snapshot.position || page.newer)),
     available }
 }

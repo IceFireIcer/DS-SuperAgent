@@ -3,28 +3,31 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createProductHost } from '../dist/index.js'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createProductHost, productHttpPlugin } from '../dist/index.js'
+import { createProductApi } from '../dsh/src/client/api.js'
 import { nativeContext, textResponse } from '../dev/native-mock.mjs'
 import { RemoteProductClient } from '../../app/src/remote-product-client.mjs'
 
-async function fixture(t) {
+async function fixture(t, { beforeReply, gateway = true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'r5-product-client-'))
   const workspaceRoot = await mkdtemp(join(tmpdir(), 'r5-product-client-workspace-'))
-  const native = await nativeContext(join(directory, 'sessions'), function* (request) {
+  const native = await nativeContext(join(directory, 'sessions'), async function* (request) {
     if (request.model !== 'main') throw new Error('Only Main may answer the client.')
+    await beforeReply?.()
     yield* textResponse('The same Main is here.')
   })
   const product = await createProductHost(native, {
     databasePath: join(directory, 'business.sqlite'), instanceId: 'personal', workspaceRoot,
     main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' },
-    worker: { provider: 'mock', model: 'worker' }, clientGateway: { port: 0 },
+    worker: { provider: 'mock', model: 'worker' }, ...(gateway ? { clientGateway: { port: 0 } } : {}),
   })
   t.after(async () => {
     await product.close(); await native.fiber.dispose()
     await rm(directory, { recursive: true, force: true })
     await rm(workspaceRoot, { recursive: true, force: true })
   })
-  return { product, address: product.clientGateway.url }
+  return { native, product, address: product.clientGateway?.url }
 }
 
 async function direct(address, token, path, body) {
@@ -35,6 +38,69 @@ async function direct(address, token, path, body) {
   })
   return { status: response.status, body: await response.json() }
 }
+
+test('a new Web client recovers the same Main and receipt through /api/product with the desktop gateway off', async t => {
+  const { native, product } = await fixture(t, { gateway: false })
+  const routes = new Map()
+  native.provide('superagentProduct', product)
+  native.provide('connection', { fetch: { register(route) {
+    routes.set(route.path, route)
+    return () => routes.delete(route.path)
+  } } })
+  native.provide('connection.authentication', {})
+  await native.plugin(productHttpPlugin)
+  const openPage = () => createProductApi({ fetch: async (url, options) => {
+    const request = new Request(new URL(url, 'http://fixture/'), options)
+    assert.equal(request.credentials, 'same-origin')
+    return routes.get(new URL(request.url).pathname).fetch(request)
+  } }).productCall
+  const web = openPage()
+  const { instanceId, mainId } = await web('open')
+  assert.equal(instanceId, 'personal')
+  assert.deepEqual(await web('client-gateway-status', { instanceId }), { instanceId, enabled: false })
+  const command = { instanceId, commandId: 'page-reload', text: 'Keep this Web conversation.' }
+  const receipt = await web('send', command)
+  const reconnected = openPage()
+  assert.equal((await reconnected('open')).mainId, mainId)
+  assert.equal((await reconnected('send', command)).messageId, receipt.messageId)
+  const { messages } = await reconnected('history', { instanceId })
+  assert.equal(messages[0].id, receipt.messageId)
+  assert.deepEqual(messages.map(message => message.text), [command.text, 'The same Main is here.'])
+})
+
+test('the Host completes an admitted turn while the desktop is disconnected', { timeout: 30000 }, async t => {
+  const started = Promise.withResolvers()
+  const proceed = Promise.withResolvers()
+  const { product, address } = await fixture(t, { beforeReply() { started.resolve(); return proceed.promise } })
+  const instanceId = 'personal'
+  assert.deepEqual(await product.dispatch('client-gateway-status', { instanceId }), {
+    instanceId, enabled: true, addressType: 'loopback', url: address, secure: false,
+  })
+  const enrollment = await product.dispatch('client-enroll', { instanceId, commandId: 'laptop', label: 'Laptop', capabilities: ['read', 'command'] })
+  const desktop = new RemoteProductClient()
+  const connection = { instanceId, address, credential: enrollment.token }
+  const initial = await desktop.connect(connection)
+  assert.equal((await direct(address, enrollment.token, 'product/client-gateway-status', { instanceId })).status, 404)
+  assert.equal(initial.binding.mainId, (await product.dispatch('open')).mainId)
+  const command = { instanceId, commandId: 'away', text: 'Finish while I am away.', waitFor: 'accepted' }
+  let accepted
+  try {
+    accepted = await desktop.call('send', command)
+    await started.promise
+    assert.equal(desktop.disconnect().connected, false)
+  } finally { proceed.resolve() }
+  const messages = async () => (await product.dispatch('history', { instanceId })).messages
+  for (let retry = 0; retry < 200 && !(await messages()).some(row => row.role === 'main' && row.status === 'completed'); retry++) await delay(50)
+  const history = await messages()
+  assert.equal(history.find(row => row.id === accepted.messageId).source.clientId, initial.client.id)
+  assert.equal(history.at(-1).text, 'The same Main is here.')
+  const reconnected = await desktop.connect(connection)
+  assert.equal(reconnected.client.id, initial.client.id)
+  assert.equal(reconnected.binding.mainId, initial.binding.mainId)
+  assert.deepEqual(reconnected.history.messages.map(row => row.id), history.map(row => row.id))
+  assert.equal((await desktop.call('send', command)).messageId, accepted.messageId)
+  assert.equal((await messages()).length, 2)
+})
 
 test('an authorized desktop reconnects to the same Main and catches up without replaying commands', { timeout: 60000 }, async t => {
   const { product, address } = await fixture(t)

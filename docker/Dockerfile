@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # Build: installs dsh and packs the one product package, then initializes a
-# template DSH_HOME that the entrypoint copies into /data
-# on first start. Build context is the repository root:
+# Web profile for initial installs and offline upgrades. Build context is
+# the repository root:
 #   docker build -f docker/Dockerfile -t ds-superagent:local .
 FROM node:24-bookworm-slim AS build
 
@@ -25,13 +25,16 @@ RUN cd /src/superagent \
 
 # pnpm 11 refuses lifecycle scripts until the exact dependency identities are
 # allowed. These are the native runtime dependencies required by the package.
-RUN DSH_HOME=/opt/dsh-template dsh plugin --profile web list \
+# Keep the profile at the same depth as /data so the pnpm file: reference
+# still resolves to /opt/ds-superagent.tgz after installation.
+RUN DSH_HOME=/dsh-template dsh plugin --profile web list \
     && printf '\nallowBuilds:\n  "@deepseek-ai/dsh-subprocess-local@%s": true\n  "koffi@3.1.1": true\n  "node-pty@1.2.0-beta.15": true\n' "$DSH_VERSION" \
-        >> /opt/dsh-template/profiles/web/pnpm-workspace.yaml
+        >> /dsh-template/profiles/web/pnpm-workspace.yaml
 RUN cd /src/superagent \
     && npm pack --pack-destination /tmp \
-    && mv /tmp/ds-superagent-*.tgz /tmp/ds-superagent.tgz \
-    && DSH_HOME=/opt/dsh-template dsh plugin --profile web add /tmp/ds-superagent.tgz
+    && mv /tmp/ds-superagent-*.tgz /opt/ds-superagent.tgz \
+    && DSH_HOME=/dsh-template dsh plugin --profile web add /opt/ds-superagent.tgz \
+    && chmod -R a+rX /dsh-template/profiles/web
 
 FROM node:24-bookworm-slim
 
@@ -44,7 +47,8 @@ RUN apt-get update \
     && corepack enable
 
 COPY --from=build /usr/local/ /usr/local/
-COPY --from=build /opt/dsh-template /opt/dsh-template
+COPY --from=build /dsh-template/profiles/web /opt/dsh-template/profiles/web
+COPY --from=build /opt/ds-superagent.tgz /opt/ds-superagent.tgz
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/docker.patch.yml /opt/ds-superagent/docker.patch.yml
 

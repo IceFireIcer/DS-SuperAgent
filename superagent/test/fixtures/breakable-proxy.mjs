@@ -11,6 +11,11 @@ export async function breakableProxy(endpoint) {
         const answer = []
         result.on('data', chunk => answer.push(chunk))
         result.on('end', () => {
+          if (state.dropNextResponse) {
+            state.dropNextResponse = false
+            response.destroy()
+            return
+          }
           const body = Buffer.concat(answer)
           const headers = { ...result.headers }
           delete headers['transfer-encoding']

@@ -22,7 +22,7 @@ async function removeFixture(directory) {
   await rm(target, { recursive: true, force: true })
 }
 
-export async function startPostgres(prefix = 'ds-superagent-postgres-') {
+export async function startPostgres(prefix = 'ds-superagent-postgres-', { jsonLog = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), prefix))
   const port = await freePort()
   const password = randomBytes(24).toString('hex')
@@ -48,7 +48,7 @@ export async function startPostgres(prefix = 'ds-superagent-postgres-') {
         else reject(new Error('PostgreSQL fixture startup failed.'))
       })
       void exit.then(() => { clearTimeout(timer); reject(new Error('PostgreSQL fixture owner exited before startup.')) })
-      owner.send({ type: 'start', directory, port, password })
+      owner.send({ type: 'start', directory, port, password, jsonLog })
     })
   } catch (error) {
     const cleanup = []

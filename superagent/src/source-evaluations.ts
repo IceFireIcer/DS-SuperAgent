@@ -843,20 +843,18 @@ export class SourceEvaluations {
     if (reuse) await this.storage.transaction(this.instanceId, tx => this.requireCheckedClassificationAccess(tx, evaluation, events))
     // The final authorization follows a parsed, already charged response. Keep it for a later authorized commit.
     let interrupted: CoreError | undefined
+    const canForward: AuxiliaryAccess['canForward'] = async (tx, _target, phase) => {
+      try { await this.requireClassificationAccess(tx, evaluation, events) }
+      catch (error) {
+        if (phase !== 'response' || !(error instanceof CoreError) || !classificationInterrupted(error.code)) throw error
+        interrupted = error
+      }
+      return true
+    }
     const results = reuse ? saved : await classifySourceBatch({
       send: request => options.auxiliary.send(request),
-      authorize: access => options.auxiliary.authorize({ ...access, canForward: async (tx, target) => {
-        try { return await access.canForward(tx, target) }
-        catch (error) {
-          if (!(error instanceof CoreError) || !classificationInterrupted(error.code)) throw error
-          interrupted = error
-          return true
-        }
-      } }),
-    }, this.policy, events, batch, async tx => {
-      await this.requireClassificationAccess(tx, evaluation, events)
-      return true
-    }, delivered, withBudget)
+      authorize: access => options.auxiliary.authorize({ ...access, canForward: (tx, target) => canForward(tx, target, 'response') }),
+    }, this.policy, events, batch, canForward, delivered, withBudget)
     const uncertain: SourceEvent[] = []
     for (const result of results) {
       const item = evaluation.items.find(candidate => candidate.eventId === result.eventId)!

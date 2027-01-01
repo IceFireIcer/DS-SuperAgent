@@ -217,7 +217,7 @@ test('a source receiver cannot inspect or control product schedules in the same 
     assert.throws(() => receiver.listSchedules(scope), { code: 'SOURCE_NOT_AUTHORIZED' })
     assert.throws(() => receiver.getSchedule({ ...scope, ruleId: rule.ruleId }), { code: 'SOURCE_NOT_AUTHORIZED' })
     assert.throws(() => receiver.cancelSchedule({ ...scope, commandId: 'source-cancel', ruleId: rule.ruleId }), { code: 'SOURCE_NOT_AUTHORIZED' })
-    assert.throws(() => receiver.tickSchedules(rule.nextAt), { code: 'SOURCE_NOT_AUTHORIZED' })
+    await assert.rejects(receiver.tickSchedules(rule.nextAt), { code: 'SOURCE_NOT_AUTHORIZED' })
     await assert.rejects(receiver.createSchedule({ instanceId: 'personal', commandId: 'source-create', title: 'Forbidden',
       text: 'Do not run.', timezone: 'UTC', when: { kind: 'at', at: Date.now() + 60_000 }, target: { kind: 'main' } }),
     { code: 'SOURCE_NOT_AUTHORIZED' })

@@ -117,7 +117,7 @@ async function followUps(tx: AsyncTx, target: Target, source: DesktopSource) {
   throw new CoreError('WORK_FOLLOW_UP_BUDGET', 'The Main follow-up list exceeds its 1000-record budget.')
 }
 
-async function followUpEntry(tx: AsyncTx, note: MainWorkFollowUp, assignment?: Assignment) {
+async function followUpEntry(tx: AsyncTx, note: MainWorkFollowUp, assignment?: Assignment, remote = false) {
   const input = note.inputId ? await tx.get<WorkInput>('work-input', note.inputId) : undefined
   const owner = note.ownershipId ? await tx.get<WorkOwnership>('work-ownership', note.ownershipId) : undefined
   const linked = (row: WorkInput | WorkOwnership) => row.ticketId === note.ticketId && row.instanceId === tx.instanceId
@@ -126,6 +126,9 @@ async function followUpEntry(tx: AsyncTx, note: MainWorkFollowUp, assignment?: A
   const claim = matches ? input?.delivery : undefined
   const run = claim && await recordedRun(tx, note.ticketId, claim.assignmentId, assignment)
   const delivery = claim && run && run.sessionId === claim.sessionId ? claim : undefined
+  const first = delivery?.firstRequest
+  const observed = first && first.assignmentId === run?.id && first.sessionId === run.sessionId && first.generation === run.generation
+    && matches && first.at >= input.receivedAt ? first : undefined
   const handback = owner && owner.id === note.ownershipId && linked(owner) && owner.basis === 'main-follow-up'
     && owner.inputId === note.inputId && owner.state === 'handed-back' ? owner : undefined
   const completed = delivery?.completedAt !== undefined
@@ -133,7 +136,7 @@ async function followUpEntry(tx: AsyncTx, note: MainWorkFollowUp, assignment?: A
   if (note.attachment !== 'attached') status = note.attachment
   else if (delivery?.exhaustedAt !== undefined) status = 'expired'
   else if (handback || completed && delivery.outcome === 'handback') status = 'handed-back'
-  else if (!matches || claim && !delivery) status = 'unconfirmed'
+  else if (!matches || claim && !delivery || first && !observed) status = 'unconfirmed'
   else if (completed && delivery.outcome === 'ready') status = 'ready'
   else if (completed && delivery.outcome === 'attention') status = 'waiting'
   else if (delivery?.persistedAt !== undefined) status = 'persisted'
@@ -145,12 +148,18 @@ async function followUpEntry(tx: AsyncTx, note: MainWorkFollowUp, assignment?: A
       && intent.instanceId === tx.instanceId && intent.state === 'running' && intent.reason === 'worker-running') status = 'processing'
   }
   const reason = handback?.reason ?? note.blockedReason ?? note.reason
+  const disposition = status === 'stopped' ? 'cancelled' : status === 'unconfirmed' || status === 'expired' ? 'unconfirmed'
+    : run && assignment && (run.id !== assignment.id || run.generation !== assignment.generation) ? 'superseded'
+      : observed?.mode ?? 'pending'
   return { kind: 'follow-up' as const, id: note.id, version: note.directionVersion, createdAt: note.createdAt,
-    text: redactObservationText(note.text), status, attached: note.attachment === 'attached',
+    text: redactObservationText(note.text), status, disposition, attached: note.attachment === 'attached',
     ...(note.source?.kind === 'main-message' ? { messageId: note.source.id } : {}),
     ...(reason ? { reason: redactObservationText(reason) } : {}),
+    receivedAt: matches ? input.receivedAt : undefined,
+    ...(observed ? { firstRequest: observed } : {}), ...(delivery?.reportId ? { reportId: delivery.reportId } : {}),
+    ...(!remote && observed && delivery?.response && status === 'ready' ? { response: delivery.response } : {}),
     claimedAt: delivery?.claimedAt, sentAt: delivery?.sentAt, persistedAt: delivery?.persistedAt,
-    completedAt: delivery?.completedAt, exhaustedAt: delivery?.exhaustedAt }
+    completedAt: delivery?.completedAt, exhaustedAt: delivery?.exhaustedAt } as const
 }
 
 async function commandReceipt(tx: AsyncTx, conversationId: string, commandId: string, source: DesktopSource,
@@ -165,7 +174,7 @@ async function commandReceipt(tx: AsyncTx, conversationId: string, commandId: st
     || prior.receipt.mainId !== note.mainId || prior.receipt.workBriefId !== note.workBriefId) {
     throw new CoreError('IDENTITY_CONFLICT', 'This follow-up command belongs to another work item.')
   }
-  return followUpEntry(tx, note, assignment)
+  return followUpEntry(tx, note, assignment, clientId !== undefined)
 }
 
 // mainWorkDetail has already checked the conversation and the card in this same transaction.
@@ -199,11 +208,13 @@ export async function workDirectionIn(tx: AsyncTx, detail: Awaited<ReturnType<ty
   const remote = clientId !== undefined
   const evidence = remote ? [] : await directionEvidence(tx, ticket, assignment)
   const page = await directionPage(tx, { ticket, item, assignment, scope, remote, notes, evidence }, request.directionCursor)
-  const entries = await Promise.all(page.items.map(row => row.kind === 'follow-up' ? followUpEntry(tx, row.note, assignment) : row))
+  const entries = await Promise.all(page.items.map(row => row.kind === 'follow-up' ? followUpEntry(tx, row.note, assignment, remote) : row))
+  const counts = { 'same-turn': 0, followup: 0, cancelled: 0, superseded: 0, unconfirmed: 0, pending: 0 }
+  for (const entry of entries) if (entry.kind === 'follow-up') counts[entry.disposition]++
   const peers = remote ? [] : await directionPeers(tx, split, item, ticket, readable)
   const text = version === 1 ? item.goal : current?.text ?? page.currentPlan
   const blocked = !writable ? 'read-only' : target.blocked ?? (text ? undefined : 'unavailable')
-  return { scope, canFollowUp: !blocked, blocked, restricted: remote, entries, peers, cursor: page.cursor,
+  return { scope, canFollowUp: !blocked, blocked, restricted: remote, entries, peers, cursor: page.cursor, pageCounts: counts,
     ...(text ? { current: redactObservationText(text) } : {}), ...(receipt ? { receipt } : {}),
     ...(request.directionCommandId ? { checkedCommandId: request.directionCommandId } : {}) }
 }

@@ -1,19 +1,28 @@
 import { skillResourcePath } from './skill-resources.js'
 import type { SkillLibrary } from './skill-discovery.js'
+import type { Attentions } from './attention.js'
+import type { Assignment } from './execution.js'
+import type { MainWorkBrief, MainWorkItem } from './work-delegation.js'
+import type { WorkerProfile } from './worker-profiles.js'
+import type { ProfileResume } from './work-inputs.js'
+import type { builtinPlugins } from './builtin-plugin-settings.js'
 import { CapabilityLifecycle } from './capability-lifecycle.js'
+import { ExtensionInstallations, type ExtensionInstaller } from './extension-installation.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { authorizationRevision, matches, planCapabilities, policyOf, type Capability, type CapabilityGrant, type ScopeChange,
   type CapabilityRuntimeScope, type CapabilityScope, type CapabilityStatus, type Definition } from './capability-policy.js'
 import type { RoleProfile } from './config.js'
-import { CoreError, identifier } from './model.js'
+import { CoreError, identifier, type Work } from './model.js'
+import { worktreeScopeIn } from './worktree.js'
 import type { CredentialResourceView, CredentialUse } from './resource-credentials.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { WorkRouterSessionState } from './work-delegation.js'
-import { validateMcpCapability, type WorkerMcpBinding, type WorkerMcpConfig } from './worker-mcp-tool.js'
+import { readWorkerMcpCatalog, validateMcpCapability, type WorkerMcpBinding, type WorkerMcpConfig } from './worker-mcp-tool.js'
 
 export type { CapabilityRuntimeScope, CapabilityStatus } from './capability-policy.js'
 export type CapabilityRuntime = Awaited<ReturnType<CapabilityLibrary['runtime']>>
+export type PluginInventory = () => ReturnType<typeof builtinPlugins>
 
 interface TurnRecord extends CapabilityScope {
   routerSessionId?: string
@@ -33,7 +42,14 @@ interface GrantSnapshot {
   otherIds: Set<string>
 }
 type Receipt = { fingerprint: string; result: Capability | { id: string; deleted: true } }
+type ExtensionReceipt = { fingerprint: string; result: ExtensionRequest }
+function extensionRequestKey(id: string) { return 'extension-request:' + id }
+async function extensionReceipt(tx: AsyncTx, id: string) {
+  const receipt = await tx.get<ExtensionReceipt>('capability-command', extensionRequestKey(id))
+  return receipt?.fingerprint === 'extension-request-record' ? receipt : undefined
+}
 const appFields = ['instanceId', 'id', 'expectedRevision', 'commandId'] as const
+const extensionRequestFields = ['instanceId', 'commandId', 'candidate', 'purpose', 'environment', 'permissions', 'requiresRestart'] as const
 export const capabilityFields = {
   'capability-list': ['instanceId'],
   'capability-resolve': ['instanceId', 'scope'],
@@ -43,7 +59,55 @@ export const capabilityFields = {
   'capability-bind': [...appFields, 'scope', 'enabled'],
   'capability-policy': [...appFields, 'policy', 'enabled'],
   'capability-select': [...appFields, 'workItemId', 'enabled'],
+  'capability-request': extensionRequestFields,
+  'capability-request-list': ['instanceId'],
+  'capability-request-review': [...appFields, 'approved'],
+  'capability-request-install': appFields,
+  'capability-request-verify': appFields,
+  'capability-request-enable': appFields,
+  'capability-request-stage': [...appFields, 'stage', 'completed'],
 } as const
+
+export interface ExtensionRequest {
+  work?: { mainId: string; workItemId: string; ticketId: string; actorId: string; attentionId: string; capabilityId: string; revision?: number }
+  id: string
+  instanceId: string
+  revision: number
+  candidate: { kind: 'skill' | 'mcp' | 'agent-plugin'; source: string; name: string; version: string; dependencies: string[] }
+  purpose: string
+  environment: string
+  permissions: string[]
+  requiresRestart: boolean | null
+  decision: 'pending' | 'approved' | 'rejected'
+  stages: { installation: 'blocked' | 'pending' | 'complete'; enablement: 'pending' | 'complete'; resourceGrant: 'pending' | 'complete'; actionGrant: 'pending' | 'complete' }
+  blocker: string
+  createdAt: number
+  updatedAt: number
+}
+
+function extensionRequest(value: Record<string, unknown>, instanceId: string): ExtensionRequest {
+  const candidate = checkedObject(value.candidate, ['kind', 'source', 'name', 'version', 'dependencies'], 'extension candidate')
+  if (candidate.kind !== 'skill' && candidate.kind !== 'mcp' && candidate.kind !== 'agent-plugin') throw new CoreError('INVALID_INPUT', 'Choose a Skill, MCP or Agent plugin.')
+  if (!Array.isArray(candidate.dependencies)) throw new CoreError('INVALID_INPUT', 'List the candidate dependencies.')
+  const dependencies = identifiers(candidate.dependencies, 'extension dependency')
+  if (!Array.isArray(value.permissions)) throw new CoreError('INVALID_INPUT', 'List the requested permissions.')
+  const permissions = identifiers(value.permissions, 'extension permission')
+  if (Buffer.byteLength([...dependencies, ...permissions].join(', ')) > 768) {
+    throw new CoreError('INVALID_INPUT', 'Keep extension dependencies and permissions within 768 bytes for review.')
+  }
+  if (typeof value.requiresRestart !== 'boolean') throw new CoreError('INVALID_INPUT', 'Specify whether enabling the extension requires a restart.')
+  const now = Date.now()
+  return { id: randomUUID(), instanceId, revision: 1,
+    candidate: { kind: candidate.kind, source: text(candidate.source, 'an extension source', 256),
+      name: text(candidate.name, 'an extension name', 128), version: text(candidate.version, 'an extension version', 128), dependencies },
+    purpose: text(value.purpose, 'an extension purpose', 4096), environment: text(value.environment, 'an execution environment', 512),
+    permissions, requiresRestart: value.requiresRestart, decision: 'pending',
+    stages: { installation: 'blocked', enablement: 'pending', resourceGrant: 'pending', actionGrant: 'pending' },
+    blocker: candidate.kind === 'agent-plugin'
+      ? 'Review this exact Profile bundle, then request installation through the public DSH plugin manager.'
+      : 'A verified provider install and activation API for this capability is required. The DSH bundle installer accepts Profile bundles only.',
+    createdAt: now, updatedAt: now }
+}
 
 const catalogLimit = 200
 const bindingLimit = 64
@@ -182,15 +246,25 @@ async function workScope(tx: AsyncTx, scope: CapabilityRuntimeScope) {
   if (!scope.workItemId) return scope
   const item = await tx.get<{ workBriefId: string }>('work-item', scope.workItemId)
   if (!item) return scope
-  const brief = await tx.get<{ environmentId?: string; workspace?: { workspaceId: string; projectId: string } }>('work-brief', item.workBriefId)
-  // assign_worker creates a new Worker binding during the Router's dispatch turn.
-  const link = scope.role === 'router' && scope.phase === 'dispatch' ? undefined
-    : await tx.get<{ ticketId: string }>('work-item-ticket', scope.workItemId)
-  const assignment = link && await tx.get<{ generation: string; sessionId: string; environment?: { id: string; kind: 'local' | 'remote' } }>('assignment', link.ticketId)
+  const brief = await tx.get<MainWorkBrief>('work-brief', item.workBriefId)
+  const link = await tx.get<{ ticketId: string }>('work-item-ticket', scope.workItemId)
+  // Dispatch starts before the Assignment. Resolve its checkout through the same verified Ticket as the Router.
+  const dispatch = scope.role === 'router' && scope.phase === 'dispatch'
+  const assignment = link && !dispatch ? await tx.get<Assignment>('assignment', link.ticketId) : undefined
+  let environmentId = assignment?.environment?.id ?? brief?.environmentId
+  if (brief?.isolation) {
+    const ticket = link && await tx.get<Work['ticket']>('ticket', link.ticketId)
+    const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+    if (!trigger) throw new CoreError('WORKTREE_DENIED', 'The isolated work item has no accepted Ticket.')
+    const { checkout } = await worktreeScopeIn(tx, brief, scope.workItemId, trigger)
+    if (assignment && assignment.environment?.id !== checkout.environmentId) {
+      throw new CoreError('WORKTREE_DENIED', 'The Worker no longer owns its isolated directory.')
+    }
+    environmentId = checkout.environmentId
+  }
   if (scope.role === 'worker' && link && (scope.generation && scope.generation !== assignment?.generation || scope.sessionId && scope.sessionId !== assignment?.sessionId)) {
     throw new CoreError('STALE_ASSIGNMENT', 'The capability belongs to an earlier Worker generation.')
   }
-  const environmentId = assignment?.environment?.id ?? brief?.environmentId
   if ((scope.environmentId && environmentId && scope.environmentId !== environmentId)
     || (scope.environmentKind && assignment?.environment?.kind && scope.environmentKind !== assignment.environment.kind)) {
     throw new CoreError('ENVIRONMENT_DENIED', 'The work uses a different execution environment.')
@@ -231,8 +305,12 @@ async function memberships(tx: AsyncTx, scope: CapabilityRuntimeScope) {
 }
 
 export class CapabilityLibrary {
+  private readonly installations: ExtensionInstallations
   constructor(private readonly storage: Storage, private readonly instanceId: string,
-    private readonly assertHost: (tx: AsyncTx) => Promise<void>, private readonly credentials?: WorkerMcpBinding['credentials']) {}
+    private readonly assertHost: (tx: AsyncTx) => Promise<void>, private readonly credentials?: WorkerMcpBinding['credentials'],
+    private readonly inventory?: PluginInventory, manager: () => ExtensionInstaller | undefined = () => undefined) {
+    this.installations = new ExtensionInstallations(storage, instanceId, assertHost, manager)
+  }
 
   private async catalog(tx: AsyncTx) {
     const rows: StoredCapability[] = []
@@ -266,10 +344,12 @@ export class CapabilityLibrary {
     return { grant: { grantId: grant.id, resourceRevision }, otherIds }
   }
 
-  private async plan(tx: AsyncTx, request: CapabilityRuntimeScope, previous?: ReadonlyMap<string, GrantSnapshot>) {
+  private async plan(tx: AsyncTx, request: CapabilityRuntimeScope, previous?: ReadonlyMap<string, GrantSnapshot>, profile?: WorkerProfile) {
     const stored = await this.catalog(tx)
     const scope = await workScope(tx, request)
     const context = { ...scope, ...await memberships(tx, scope) }
+    if (profile) context.userSelectedIds = stored.filter(({ id, definition }) =>
+      definition.kind === 'skill' && profile.skills.includes(id) || definition.kind === 'mcp' && profile.mcp.includes(id)).map(item => item.id)
     const revisions = new Map<string, number>()
     const catalog = stored.map(({ scopeChanges = [], ...item }) => {
       revisions.set(item.id, authorizationRevision(item.revision, scopeChanges, context))
@@ -297,9 +377,39 @@ export class CapabilityLibrary {
       ? [{ kind: definition.kind, name }] : [])
   }
 
-  async runtime(request: CapabilityRuntimeScope) {
+  private async reviewedStages(tx: AsyncTx, request: ExtensionRequest): Promise<ExtensionRequest> {
+    const { work, candidate } = request
+    if (!work || request.decision !== 'approved' || request.stages.installation !== 'complete'
+      || candidate.kind === 'agent-plugin' || candidate.source !== 'Local capability library') return request
+    const { capabilityId, workItemId, ticketId } = work
+    const link = await tx.get<{ ticketId: string }>('work-item-ticket', workItemId)
+    const assignment = await tx.get<Assignment>('assignment', ticketId)
+    const current = await tx.get<Capability>('capability-definition', capabilityId)
+    if (!current || current.revision !== work.revision || current.definition.kind !== candidate.kind || current.name !== candidate.name
+      || link?.ticketId !== ticketId || !assignment || (assignment.environment?.id ?? 'No working directory') !== request.environment) {
+      return { ...request, blocker: 'Review the current capability version and work environment before using this request.' }
+    }
+    // Read the same plan as the Worker. The review itself cannot bind a tool or grant a credential.
+    let status: CapabilityStatus | undefined
+    try {
+      const { statuses } = await this.plan(tx, { role: 'worker', workItemId, userSelectedIds: [capabilityId] })
+      status = statuses.find(item => item.id === capabilityId)
+    } catch (error) {
+      if (error instanceof CoreError && error.code === 'WORKTREE_DENIED') return { ...request, blocker: 'Restore the original work environment.' }
+      throw error
+    }
+    if (!status) return request
+    const resource = !!status.binding && (candidate.kind === 'skill' || !!status.credential)
+    const permitted = resource && status.enabled && status.authorized && status.discoverable
+    const stages: ExtensionRequest['stages'] = { ...request.stages, enablement: status.enabled ? 'complete' : 'pending',
+      resourceGrant: resource ? 'complete' : 'pending', actionGrant: permitted ? 'complete' : 'pending' }
+    const availability = ['connection', 'missing tool'].includes(request.blocker) ? request.blocker : ''
+    return { ...request, stages, blocker: permitted ? availability : status.reason ?? request.blocker }
+  }
+
+  async runtime(request: CapabilityRuntimeScope, profile?: WorkerProfile) {
     const scope = runtimeScopeOf(request, true)
-    const initial = await this.storage.transaction(this.instanceId, tx => this.plan(tx, scope))
+    const initial = await this.storage.transaction(this.instanceId, tx => this.plan(tx, scope, undefined, profile))
     const { role, workItemId, environmentId, workspaceIds, projectIds, generation, sessionId } = initial.context
     const turn: TurnRecord = { role, workspaceIds, projectIds, turnId: scope.turnId ?? randomUUID(), recordedAt: Date.now(),
       ...(scope.routerSessionId ? { routerSessionId: scope.routerSessionId } : {}),
@@ -319,7 +429,7 @@ export class CapabilityLibrary {
       lifecycle.assertCurrent()
       await this.assertHost(tx)
       if (!initial.catalog.length && !id) return
-      const current = await this.plan(tx, scope, initial.snapshots)
+      const current = await this.plan(tx, scope, initial.snapshots, profile)
       lifecycle.assertCurrent()
       if (current.context.generation !== generation || current.context.sessionId !== sessionId) {
         throw new CoreError('STALE_ASSIGNMENT', 'The Worker session or generation changed during this turn.')
@@ -420,11 +530,206 @@ export class CapabilityLibrary {
     return withCapabilityInstructions(profile, instructions)
   }
 
+
+  async inspectProfile(profile: WorkerProfile, runtime: CapabilityRuntime, workItemId: string, environmentId: string | undefined,
+    assertCurrent: () => Promise<void>) {
+    const unavailable = new Map<string, string>()
+    const plugins = profile.agentPlugins?.length ? await this.inventory?.().catch(() => undefined) : undefined
+    if (environmentId) {
+      const signal = AbortSignal.timeout(10000)
+      await Promise.all(runtime.bindings.filter(binding => profile.mcp.includes(binding.id)).map(async binding => {
+        const scope = async () => {
+          await assertCurrent()
+          return { instanceId: this.instanceId, workItemId, environmentId, resourceId: binding.config.resourceId,
+            role: 'worker' as const, purpose: 'tool' as const }
+        }
+        try {
+          const tools = await readWorkerMcpCatalog(binding, scope, signal)
+          if (!tools.length) unavailable.set(binding.id, 'missing tool')
+        } catch {
+          unavailable.set(binding.id, 'connection')
+        }
+      }))
+    }
+    return { plugins, unavailable }
+  }
+
+  async requestMissingIn(tx: AsyncTx, attentions: Attentions, assignment: Assignment, workItemId: string,
+    profile: WorkerProfile, runtime: CapabilityRuntime, permissions: readonly string[], resume: ProfileResume,
+    inspection: Awaited<ReturnType<CapabilityLibrary['inspectProfile']>>) {
+    const item = await tx.get<MainWorkItem>('work-item', workItemId)
+    const brief = item && await tx.get<MainWorkBrief>('work-brief', item.workBriefId)
+    const link = await tx.get<{ workItemId?: string }>('work-ticket', assignment.ticketId)
+    if (!item || !brief || link?.workItemId !== workItemId || brief.instanceId !== this.instanceId) {
+      throw new CoreError('STALE_ASSIGNMENT', 'The selected profile needs its original Main work item.')
+    }
+    const { ticketId, sessionId } = assignment
+    const owner = { ticketId, assignmentId: assignment.id, sessionId, freeText: false }
+    const { environment } = resume
+    const reviewed = new Set(resume.decisions.map(item => item.key))
+    const missing = profile.requiredActions?.filter(action => !assignment.environment || !permissions.includes(action)) ?? []
+    if (missing.length && !reviewed.has('permissions')) {
+      await attentions.ask(tx, { ...owner, question: 'This Worker Profile needs additional directory permissions.',
+        profileReview: { type: 'permissions' }, profileStep: { resume, key: 'permissions' },
+        reason: environment, evidence: missing.join(', '), options: ['Continue with available permissions only'] })
+      return true
+    }
+    const needs = [
+      ...profile.skills.map(id => ({ id, kind: 'skill' as const })),
+      ...profile.mcp.map(id => ({ id, kind: 'mcp' as const })),
+      ...(profile.agentPlugins ?? []).map(id => ({ id, kind: 'agent-plugin' as const })),
+    ]
+    for (const { id, kind } of needs) {
+      const key = kind + ':' + id
+      if (reviewed.has(key)) continue
+      const profileStep = { resume, key }
+      const status = runtime.statuses.find(row => row.id === id)
+      const current = await tx.get<Capability>('capability-definition', id)
+      if (current?.revision !== status?.revision) throw new CoreError('CAPABILITY_REVISION_CONFLICT', 'The Worker capability changed.')
+      if (current?.definition.kind === kind && status?.loaded && (kind === 'skill'
+        || runtime.bindings.some(row => row.id === id) && !inspection.unavailable.has(id))) continue
+      const configured = (await extensionReceipt(tx, id))?.result
+      // Only locally reviewed catalog entries can supply metadata for an uninstalled extension.
+      const approved = !current && !configured?.work && configured?.decision === 'approved' && configured.candidate.kind === kind
+        && configured.environment === environment ? configured : undefined
+      const plugin = kind === 'agent-plugin' && inspection.plugins?.entries.find(row => row.id === id || row.name === approved?.candidate.name)
+      if (plugin && plugin.enabled === true && plugin.phase === 'active' && plugin.approved !== false) continue
+      if (!current && !approved && !plugin) {
+        await attentions.ask(tx, { ...owner, profileStep, question: 'This Worker Profile needs a verified capability source.',
+          profileReview: { type: 'source' },
+          reason: configured?.environment && configured.environment !== environment ? 'environment' : 'unverified source',
+          evidence: [kind, id, environment].join(' · '), options: ['Continue with available permissions only'] })
+        return true
+      }
+      const candidate = approved?.candidate ?? { kind, source: plugin ? 'DSH' : 'Local capability library', name: plugin ? plugin.name : current?.name ?? id,
+        version: current ? 'revision ' + current.revision : 'unverified', dependencies: kind === 'mcp' ? ['MCP server'] : [] }
+      const wrongEnvironment = current?.bindings.some(binding => binding.role === 'worker' && binding.environmentId
+        && binding.environmentId !== assignment.environment?.id)
+      const reason = plugin ? plugin.approved === false ? 'approval' : 'disabled'
+        : !current ? kind === 'agent-plugin' && !inspection.plugins ? 'unavailable' : 'missing'
+        : current.definition.kind !== kind ? 'different capability kind'
+        : status?.reason === 'binding' && wrongEnvironment ? 'environment' : inspection.unavailable.get(id) ?? status?.reason ?? 'unavailable'
+      const required = approved?.permissions ?? (kind === 'mcp' ? ['tool credential', 'Worker binding'] : ['Worker binding'])
+      const restart = approved ? approved.requiresRestart ? 'yes' : 'no' : 'unverified'
+      const evidence = [candidate.source, candidate.version, 'Dependencies · ' + (candidate.dependencies.join(', ') || 'none'),
+        'Environment · ' + environment, 'Permissions · ' + (required.join(', ') || 'none'), 'Restart · ' + restart].join('\n')
+      const attention = await attentions.ask(tx, { ...owner, profileStep, question: 'Review ' + kind + ' · ' + candidate.name,
+        profileReview: { type: 'capability', ...candidate, environment, permissions: required, requiresRestart: approved?.requiresRestart ?? null },
+        reason, evidence, impact: 'Approval records this request only. Continue using available tools until the capability is verified.',
+        options: ['Request this capability', 'Decline for this work'] })
+      const record = extensionRequest({ candidate, purpose: item.goal, environment, permissions: required,
+        requiresRestart: approved?.requiresRestart ?? false }, this.instanceId)
+      record.work = { mainId: brief.mainId, workItemId, ticketId, attentionId: attention.id, actorId: attention.destination.actorId,
+        capabilityId: id, ...(current || approved ? { revision: current?.revision ?? approved!.revision } : {}) }
+      record.blocker = reason
+      if (current || plugin) {
+        record.stages.installation = 'complete'
+        record.requiresRestart = approved?.requiresRestart ?? null
+      }
+      await tx.insert('capability-command', extensionRequestKey(record.id), { fingerprint: 'extension-request-record', result: record })
+      await tx.insert('attention-meta', 'capability:' + attention.id, record.id)
+      return true
+    }
+    return false
+  }
+
+  async answerRequestIn(tx: AsyncTx, attentionId: string, workItemId: string | undefined, answer: string) {
+    const id = await tx.get<string>('attention-meta', 'capability:' + attentionId)
+    if (!id) return
+    const key = extensionRequestKey(id)
+    const receipt = await extensionReceipt(tx, id)
+    const request = receipt?.result
+    if (!request?.work || request.work.workItemId !== workItemId || request.work.attentionId !== attentionId || request.decision !== 'pending') {
+      throw new CoreError('ATTENTION_STALE', 'Answer the original capability request from its Main work card.')
+    }
+    if (answer === 'Request this capability' && request.stages.installation === 'complete' && request.candidate.kind !== 'agent-plugin') {
+      const current = await tx.get<Capability>('capability-definition', request.work.capabilityId)
+      if (!current || current.revision !== request.work.revision || current.definition.kind !== request.candidate.kind) {
+        throw new CoreError('ATTENTION_STALE', 'The installed capability changed since this review was opened.')
+      }
+    } else if (answer === 'Request this capability' && (request.stages.installation !== 'complete' || request.work.revision !== undefined)) {
+      const catalog = await extensionReceipt(tx, request.work.capabilityId)
+      if (!catalog || catalog.result.work || catalog.result.decision !== 'approved' || catalog.result.environment !== request.environment
+        || catalog.result.revision !== request.work.revision
+        || canonicalJson(catalog.result.candidate) !== canonicalJson(request.candidate)) {
+        throw new CoreError('GRANT_DENIED', 'The reviewed extension source is no longer approved.')
+      }
+    }
+    request.decision = answer === 'Request this capability' ? 'approved' : 'rejected'
+    request.revision++
+    request.updatedAt = Date.now()
+    await tx.replace('capability-command', key, receipt)
+  }
+
   async dispatch(endpoint: string, payload: Record<string, unknown>, summaryOnly = false) {
     if (!Object.hasOwn(capabilityFields, endpoint)) throw new CoreError('UNAVAILABLE', 'This capability action is unavailable.')
     const action = endpoint as keyof typeof capabilityFields
     checkedObject(payload, capabilityFields[action], 'capability request')
     if (payload.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The capability belongs to another Instance.')
+    if (action.startsWith('capability-request') && summaryOnly) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Extension requests require the local product window.')
+    }
+    if (action === 'capability-request-install') return this.installations.dispatch('install', payload)
+    if (action === 'capability-request-verify') return this.installations.dispatch('verify', payload)
+    if (action === 'capability-request-enable') return this.installations.dispatch('enable', payload)
+    if (action === 'capability-request-list') {
+      return this.storage.transaction(this.instanceId, async tx => {
+        const requests: ExtensionRequest[] = []
+        let after: string | undefined
+        do {
+          const page = await tx.scan<ExtensionReceipt>('capability-command', { limit: 100, ...(after ? { after } : {}) })
+          for (const { value } of page.items) {
+            if (value.fingerprint === 'extension-request-record') requests.push(await this.reviewedStages(tx, value.result))
+          }
+          after = page.cursor
+        } while (after)
+        return { requests: requests.sort((a, b) => b.createdAt - a.createdAt) }
+      })
+    }
+    if (action === 'capability-request' || action === 'capability-request-review' || action === 'capability-request-stage') {
+      const { commandId, expectedRevision, id } = payload
+      identifier(commandId, 'commandId')
+      const create = action === 'capability-request'
+      if (!create) identifier(id, 'id')
+      if (create ? expectedRevision !== undefined : typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+        throw new CoreError('INVALID_INPUT', 'An expected extension request revision is required for updates.')
+      }
+      const fingerprint = createHash('sha256').update(canonicalJson([action, payload])).digest('hex')
+      return commandTransaction(this.storage, this.instanceId, async tx => {
+        await this.assertHost(tx)
+        const prior = await tx.get<Receipt>('capability-command', commandId)
+        if (prior) {
+          if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The command ID has different extension request input.')
+          return prior.result
+        }
+        const stored = create ? undefined : await extensionReceipt(tx, id as string)
+        const current = stored?.result
+        if (current?.work) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Answer this request on the original Main work card.')
+        if (!create && !current) throw new CoreError('NOT_FOUND', 'This extension request was deleted.')
+        if (current && current.revision !== expectedRevision) throw new CoreError('CAPABILITY_REVISION_CONFLICT', 'The extension request changed. Reload it before saving.')
+        let result: ExtensionRequest
+        if (create) result = extensionRequest(payload, this.instanceId)
+        else {
+          result = { ...current!, revision: current!.revision + 1, updatedAt: Date.now(), stages: { ...current!.stages } }
+          if (action === 'capability-request-review') {
+            if (typeof payload.approved !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose approval or rejection.')
+            result.decision = payload.approved ? 'approved' : 'rejected'
+          } else {
+            if (payload.completed !== true || !['enablement', 'resourceGrant', 'actionGrant'].includes(String(payload.stage))) {
+              throw new CoreError('INVALID_INPUT', 'Choose a supported extension stage to record as complete.')
+            }
+            if (result.decision !== 'approved') throw new CoreError('GRANT_DENIED', 'Review the extension request before recording a stage.')
+            if (result.stages.installation !== 'complete') throw new CoreError('UNAVAILABLE', result.blocker)
+            throw new CoreError('GRANT_DENIED', 'Verify enablement through the provider. Use the resource and action permission settings for additional grants.')
+          }
+        }
+        if (create) await tx.insert('capability-command', extensionRequestKey(result.id), { fingerprint: 'extension-request-record', result } satisfies ExtensionReceipt)
+        else await tx.replace('capability-command', extensionRequestKey(result.id), { fingerprint: 'extension-request-record', result } satisfies ExtensionReceipt)
+        const receipt: ExtensionReceipt = { fingerprint, result }
+        await tx.insert('capability-command', commandId, receipt)
+        return result
+      })
+    }
     if (action === 'capability-list' || action === 'capability-resolve') {
       const scope = action === 'capability-resolve' ? runtimeScopeOf(payload.scope) : undefined
       return this.storage.transaction(this.instanceId, async tx => {

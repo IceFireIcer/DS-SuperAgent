@@ -5,6 +5,8 @@ import type { BrowserOperation } from './browser-resources.js'
 import type { Effect, Effects } from './effects.js'
 import type { ReadyReport, StopState } from './execution.js'
 import type { JobRecord, Jobs } from './jobs.js'
+import { digest } from './operation-approval.js'
+import type { ExecutionEnvironment } from './environment.js'
 import { CoreError, type Work } from './model.js'
 import type { SourceProjection } from './source-events.js'
 import type { AsyncTx } from './storage.js'
@@ -32,7 +34,41 @@ export interface WorkCheckpointRecovery {
 
 type Decision = Omit<WorkCheckpointRecovery, 'ticketId' | 'checkpointId'>
 
-async function blocked(tx: AsyncTx, current: CheckpointBasis) {
+export interface LocalValidation {
+  commandVersion: string
+  attempts: number
+  checkpointId: string
+  sessionId: string
+  previousJobId?: string
+}
+
+export const validationKey = (ticketId: string, jobId: string) => 'validation:' + digest([ticketId, jobId])
+
+// Only a named test in the retained root can be repeated without rerunning setup or replaying a shell payload.
+export function validationCommandVersion(environment: ExecutionEnvironment, name: string, path?: string) {
+  const { config } = environment
+  if (environment.kind !== 'local' || config.setup || path !== undefined || name?.toLowerCase() !== 'test'
+    || !config.permissions?.includes('command') || !config.commands || !Object.hasOwn(config.commands, name)
+    || config.commandNames && !config.commandNames.includes(name)) return
+  const command = config.commands[name]
+  if (!command?.argv?.length || !command.timeoutMs) return
+  return digest([config.instanceId ?? null, config.id ?? null, config.root ?? null, name, command.argv, command.timeoutMs,
+    command.backgroundTimeoutMs ?? null, config.permissions, config.allowedActorIds ?? null])
+}
+
+export function interruptedValidation(job: JobRecord) {
+  // Jobs confirms cancellation only after observing the managed range empty. A missing handle proves nothing.
+  return job.environmentKind === 'local' && !job.remote && job.state === 'cancelled' && job.cancelled === true
+    && (job.cancelReason === 'deadline' || job.cancelReason === undefined)
+    && job.finishedAt !== undefined && job.finishedAt >= job.startedAt
+}
+
+export async function localValidationIn(tx: AsyncTx, job: JobRecord) {
+  if (job.environmentKind !== 'local' || job.command?.toLowerCase() !== 'test' || job.remote) return
+  return tx.get<LocalValidation>(workCheckpointKind, validationKey(job.ticketId, job.id))
+}
+
+export async function checkpointBlocker(tx: AsyncTx, current: CheckpointBasis) {
   const { ticket, trigger, assignment, intent } = current
   const head = await tx.get<{ stopId: string }>('stop-head', JSON.stringify(['stop-head', ticket.id]))
   if (head) {
@@ -51,7 +87,7 @@ async function blocked(tx: AsyncTx, current: CheckpointBasis) {
     'environment-waiting', 'setup-failed', 'setup-pending'].includes(intent.reason)) return intent.reason
 }
 
-async function targetStatus(tx: AsyncTx, trigger: Work['trigger']): Promise<Decision | undefined> {
+export async function targetStatus(tx: AsyncTx, trigger: Work['trigger']): Promise<Decision | undefined> {
   const origin = trigger.deliveryOrigin ?? trigger
   if (origin.threadId && origin.nativeVersion) {
     const key = JSON.stringify([tx.instanceId, origin.source.kind, origin.source.sourceInstanceId, origin.threadId, origin.eventId])
@@ -73,7 +109,7 @@ async function targetStatus(tx: AsyncTx, trigger: Work['trigger']): Promise<Deci
   }
 }
 
-async function readyReport(tx: AsyncTx, current: CheckpointBasis) {
+export async function readyReport(tx: AsyncTx, current: CheckpointBasis) {
   const { assignment, intent, ticket, directionVersion } = current
   if (!assignment || intent.state !== 'ready' || intent.reason !== 'ready-report') return
   const report = await tx.get<ReadyReport>('report', ticket.id)
@@ -90,7 +126,7 @@ async function dependencies(tx: AsyncTx, checkpoint: WorkCheckpoint, options: Ch
       return { action: 'replan', reason: 'dependency-changed', dependencyId }
     }
     const report = await readyReport(tx, current)
-    if (!report || await blocked(tx, current)) return { action: 'wait', reason: 'dependency-pending', dependencyId }
+    if (!report || await checkpointBlocker(tx, current)) return { action: 'wait', reason: 'dependency-pending', dependencyId }
     const prerequisite = await latestWorkCheckpoint(tx, dependencyId)
     if (prerequisite && (prerequisite.invalidatedBy || changedTarget(prerequisite, current))) {
       return { action: 'replan', reason: 'dependency-changed', dependencyId }
@@ -102,7 +138,7 @@ async function dependencies(tx: AsyncTx, checkpoint: WorkCheckpoint, options: Ch
   }
 }
 
-async function unknownEffect(tx: AsyncTx, ticketId: string, options: CheckpointRecoveryOptions) {
+async function unknownEffect(tx: AsyncTx, ticketId: string, options: Pick<CheckpointRecoveryOptions, 'effects'>) {
   if (options.effects) return options.effects.hasUnknownScopeInTransaction(tx, ticketId)
   let after: string | undefined
   for (let count = 0; count < 10; count++) {
@@ -115,7 +151,8 @@ async function unknownEffect(tx: AsyncTx, ticketId: string, options: CheckpointR
   return true
 }
 
-async function unconfirmedOperation(tx: AsyncTx, ticketId: string, checkpoint: WorkCheckpoint | undefined, options: CheckpointRecoveryOptions) {
+export async function unconfirmedOperation(tx: AsyncTx, ticketId: string, checkpoint: WorkCheckpoint | undefined,
+  options: Pick<CheckpointRecoveryOptions, 'effects'> = {}) {
   if (await unknownEffect(tx, ticketId, options)) return true
   if (await mcpBlockIn(tx, ticketId) || await operationBlockedIn(tx, ticketId)) return true
   for (const operationId of checkpoint?.externalOperationIds ?? []) {
@@ -165,9 +202,7 @@ async function jobDecision(tx: AsyncTx, current: CheckpointBasis, checkpoint: Wo
           return { action: 'wait', reason: 'remote-unverified', jobId }
         }
         reconnect ??= job
-      } else if (jobId !== checkpoint.validationJobId || job.state !== 'unknown' && job.runtimeToken === options.jobs?.runtimeToken) {
-        return { action: 'wait', reason: 'job-unverified', jobId }
-      }
+      } else return { action: 'wait', reason: 'job-unverified', jobId }
     }
     if (!page.cursor?.startsWith(prefix)) break
     if (pageNumber === 9) return { action: 'wait', reason: 'job-scan-incomplete' }
@@ -176,11 +211,13 @@ async function jobDecision(tx: AsyncTx, current: CheckpointBasis, checkpoint: Wo
   if (reconnect) return { action: 'reconnect', reason: 'remote-running', jobId: reconnect.id }
   const jobId = checkpoint.validationJobId
   if (!jobId) return
-  if (!validation || assignment?.state !== 'running' || validation.assignmentId !== assignment.id || validation.generation !== assignment.generation
+  const retained = assignment?.state === 'ended' && options.canRetryValidation && validation && interruptedValidation(validation)
+  if (!validation || !assignment || assignment.state !== 'running' && !retained
+    || validation.assignmentId !== assignment.id || validation.generation !== assignment.generation
     || validation.environmentKind !== 'local' || validation.remote || assignment.environment?.kind !== 'local'
     || validation.environmentId !== assignment.environment.id) return { action: 'wait', reason: 'validation-unverified', jobId }
   if (validation.state === 'exited') return
-  if (validation.cancelReason && validation.cancelReason !== 'deadline' || validation.state === 'cancelled' && !validation.cancelReason
+  if (!interruptedValidation(validation)
     || !options.jobs || options.jobs.hasLiveRange(jobId) || !options.canRetryValidation
     || await options.canRetryValidation(tx, validation, trigger) !== true) {
     return { action: 'wait', reason: 'validation-unverified', jobId }
@@ -196,14 +233,17 @@ async function decide(tx: AsyncTx, checkpoint: WorkCheckpoint, options: Checkpoi
   const current = await checkpointBasis(tx, checkpoint.ticketId)
   if (!current) return { action: 'wait', reason: 'missing-evidence' }
   const { ticket, trigger, assignment, intent } = current
-  const control = await blocked(tx, current)
-  if (control) return { action: 'wait', reason: control }
+  const control = await checkpointBlocker(tx, current)
+  const explicitReview = control === 'recovery-blocked' && options.canRetryValidation && checkpoint.validationJobId
+  if (control && !explicitReview) return { action: 'wait', reason: control }
   if (await options.authorize(tx, ticket.id, trigger) !== true) return { action: 'wait', reason: 'not-authorized' }
   if (await unconfirmedOperation(tx, ticket.id, checkpoint, options)) return { action: 'wait', reason: 'external-unverified' }
   const invalidatedBy = checkpoint.invalidatedBy ?? changedTarget(checkpoint, current)
   if (invalidatedBy) return { action: 'replan', reason: invalidatedBy }
   const target = await targetStatus(tx, trigger)
   if (target) return target
+  const dependency = await dependencies(tx, checkpoint, options)
+  if (dependency) return dependency
   if (await readyReport(tx, current)) return { action: 'completed', reason: 'ready-report' }
   if (ticket.state !== 'open' || checkpoint.stage === 'completed' || intent.state === 'ready') {
     return { action: 'wait', reason: 'result-unverified' }
@@ -212,8 +252,6 @@ async function decide(tx: AsyncTx, checkpoint: WorkCheckpoint, options: Checkpoi
   if (checkpoint.assignmentId && (assignment?.id !== checkpoint.assignmentId || assignment.generation !== checkpoint.generation)) {
     return { action: 'wait', reason: 'assignment-changed' }
   }
-  const dependency = await dependencies(tx, checkpoint, options)
-  if (dependency) return dependency
   const job = await jobDecision(tx, current, checkpoint, options)
   if (job) return job
   if (assignment?.state === 'ended' || checkpoint.stage === 'failure' || intent.reason === 'worker-failed') {

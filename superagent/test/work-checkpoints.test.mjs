@@ -187,6 +187,10 @@ test('a local interruption requires a fresh validation grant and one durable ret
   assert.equal((await recover(ticketId, options)).action, 'wait')
   await record({ ticketId, stage: 'failure', validationJobId: job.id })
   assert.equal((await recover(ticketId)).action, 'wait')
+  assert.equal((await recover(ticketId, options)).action, 'wait')
+  const stopped = { ...job, state: 'cancelled', cancelled: true, cancelReason: 'deadline', finishedAt: 2 }
+  await transaction(tx => tx.replace('job', jobKey(job), stopped))
+  assert.equal((await recover(ticketId, { ...options, jobs: { hasLiveRange: () => true } })).action, 'wait')
   assert.equal((await recover(ticketId, { ...options, authorize: () => false })).reason, 'not-authorized')
   await assert.rejects(transaction(async tx => {
     const decision = await recoverWorkCheckpoint(tx, ticketId, { ...options, authorize: () => true,
@@ -197,5 +201,5 @@ test('a local interruption requires a fresh validation grant and one durable ret
   const results = await Promise.all([recover(ticketId, options), recover(ticketId, options)])
   assert.deepEqual(results.map(result => result.action).sort(), ['retry-validation', 'wait'])
   assert.equal((await recover(ticketId, options)).reason, 'validation-already-requested')
-  assert.deepEqual(await transaction(tx => tx.list('job', 10)), [job])
+  assert.deepEqual(await transaction(tx => tx.list('job', 10)), [stopped])
 })

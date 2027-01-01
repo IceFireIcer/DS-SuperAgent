@@ -2,15 +2,22 @@ import { createHash } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { localToInstant, zoneOffsetMs } from './channels.js'
 import { isExecutionPaused } from './execution-pauses.js'
+import { goalActiveIn, type GoalStep } from './goal-scope.js'
 import { CoreError, identifier } from './model.js'
+import { directoryWait, type AutomationOwner } from './automation-main.js'
+import { automationTarget, automationWorkspaceIn, type AutomationTarget } from './product-workspaces.js'
+import type { ProactiveRun } from './proactive.js'
+import type { ProactiveWorkRecord } from './proactive-work.js'
 import { isCurrentSourceEvent, normalizeProactiveIncident, type ProactiveIncident, type SourceEvent } from './source-events.js'
 import type { AsyncTx, Storage } from './storage.js'
 
 export type ScheduleWhen = { kind: 'at'; at: number } | { kind: 'every'; minutes: number }
   | { kind: 'daily'; time: string } | { kind: 'weekly'; time: string; weekdays: number[] }
-export type ScheduleTarget = { kind: 'main' } | { kind: 'proactive'; incident?: ProactiveIncident } | { kind: 'work'; workItemId: string; ticketId: string }
+export type ScheduleTarget = ({ kind: 'main' } | { kind: 'proactive'; incident?: ProactiveIncident }) & Partial<AutomationTarget>
+  | { kind: 'work'; workItemId: string; ticketId: string; conversationId?: string }
 export type ScheduleFamily = 'calendar' | 'task'
 export interface ProductSchedule {
+  goal?: GoalStep
   ruleId: string
   instanceId: string
   title: string
@@ -27,7 +34,11 @@ export interface ProductSchedule {
 export interface ScheduledOccurrence {
   ruleId: string
   dueAt: number
-  status: 'pending' | 'accepted' | 'delegated' | 'blocked' | 'cancelled' | 'missed' | 'failed'
+  status: 'pending' | 'waiting' | 'accepted' | 'delegated' | 'blocked' | 'cancelled' | 'missed' | 'failed'
+  automation?: AutomationOwner
+  conversationId?: string
+  mainId?: string
+  proactiveStates?: { runId: string; state: string; reason?: string; automation?: AutomationOwner }[]
   eventId?: string
   proactiveRunIds?: string[]
   sourceRevision?: number
@@ -62,6 +73,17 @@ const sourceKey = (family: ScheduleFamily) => family === 'task' ? 'product-task-
 const familyOf = (ruleId: string): ScheduleFamily => ruleId.startsWith('task-') ? 'task' : 'calendar'
 interface ScheduleSourceState { enabled: boolean; revision?: number }
 
+async function* occurrencePages(tx: AsyncTx, ruleId: string) {
+  const prefix = occurrencePrefix(ruleId) + ':'
+  let after = prefix
+  for (;;) {
+    const page = await tx.scan<ScheduledOccurrence>('product-schedule-occurrence', { after, limit: 100 })
+    yield page.items.filter(entry => entry.id.startsWith(prefix)).map(entry => entry.value)
+    if (!page.cursor?.startsWith(prefix)) return
+    after = page.cursor
+  }
+}
+
 function sourceStateIn(tx: AsyncTx, family: ScheduleFamily) {
   return tx.get<ScheduleSourceState>('product-schedule-source', sourceKey(family))
 }
@@ -69,7 +91,23 @@ function sourceStateIn(tx: AsyncTx, family: ScheduleFamily) {
 function schedulePaused(tx: AsyncTx, target: ScheduleTarget) {
   return isExecutionPaused(tx, target.kind === 'work'
     ? { background: true, workItemId: target.workItemId, ticketId: target.ticketId }
-    : { background: true })
+    : { background: true, projectId: target.projectId })
+}
+
+export async function scheduledAutomationIn(tx: AsyncTx, sourceId: string) {
+  if (!sourceId.startsWith('schedule:')) return
+  const schedule = await tx.get<ProductSchedule>('product-schedule', key(sourceId.slice('schedule:'.length)))
+  if (schedule?.target.kind === 'proactive') return automationTarget(schedule.target)
+}
+
+export async function currentOccurrenceIn(tx: AsyncTx, rule: ProductSchedule, occurrence: ScheduledOccurrence) {
+  const current = await tx.get<ProductSchedule>('product-schedule', key(rule.ruleId))
+  const due = await tx.get<ScheduledOccurrence>('product-schedule-occurrence', occurrenceKey(rule.ruleId, occurrence.dueAt))
+  const source = await sourceStateIn(tx, familyOf(rule.ruleId))
+  return !!current && current.instanceId === tx.instanceId && current.authorizedBy === rule.authorizedBy && current.status !== 'cancelled'
+    && canonicalJson(current.target) === canonicalJson(rule.target) && current.text === rule.text
+    && !!due && !due.eventId && due.attempts === occurrence.attempts && due.leaseUntil === occurrence.leaseUntil
+    && source?.enabled !== false && (source?.revision ?? 0) === occurrence.sourceRevision
 }
 
 function timeMinutes(time: string): number {
@@ -79,7 +117,7 @@ function timeMinutes(time: string): number {
   return Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
 }
 
-function validWhen(value: ScheduleWhen): ScheduleWhen {
+export function validWhen(value: ScheduleWhen): ScheduleWhen {
   if (!value || typeof value !== 'object') throw new CoreError('INVALID_INPUT', 'Choose when this schedule runs.')
   if (value.kind === 'at' && Object.keys(value).length === 2 && Number.isSafeInteger(value.at) && value.at > 0) return value
   if (value.kind === 'every' && Object.keys(value).length === 2 && Number.isInteger(value.minutes) && value.minutes >= 1 && value.minutes <= 525_600) return value
@@ -102,7 +140,7 @@ function onWeekday(when: ScheduleWhen, local: number) {
   return when.weekdays.includes(iso)
 }
 
-function nextAt(rule: Pick<ProductSchedule, 'when' | 'timezone' | 'createdAt'>, after: number): number | undefined {
+export function nextAt(rule: Pick<ProductSchedule, 'when' | 'timezone' | 'createdAt'>, after: number): number | undefined {
   const { when } = rule
   if (when.kind === 'at') return when.at > after ? when.at : undefined
   if (when.kind === 'every') {
@@ -120,7 +158,7 @@ function nextAt(rule: Pick<ProductSchedule, 'when' | 'timezone' | 'createdAt'>, 
   throw new CoreError('INVALID_CONFIG', 'No valid local schedule time exists within eight days.')
 }
 
-function latestDue(rule: ProductSchedule, now: number): number {
+export function latestDue(rule: Pick<ProductSchedule, 'when' | 'timezone' | 'createdAt' | 'nextAt'>, now: number): number {
   const { when } = rule
   if (when.kind === 'at') return when.at
   if (when.kind === 'every') {
@@ -159,11 +197,12 @@ export async function authorizedScheduleEvent(tx: AsyncTx, event: SourceEvent, a
   const occurrence = await tx.get<ScheduledOccurrence>('product-schedule-occurrence', occurrenceKey(ruleId, Number(event.version.value)))
   if (!occurrence || occurrence.ruleId !== ruleId || String(occurrence.dueAt) !== event.version.value
     || occurrence.status === 'cancelled' || occurrence.status === 'missed' || occurrence.eventId && occurrence.eventId !== event.id
-    || target === 'proactive' && (occurrence.status === 'blocked' || occurrence.sourceRevision !== (source?.revision ?? 0))) {
+    || (target === 'proactive' || rule.target.kind === 'main' && rule.target.workspaceId)
+      && (occurrence.status === 'blocked' || occurrence.sourceRevision !== (source?.revision ?? 0))) {
     throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The scheduled occurrence is no longer current.')
   }
   // A pause can land after claim. Roll back fresh intake, but keep committed source receipts valid.
-  if (!occurrence.eventId && await schedulePaused(tx, rule.target)) {
+  if (rule.goal && !await goalActiveIn(tx, rule.goal) || !occurrence.eventId && await schedulePaused(tx, rule.target)) {
     throw new CoreError('EXECUTION_PAUSED', 'This scheduled occurrence is paused.')
   }
   return rule
@@ -221,13 +260,18 @@ export class ProductSchedules {
     const when = validWhen(command.when)
     const target = command.target?.kind === 'proactive' && command.target.incident !== undefined
       ? { ...command.target, incident: normalizeProactiveIncident(command.target.incident) } : command.target
+    const fields = ['kind', 'workspaceId', 'goalId', 'projectId', 'environmentId']
     if (!target || target.kind !== 'main' && target.kind !== 'work' && target.kind !== 'proactive'
-      || target.kind === 'main' && Object.keys(target).length !== 1
-      || target.kind === 'proactive' && Object.keys(target).some(field => field !== 'kind' && field !== 'incident')
-      || target.kind === 'work' && (Object.keys(target).length !== 3 || typeof target.workItemId !== 'string' || typeof target.ticketId !== 'string')) {
+      || target.kind === 'main' && Object.keys(target).some(field => !fields.includes(field))
+      || target.kind === 'proactive' && Object.keys(target).some(field => !fields.includes(field) && field !== 'incident')
+      || target.kind === 'work' && Object.keys(target).some(field => !['kind', 'workItemId', 'ticketId', 'conversationId'].includes(field))) {
       throw new CoreError('INVALID_INPUT', 'Choose Main, proactive rules or one authorized work item.')
     }
-    if (target.kind === 'work') { identifier(target.workItemId, 'workItemId'); identifier(target.ticketId, 'ticketId') }
+    if (target.kind === 'work') {
+      identifier(target.workItemId, 'workItemId'); identifier(target.ticketId, 'ticketId')
+      if (target.conversationId !== undefined) identifier(target.conversationId, 'conversationId')
+    }
+    const automation = target.kind === 'work' ? undefined : automationTarget(target)
     if (family === 'task' && target.kind === 'work') throw new CoreError('INVALID_INPUT', 'A scheduled task must target Main or proactive rules.')
     const id = `${family === 'task' ? 'task' : 'schedule'}-${createHash('sha256').update(JSON.stringify([this.instanceId, this.actorId, command.commandId])).digest('hex')}`
     const receiptKey = `${family === 'task' ? 'task-create' : 'create'}:${command.commandId}`
@@ -240,6 +284,7 @@ export class ProductSchedules {
         if (!existing) throw new CoreError('INCOMPLETE_STATE', 'The accepted schedule rule is missing.')
         return existing
       }
+      if (automation) await automationWorkspaceIn(tx, automation)
       await this.authorizeTarget(tx, target)
       const createdAt = this.now()
       if (when.kind === 'at' && when.at <= createdAt) throw new CoreError('INVALID_INPUT', 'A one-time schedule must be in the future.')
@@ -296,20 +341,43 @@ export class ProductSchedules {
       const rule = await tx.get<ProductSchedule>('product-schedule', key(request.ruleId))
       if (!rule || rule.authorizedBy !== this.actorId || familyOf(rule.ruleId) !== family) throw new CoreError('NOT_FOUND', 'This schedule is unavailable.')
       const occurrences: ScheduledOccurrence[] = []
-      let after = occurrencePrefix(rule.ruleId)
-      for (let page = 0; page < 10; page++) {
-        const batch = await tx.scan<ScheduledOccurrence>('product-schedule-occurrence', { limit: 100, after })
-        for (const entry of batch.items) {
-          if (!entry.id.startsWith(`${occurrencePrefix(rule.ruleId)}:`)) return { ...rule, occurrences }
-          let occurrence = entry.value
+      const recent: ScheduledOccurrence[] = []
+      let historyTruncated = false
+      for await (const page of occurrencePages(tx, rule.ruleId)) {
+        recent.push(...page)
+        if (recent.length > 1000) {
+          historyTruncated = true
+          recent.splice(0, recent.length - 1000)
+        }
+      }
+      for (let occurrence of recent) {
           if (occurrence.proactiveRunIds?.length || occurrence.eventId && rule.target.kind === 'proactive') {
             const link = occurrence.eventId && await tx.get<{ ticketId: string }>('proactive-work-source', occurrence.eventId)
             const ticketIds: string[] = link ? [link.ticketId] : []
+            const proactiveStates: NonNullable<ScheduledOccurrence['proactiveStates']> = []
             for (const runId of occurrence.proactiveRunIds ?? []) {
-              const work = await tx.get<{ ticketId?: string; eventId: string }>('proactive-work', runId)
-              if (work?.ticketId && work.eventId === occurrence.eventId && !ticketIds.includes(work.ticketId)) ticketIds.push(work.ticketId)
+              const work = await tx.get<ProactiveWorkRecord>('proactive-work', runId)
+              if (work?.ticketId && work.eventId === occurrence.eventId) {
+                if (!ticketIds.includes(work.ticketId)) ticketIds.push(work.ticketId)
+                if (work.workBriefId) occurrence = { ...occurrence, workBriefId: work.workBriefId }
+              }
+              const run = await tx.get<ProactiveRun>('proactive-run', runId)
+              if (!run || run.eventId !== occurrence.eventId) continue
+              if (run.automation) occurrence = { ...occurrence, automation: run.automation,
+                mainId: run.automation.mainId, conversationId: run.automation.conversationId }
+              proactiveStates.push({ runId, state: run.state, ...(run.reason && { reason: run.reason }),
+                ...(run.automation && { automation: run.automation }) })
             }
+            if (proactiveStates.length) occurrence = { ...occurrence, proactiveStates }
             if (ticketIds.length) occurrence = { ...occurrence, status: 'delegated', ticketIds }
+            else {
+              const waiting = proactiveStates.find(item => item.state === 'waiting' || item.state === 'observed'
+                && (item.reason === 'AUTOMATION_DIRECTORY_REQUIRED' || item.reason === 'EXECUTION_PAUSED'))
+              if (waiting) occurrence = { ...occurrence, status: 'waiting', ...(waiting.reason && { reason: waiting.reason }) }
+              else if (proactiveStates.length && proactiveStates.every(item => item.state === 'suppressed' || item.state === 'stopped')) {
+                occurrence = { ...occurrence, status: 'blocked', reason: proactiveStates[0]!.reason ?? 'PROACTIVE_REVOKED' }
+              }
+            }
           }
           if (occurrence.handoffId) {
             const handoff = await tx.get<{ state: string; workBriefId?: string; lastError?: string }>('main-source-handoff', occurrence.handoffId)
@@ -331,11 +399,8 @@ export class ProductSchedules {
           const executionStatus = ticket?.constraint?.kind ?? outcomes.find(outcome => outcome?.status)?.status ?? intent?.reason
           if (executionStatus) occurrence = { ...occurrence, executionStatus }
           occurrences.push(occurrence)
-        }
-        if (!batch.cursor) return { ...rule, occurrences }
-        after = batch.cursor
       }
-      throw new CoreError('SCHEDULE_LIMIT', 'Occurrence history exceeds the 1000-entry budget.')
+      return { ...rule, occurrences, ...(historyTruncated && { historyTruncated }) }
     })
   }
 
@@ -369,7 +434,7 @@ export class ProductSchedules {
           return undefined
         }
         const due: ScheduledOccurrence = { ruleId: rule.ruleId, dueAt: latest, status: 'pending', ticketIds: [], attempts: 0, updatedAt: this.now(),
-          ...(rule.target.kind === 'proactive' ? { sourceRevision: source?.revision ?? 0 } : {}) }
+          ...(rule.target.kind === 'proactive' || rule.target.kind === 'main' && rule.target.workspaceId ? { sourceRevision: source?.revision ?? 0 } : {}) }
         if (!await tx.get('product-schedule-occurrence', occurrenceKey(rule.ruleId, latest))) {
           await tx.insert('product-schedule-occurrence', occurrenceKey(rule.ruleId, latest), due)
         }
@@ -382,20 +447,16 @@ export class ProductSchedules {
     for (const rule of items) {
       const pending = await this.storage.transaction(this.instanceId, async tx => {
         const due: ScheduledOccurrence[] = []
-        let after = occurrencePrefix(rule.ruleId)
-        for (let page = 0; page < 10; page++) {
-          const batch = await tx.scan<ScheduledOccurrence>('product-schedule-occurrence', { limit: 100, after })
-          for (const entry of batch.items) {
-            if (!entry.id.startsWith(`${occurrencePrefix(rule.ruleId)}:`)) return due
-            if (entry.value.status === 'pending' || entry.value.status === 'failed' && entry.value.attempts < 3) due.push(entry.value)
+        // History limits must never make later occurrences undiscoverable by a restarted poller.
+        for await (const page of occurrencePages(tx, rule.ruleId)) {
+          for (const entry of page) {
+            if (entry.status === 'waiting' || entry.status === 'pending' || entry.status === 'failed' && entry.attempts < 3) due.push(entry)
           }
-          if (!batch.cursor) return due
-          after = batch.cursor
         }
         return due
       })
       for (const item of pending) {
-        const claimed = await this.claim(item)
+        const claimed = await this.claim(item, now)
         if (!claimed) continue
         const { current, occurrence } = claimed
         try {
@@ -408,7 +469,9 @@ export class ProductSchedules {
           }))
           let patch: Partial<ScheduledOccurrence>
           if (latest.rule?.status === 'cancelled') patch = { status: 'cancelled', reason: 'SCHEDULE_CANCELLED' }
-          else if (error instanceof CoreError && error.code === 'EXECUTION_PAUSED') {
+          else if (current.target.kind === 'main' && current.target.workspaceId && directoryWait(error)) {
+            patch = { status: 'waiting', attempts: occurrence.attempts - 1, reason: 'AUTOMATION_DIRECTORY_REQUIRED' }
+          } else if (error instanceof CoreError && error.code === 'EXECUTION_PAUSED') {
             patch = { status: 'pending', attempts: occurrence.attempts - 1, reason: error.code }
           } else if (latest.source?.enabled === false) patch = { status: 'pending', reason: 'SCHEDULE_SOURCE_CLOSED' }
           else patch = { status: 'failed', reason: error instanceof CoreError ? error.code : 'DELIVERY_FAILED' }
@@ -419,28 +482,34 @@ export class ProductSchedules {
     return { occurrences: processed }
   }
 
-  private async claim(item: ScheduledOccurrence) {
+  private async claim(item: ScheduledOccurrence, tickAt: number) {
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const id = occurrenceKey(item.ruleId, item.dueAt)
       const current = await tx.get<ProductSchedule>('product-schedule', key(item.ruleId))
       const due = await tx.get<ScheduledOccurrence>('product-schedule-occurrence', id)
       const now = this.now()
       if (!current || current.authorizedBy !== this.actorId || !due || due.attempts !== item.attempts
-        || due.status !== 'pending' && due.status !== 'failed' || (due.leaseUntil ?? 0) > now) return
+        || !['pending', 'failed', 'waiting'].includes(due.status) || (due.leaseUntil ?? 0) > now) return
       if (current.status === 'cancelled') {
         await tx.replace('product-schedule-occurrence', id, { ...due, status: 'cancelled', reason: 'SCHEDULE_CANCELLED', updatedAt: now })
         return
       }
       const source = await sourceStateIn(tx, familyOf(current.ruleId))
       if (source?.enabled === false) return
-      if (current.target.kind === 'proactive' && due.sourceRevision !== (source?.revision ?? 0)) {
+      if (current.goal && !await goalActiveIn(tx, current.goal)) return
+      if (current.target.kind === 'main' && current.target.workspaceId && tickAt - due.dueAt > catchUpMs) {
+        await tx.replace('product-schedule-occurrence', id, { ...due, status: 'missed', reason: 'SCHEDULE_EXPIRED', updatedAt: now })
+        return
+      }
+      if ((current.target.kind === 'proactive' || current.target.kind === 'main' && current.target.workspaceId)
+        && due.sourceRevision !== (source?.revision ?? 0)) {
         await tx.replace('product-schedule-occurrence', id, { ...due, status: 'blocked', reason: 'SCHEDULE_SOURCE_CHANGED', updatedAt: now })
         return
       }
       if (await schedulePaused(tx, current.target)) return
       // A lost Host can retry the same source command after the lease expires.
       const occurrence = { ...due, attempts: due.attempts + 1, leaseUntil: now + 60_000, updatedAt: now }
-      if (occurrence.reason === 'EXECUTION_PAUSED') delete occurrence.reason
+      delete occurrence.reason
       await tx.replace('product-schedule-occurrence', id, occurrence)
       return { current, occurrence }
     })

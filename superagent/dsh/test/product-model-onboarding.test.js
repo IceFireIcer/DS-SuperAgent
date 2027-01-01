@@ -156,7 +156,7 @@ test('the guide has one primary action for setup or selection', () => {
     } finally { dom.window.close() }
   }
   assert.deepEqual(labels(), ['Set up a model'])
-  assert.deepEqual(labels({ setup: { keyProvider: official.id, canChooseModel: false }, signIn: open, openCustomModels: open }),
+  assert.deepEqual(labels({ setup: { keyProvider: official.id, canChooseModel: false }, signIn: open }),
     ['Set up a model'])
   assert.deepEqual(labels({ setup: { keyProvider: null, canChooseModel: true } }), ['Choose a model'])
 })
@@ -463,7 +463,7 @@ test('one account choice with duplicate model IDs writes once even when readback
   assert.equal(requests.filter(item => item.endpoint === 'send').length, 0)
 })
 
-test('custom model setup prefers the available native editor and rechecks Main on return', async context => {
+test('custom model setup lands on providers, offers the native editor and rechecks Main on return', async context => {
   const product = await mountProduct(context)
   const { act, click, document, fill, findButton, key, responses, slots, snapshot } = product
   const draft = document.querySelector('textarea')
@@ -488,7 +488,9 @@ test('custom model setup prefers the available native editor and rechecks Main o
     if (limit === 50 && holdRead) { holdRead = false; return firstRead.promise }
     return snapshot
   }
-  await click(findButton('Open settings to set up a custom model'))
+  await click(findButton('Open Models settings'))
+  assert.ok(document.querySelector('[data-part="providers"] .bt-provider-settings'))
+  await click(findButton('Open DSH model settings'))
   await click(findButton('Apply native model fixture'))
   const nativeDialog = document.querySelector('.bt-superagent-settings')
   const roles = [...nativeDialog.querySelectorAll('.bt-settings-item')]
@@ -540,7 +542,7 @@ test('the mounted account menu opens existing settings and returns focus to its 
 
   await click(connectors)
   const connectorDialog = document.querySelector('.bt-superagent-settings')
-  assert.equal(connectorDialog.querySelector('[aria-current=page] .bt-settings-label')?.textContent, 'Connections and messaging')
+  assert.equal(connectorDialog.querySelector('[aria-current=page] .bt-settings-label')?.textContent, 'Connect')
   assert.ok(findButton('Mailbox', connectorDialog), 'the real connector settings mounted')
   await click(findButton('Back to workbench', connectorDialog))
   await act(async () => delay(30))

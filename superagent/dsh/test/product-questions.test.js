@@ -97,6 +97,25 @@ for (const reason of ['attachment', 'upload', 'question', 'work', 'source handof
   })
 }
 
+test('a connector card grants only the selected work and keeps the original conversation and generation', async t => {
+  const request = question('service', { freeText: false, options: ['Allow for this work', 'Dismiss'],
+    connectorRequest: { connectorId: 'deepwiki', name: 'DeepWiki', purpose: 'Check the API docs', access: 'read',
+      connected: true, workspaceId: 'notes', sourceId: 'chat-42', environmentId: 'local', expiresAt: Date.now() + 60_000 } })
+  const { card, click, findButton, sent, waitFor } = await fixture(t, [request], {
+    'work-answer': ({ text }) => answered(request, { answerText: text }),
+  })
+  const panel = card('service')
+  for (const value of ['DeepWiki', 'Check the API docs', 'notes', 'chat-42', 'local']) assert.ok(panel.textContent.includes(value))
+  await click(findButton('Allow for this work', panel))
+  await waitFor(() => panel.dataset.state === 'answered')
+  const [answer] = sent('work-answer')
+  assert.deepEqual(answer, { commandId: answer.commandId, instanceId: 'fixture', conversationId: 'second',
+    workItemId: 'item-service', ticketId: 'ticket-service', attentionId: 'service', attentionVersion: 1,
+    expectedGeneration: 'generation-service', expectedDirectionVersion: 3, text: 'Allow for this work' })
+  assert.equal(sent('work-answer').length, 1)
+  assert.match(panel.textContent, /Connected/u)
+})
+
 test('parallel questions preserve the Main text, file and focus while the first answer is in flight', async t => {
   const alpha = question('alpha', { reason: 'Two editions exist.', impact: 'Only the note will change.', evidence: 'Draft revision 3.' })
   const beta = question('beta', { view: { title: 'Choose sections', view: { type: 'options', id: 'sections', multi: true,

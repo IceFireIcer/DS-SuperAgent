@@ -22,13 +22,15 @@ async function until(check, label) {
 test('one mock direct Ticket keeps its direction, human answer and stop across restart before an evidenced report', { timeout: integrationBudget(120_000) }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-product-'))
   const root = join(directory, 'work')
+  const independentRoot = join(directory, 'independent')
   await mkdir(root)
+  await mkdir(independentRoot)
   const request = 'Prepare release-note.txt as revision A; start preparation and wait for direction and human approval.'
   const correction = 'Use revision B for release-note.txt. Ask for approval before writing it.'
   const answer = 'Approve revision B.'
   const workerTurns = []
   const source = { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] }
-  let environment, native, sessions, storage, engine, chat, github
+  let environment, independentEnvironment, native, sessions, storage, engine, chat, github
 
   async function close() {
     const errors = []
@@ -41,11 +43,12 @@ test('one mock direct Ticket keeps its direction, human answer and stop across r
       () => sessions?.close(),
       () => native?.fiber.dispose(),
       () => environment?.close(),
+      () => independentEnvironment?.close(),
       () => storage?.close(),
     ]) {
       try { await dispose() } catch (error) { errors.push(error) }
     }
-    chat = github = engine = sessions = native = environment = storage = undefined
+    chat = github = engine = sessions = native = environment = independentEnvironment = storage = undefined
     if (errors.length) throw new AggregateError(errors, 'Product scenario cleanup failed.')
   }
   t.after(async () => {
@@ -86,13 +89,16 @@ test('one mock direct Ticket keeps its direction, human answer and stop across r
     environment = await LocalEnvironment.open({ id: 'project', instanceId: 'product-scenario', root,
       allowedActorIds: ['user'], permissions: ['read', 'write', 'command'], commands: {
         prepare: { argv: [process.execPath, '-e', "const fs=require('node:fs');fs.writeFileSync('preparation-started.txt','started');setInterval(()=>{},1000);setTimeout(()=>process.exit(1),45000)"], timeoutMs: 5000, backgroundTimeoutMs: 50000 },
-        'verify-independent': { argv: [process.execPath, '-e', "const fs=require('node:fs');if(fs.readFileSync('independent.txt','utf8')!=='independent checked\\n')process.exit(1);console.log('verified independent note')"], timeoutMs: 5000 },
         'verify-release': { argv: [process.execPath, '-e', "const fs=require('node:fs');if(fs.readFileSync('release-note.txt','utf8')!=='revision B approved\\n')process.exit(1);console.log('verified revision B approved')"], timeoutMs: 5000 },
+      } })
+    independentEnvironment = await LocalEnvironment.open({ id: 'independent', instanceId: 'product-scenario', root: independentRoot,
+      allowedActorIds: ['user'], permissions: ['read', 'write', 'command'], commands: {
+        'verify-independent': { argv: [process.execPath, '-e', "const fs=require('node:fs');if(fs.readFileSync('independent.txt','utf8')!=='independent checked\\n')process.exit(1);console.log('verified independent note')"], timeoutMs: 5000 },
       } })
     native = await nativeContext(join(directory, 'sessions'), respond)
     sessions = new NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
     storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
-    engine = new Engine(storage, 'product-scenario', source, { scanIntervalMs: 20, retryDelayMs: 10 }, sessions, [environment], { maxSlots: 2 })
+    engine = new Engine(storage, 'product-scenario', source, { scanIntervalMs: 20, retryDelayMs: 10 }, sessions, [environment, independentEnvironment], { maxSlots: 2 })
     chat = await createChatServer(engine)
     engine.effects.start()
   }
@@ -116,7 +122,7 @@ test('one mock direct Ticket keeps its direction, human answer and stop across r
   assert.equal(job.settled, false)
   assert.deepEqual((await engine.conversation(ticketId)).reports, [])
 
-  const second = await post('/request', { commandId: 'independent-request', eventId: 'second-message', text: 'Check an independent note while preparation runs.', environmentId: 'project' })
+  const second = await post('/request', { commandId: 'independent-request', eventId: 'second-message', text: 'Check an independent note while preparation runs.', environmentId: 'independent' })
   assert.notEqual(second.ticketId, ticketId)
   await until(async () => (await engine.conversation(second.ticketId)).status === 'ready', 'the overlapping Ticket result')
   const independent = await engine.conversation(second.ticketId)

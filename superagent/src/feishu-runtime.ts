@@ -18,6 +18,7 @@ import type { MembershipSnapshot } from './membership.js'
 import { recordSourceEcho, type ProactiveIncident, type SourceReceipt } from './source-events.js'
 
 export interface FeishuRuntimeOptions {
+  pairedChat?: (event: FeishuNativeEvent) => boolean
   storage: Storage
   instanceId: string
   tenantKey: string
@@ -71,10 +72,11 @@ export class FeishuRuntime {
     if (!Array.isArray(options.allowedActorIds) || !options.allowedActorIds.includes(options.actorId)
       || !Array.isArray(options.selfActorIds) || !options.selfActorIds.length) throw new CoreError('INVALID_CONFIG', 'Configure the Feishu receiving actor and native bot identities explicitly.')
     for (const id of [...options.allowedActorIds, ...options.selfActorIds]) identifier(id, 'nativeActorId')
-    const { api, intake, storage, attachmentIntake, resolveIncident, ...configuration } = options
+    const { api, intake, storage, attachmentIntake, pairedChat, resolveIncident, ...configuration } = options
     if (resolveIncident !== undefined && typeof resolveIncident !== 'function') throw new CoreError('INVALID_CONFIG', 'Use a trusted Feishu incident resolver.')
     this.options = { ...structuredClone(configuration), storage, api: { ...api }, ...(intake ? { intake: { ...intake } } : {}),
-      ...(attachmentIntake ? { attachmentIntake } : {}), ...(resolveIncident ? { resolveIncident } : {}) }
+      ...(attachmentIntake ? { attachmentIntake } : {}), ...(resolveIncident ? { resolveIncident } : {}),
+      ...(pairedChat ? { pairedChat } : {}) }
     this.setupTimeoutMs = options.setupTimeoutMs ?? 60000
     if (!Number.isInteger(this.setupTimeoutMs) || this.setupTimeoutMs < 1000 || this.setupTimeoutMs > 300000) throw new CoreError('INVALID_CONFIG', 'Feishu setup is bounded at 1–300 seconds.')
     this.config = { tenantKey: options.tenantKey, chatIds: [...options.chatIds], selfActorIds: [...new Set([...options.selfActorIds, api.appId])],
@@ -113,7 +115,7 @@ export class FeishuRuntime {
     this.engine = engine
     const source = new FeishuRuntimeSource(this.options.storage, this.options.instanceId, engine, this.config,
       this.binding.sourceInstanceId, this.binding.actorId, !!this.binding.intake,
-      this.api, () => this.controller?.signal ?? AbortSignal.abort(), this.options.attachmentIntake, this.options.resolveIncident)
+      this.api, () => this.controller?.signal ?? AbortSignal.abort(), this.options.attachmentIntake, this.options.resolveIncident, this.options.pairedChat)
     this.members = new FeishuMemberSync(this.api, engine, this.config.chatIds)
     this.poller = new FeishuPoller(source, {
       setup: async () => {},
@@ -262,7 +264,8 @@ class FeishuRuntimeSource extends FeishuSource {
     private readonly scope: FeishuSourceConfig, sourceInstanceId: string, private readonly receiverActorId: string,
     private readonly intakeConfigured: boolean, private readonly api: FeishuOpenApi,
     private readonly runtimeSignal: () => AbortSignal, private readonly attachmentIntake?: FeishuRuntimeOptions['attachmentIntake'],
-    private readonly resolveIncident?: FeishuRuntimeOptions['resolveIncident']) {
+    private readonly resolveIncident?: FeishuRuntimeOptions['resolveIncident'],
+    private readonly pairedChat?: FeishuRuntimeOptions['pairedChat']) {
     super(runtimeStorage, runtimeInstanceId, runtimeEngine, scope)
     this.sourceInstanceId = sourceInstanceId
   }
@@ -285,6 +288,9 @@ class FeishuRuntimeSource extends FeishuSource {
         version: event.updateTime ? { order: 'sequence', value: event.updateTime } : { order: 'opaque', value: event.eventId },
         authorId: event.senderId, authorKind: event.senderKind ?? 'bot', addressing,
       })
+    } else if (type === 'created' && addressing !== 'ambient' && (event.senderKind ?? 'human') === 'human' && this.pairedChat?.(event)) {
+      // The chat binding owns its Main and workspace even if source polling wins the race.
+      receipt = { status: 'filtered', reason: 'PAIRED_CHAT' }
     } else if (event.updateTime === undefined && !event.deleted) {
       // The guarded source transaction must revoke the old projection before any cursor advances.
       // Recording only a quarantine checkpoint would leave its old text usable as authorization.
@@ -369,7 +375,7 @@ class FeishuRuntimeSource extends FeishuSource {
   }
 }
 
-function imageType(bytes: Buffer): { mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; extension: string } | undefined {
+export function imageType(bytes: Buffer): { mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; extension: string } | undefined {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return { mediaType: 'image/png', extension: 'png' }
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { mediaType: 'image/jpeg', extension: 'jpg' }
   if (bytes.subarray(0, 6).toString('ascii') === 'GIF87a' || bytes.subarray(0, 6).toString('ascii') === 'GIF89a') return { mediaType: 'image/gif', extension: 'gif' }

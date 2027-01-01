@@ -4,7 +4,7 @@
 
 ## Run from source
 
-Requires Node.js 24.9 or later in the 24 series.
+Use Node.js `^24.22.3 || >=26.13.1` for the desktop app and its pinned DSH. The `superagent/` package also supports Node.js 25.x.
 
 ```powershell
 npm --prefix superagent ci

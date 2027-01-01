@@ -3,6 +3,12 @@ export const WORK_GRAPH_CSS = `
 dialog.bt-work-graph{box-sizing:border-box;border:0;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0 clamp(24px,4vw,72px) 32px;background:var(--bt-board-soft);overflow:auto;overscroll-behavior:contain}
 .bt-work-graph small,.bt-graph-impact,.bt-graph-edge,.bt-work-graph>p{font-size:var(--bt-font-small);font-variant-numeric:tabular-nums;color:var(--bt-ink-2)}
 .bt-work-graph :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+.bt-plan-evidence{display:grid;gap:6px;min-width:0;font-size:var(--bt-font-small);overflow-wrap:anywhere}
+.bt-plan-evidence small{font-size:inherit;color:var(--bt-ink-2)}
+.bt-plan-evidence [data-blocker]{color:var(--bt-warn,var(--bt-ink-2))}
+.bt-plan-evidence .bt-graph-jump,.bt-return-to-branch{color:var(--bt-accent-text);text-align:start;white-space:normal;max-width:100%;overflow-wrap:anywhere;cursor:pointer}
+.bt-return-to-branch{align-self:flex-start;margin-inline:var(--bt-board-gutter)}
+.bt-plan-evidence button:focus-visible,.bt-return-to-branch:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-graph-tools,.bt-graph-group header,.bt-graph-origin,.bt-graph-flow,.bt-graph-link,.bt-graph-actions{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
 .bt-graph-tools{justify-content:flex-end;gap:4px;padding-bottom:8px}
 .bt-graph-tools .bt-soft{background:transparent;color:var(--bt-ink-2)}

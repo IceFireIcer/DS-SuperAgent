@@ -263,7 +263,7 @@ test('leaving a changed Roles form asks before losing the draft or its destinati
     () => click(findButton('Connectors', document.querySelector('.bt-product-footer'))),
     () => key(field(), 'Escape'),
     () => click(findButton('Cancel', dialog())),
-    () => openGroup('Models and providers'),
+    () => openGroup('Models'),
     () => click(launcher),
   ]) {
     await leave()
@@ -294,9 +294,9 @@ test('leaving a changed Roles form asks before losing the draft or its destinati
   assert.equal(field().value, '')
   await click(field().closest('details').querySelector('summary'))
   await fill(field(), 'Draft before a sidebar jump.')
-  await openGroup('Models and providers')
+  await openGroup('Models')
   await click(findButton('Discard changes'))
-  assert.equal(document.activeElement.textContent, 'Models and providers')
+  assert.equal(document.activeElement.textContent, 'Models')
   await openRoles()
   assert.equal(field().value, '')
   await click(field().closest('details').querySelector('summary'))

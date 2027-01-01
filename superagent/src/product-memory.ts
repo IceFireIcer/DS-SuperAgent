@@ -3,6 +3,7 @@ import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier } from './model.js'
 import { bindRecall, type RecallScore } from './context-recall.js'
 import {
+  externalMemoryScopeIn, type ExternalMemoryScope, type MemoryFactReader,
   memoryFactCurrentIn, memoryFactIn, memoryFactScopeIn, memoryMainIn, memoryMainReaderIn, memoryRouterIn,
   memoryWorkCurrentIn, memoryWorkerIn, memoryWorkIn, ProjectIndex, type MemoryFactReference, type ProjectReader,
 } from './project-index.js'
@@ -305,7 +306,7 @@ export class ProductMemory {
     }
   }
 
-  private async validity(tx: AsyncTx, content: MemoryContent, reader?: MemoryReader) {
+  private async validity(tx: AsyncTx, content: MemoryContent, reader?: MemoryFactReader) {
     const now = this.now()
     if (content.expiresAt !== undefined && content.expiresAt <= now) return 'expired'
     if (content.fact && !await memoryFactCurrentIn(tx, content.fact, now, reader)) return 'conflict'
@@ -370,7 +371,7 @@ export class ProductMemory {
   }
 
   private async searchIn(tx: AsyncTx, reader: MemoryReader, workItemId: string | undefined, wanted: string[] | RecallScore, limit: number) {
-    const matches: Array<{ id: string; scope: MemoryScope; snippet: string; score: number }> = []
+    const matches: Array<{ id: string; scope: MemoryScope; snippet: string; score: number; fact?: Pick<MemoryFactReference, 'id' | 'revision'> }> = []
     let after: string | undefined
     for (let scanned = 0; scanned < MAX_SCAN; scanned += 100) {
       const page = await tx.scan<MemoryEntry>('product-memory', { limit: 100, ...(after ? { after } : {}) })
@@ -379,7 +380,8 @@ export class ProductMemory {
         const text = value.text!.toLocaleLowerCase()
         const score = typeof wanted === 'function' ? wanted(text) : wanted.filter(token => text.includes(token)).length
         if (score && await this.validity(tx, value, reader) === 'current') {
-          matches.push({ id: value.id, scope: this.readerScope(value.scope, reader, workItemId), snippet: value.text!.slice(0, 200), score })
+          matches.push({ id: value.id, scope: this.readerScope(value.scope, reader, workItemId), snippet: value.text!.slice(0, 200), score,
+            ...(value.fact ? { fact: { id: value.fact.id, revision: value.fact.revision } } : {}) })
         }
       }
       if (!page.cursor) break
@@ -401,9 +403,25 @@ export class ProductMemory {
   async recall(reader: MemoryReader, score: RecallScore) {
     return this.storage.transaction(this.instanceId, async tx => {
       const { workItemId } = await this.authorize(tx, reader)
-      const matches = await this.searchIn(tx, reader, workItemId, score, 8)
-      return matches.map(({ id, scope, snippet, score }) => ({ id, scope: scope.kind, snippet, score }))
+      // Several approved memories may cite the same fact. Apply the role limit after merging with the index.
+      const matches = await this.searchIn(tx, reader, workItemId, score, MAX_SCAN)
+      return matches.map(({ scope, ...match }) => ({ ...match, scope: scope.kind }))
     })
+  }
+
+  async externalAccessIn(tx: AsyncTx, scope: ExternalMemoryScope) {
+    const owner = await externalMemoryScopeIn(tx, scope)
+    const target: MemorySideTarget = scope.workItemId === undefined ? { kind: 'main', conversationId: scope.conversationId }
+      : { kind: 'work', workItemId: scope.workItemId }
+    const { reader, workItemId, version } = await this.sideReader(tx, target)
+    const factReader: MemoryFactReader = reader.role === 'main' ? { role: 'external', scopes: owner.scopes } : reader
+    const read = async (id: string, revision: number) => {
+      const entry = await tx.get<MemoryEntry>('product-memory', id)
+      if (!entry || entry.id !== id || entry.revision !== revision || !this.visible(entry, reader, workItemId)
+        || await this.validity(tx, entry, factReader) !== 'current') return undefined
+      return entry.text
+    }
+    return { read, scopeKey: digest([tx.instanceId, owner.mainId, scope]), version: digest([owner.version, version]) }
   }
 
   async sideSearch(target: MemorySideTarget, query: string, limit = 10) {

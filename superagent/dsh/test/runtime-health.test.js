@@ -373,7 +373,7 @@ test('model and channel cards open the matching settings page and return to the 
     ] })
     await click(document.querySelector('.bt-health-header button:enabled'))
     assert.match(document.querySelector('[data-health-card=channels]').textContent, label)
-    await visitCard(app, 'channels', () => settings('Connections and messaging', destination))
+    await visitCard(app, 'channels', () => settings('Connect', destination))
   }
   assert.ok(requests.some(request => request.endpoint === 'im-accounts' && request.payload.operation === 'list'))
   assertReadsOnly(requests)

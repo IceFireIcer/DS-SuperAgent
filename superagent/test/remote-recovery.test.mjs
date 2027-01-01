@@ -224,6 +224,8 @@ test('on Linux with /proc, a daemon restart distinguishes a live process range f
   const terminalPid = Number(await readFile(join(device.root, 'hold.pid'), 'utf8'))
   ownedPids.add(terminalPid)
   assert.notEqual(terminalPid, livePid)
+  // The process writes its PID before it prints. Kill only after the device has retained the output under test.
+  await until(() => terminal.read().stdout.text.includes('started'), 'the second job output')
   await device.kill()
   try { process.kill(terminalPid, 'SIGKILL') } catch { /* The process exited with the daemon. */ }
   await until(() => {

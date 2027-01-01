@@ -6,6 +6,8 @@ import type { AsyncTx, Storage } from './storage.js'
 import type { Effect, EffectContext, EffectHandler, EffectResult } from './effects.js'
 import type { SourceEvent, SourceEvents } from './source-events.js'
 import { isCurrentSourceEvent } from './source-events.js'
+import { requesterForPolicy } from './source-ownership.js'
+import { mainPrefix } from './main-conversation.js'
 import { localDeliveryChannel, type Deliveries, type Delivery, type DeliveryChannel } from './deliveries.js'
 import type { Attention } from './attention.js'
 import type { Assignment, ReadyReport } from './execution.js'
@@ -13,9 +15,12 @@ import type { DeliveryState } from './delivery-state.js'
 import { associatedInput, type WorkInputs } from './work-inputs.js'
 import type { MainSourceHandoff } from './main-source.js'
 import type { FeishuSourceReply } from './feishu-delivery.js'
+import { deliverPeriodicReport } from './periodic-reports.js'
 import { mainResultReply, type MainWorkBrief } from './work-delegation.js'
 import { operationBlockedIn } from './operation-receipts.js'
 import { isExecutionPaused } from './execution-pauses.js'
+import { dependencyState } from './work-dependencies.js'
+import { jointDeliveryBlockedIn, type JointAccess } from './work-integration.js'
 
 interface MainReplyRecord extends FeishuSourceReply {
   handoffId: string
@@ -58,6 +63,7 @@ export class Outbox {
     private readonly deliveryState: DeliveryState,
     private readonly inputs: WorkInputs,
     channel?: DeliveryChannel,
+    private readonly jointAccess?: JointAccess,
   ) {
     this.channel = channel ?? localDeliveryChannel
   }
@@ -74,6 +80,7 @@ export class Outbox {
       return { type: 'unknown', reason: 'READ_ONLY_INSPECTION_UNAVAILABLE' }
     }
     if (effect.payload.type === 'main-source-reply') return this.deliverMainReply(effect, context, reconciling)
+    if (effect.payload.type === 'periodic-report') return deliverPeriodicReport(this.storage, this.instanceId, effect, context, reconciling, this.channel)
     const ticketId = String(effect.payload.ticketId)
     const deliveryId = typeof effect.payload.deliveryId === 'string' ? effect.payload.deliveryId : undefined
     const prepared = await this.storage.transaction(this.instanceId, async transaction => {
@@ -95,7 +102,7 @@ export class Outbox {
         // GitHub can read the original marker after a direction change, while the requester remains authorized.
         const origin = trigger.deliveryOrigin
         if (github && delivery.purpose === 'result' && origin) {
-          const blocked = await reconciliationBlock(transaction, origin.source.sourceInstanceId, origin.authorId)
+          const blocked = await reconciliationBlock(transaction, origin.source.sourceInstanceId, requesterForPolicy(origin))
           if (blocked) return { blocked }
         } else if (!github && delivery.purpose === 'result' && (origin || trigger.source.sourceInstanceId === 'product-desktop'
           || await transaction.get('work-ticket', ticketId))) {
@@ -163,6 +170,8 @@ export class Outbox {
 
   private async dispatchBlocked(tx: AsyncTx, delivery: Delivery, trigger: Work['trigger']) {
     const { ticketId } = delivery
+    if (delivery.purpose === 'result' && (await dependencyState(tx, ticketId)).blocked) return true
+    if (delivery.purpose === 'result' && await jointDeliveryBlockedIn(tx, ticketId, true, this.jointAccess)) return true
     if (await isExecutionPaused(tx, { ticketId }) || await operationBlockedIn(tx, ticketId)) return true
     const sources = new Set([trigger.source.sourceInstanceId, delivery.destination.sourceInstanceId])
     for (const id of sources) {
@@ -192,7 +201,7 @@ export class Outbox {
       const event = await tx.get<SourceEvent>('source-event', reply.sourceEventId)
       const policy = await tx.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state',
         JSON.stringify(['policy-state', reply.destination.sourceInstanceId]))
-      const state = await tx.get<{ mainId: string }>('main-state', 'main')
+      const state = await tx.get<{ mainId: string }>('main-state', mainPrefix(handoff?.imDestination?.conversationId ?? 'main') + 'main')
       if (!handoff || handoff.state !== 'presented' || handoff.workBriefId || handoff.mainId !== reply.mainId
         || state?.mainId !== reply.mainId || handoff.sourceEventId !== reply.sourceEventId
         || handoff.sourceInstanceId !== reply.destination.sourceInstanceId || handoff.authorId !== reply.destination.actorId
@@ -202,7 +211,7 @@ export class Outbox {
         || event.authorId !== reply.destination.actorId || event.authorKind !== 'human' || event.addressing === 'ambient'
         || event.objectId !== reply.destination.eventId || event.threadId !== reply.destination.threadId
         || JSON.stringify(event.version) !== JSON.stringify(reply.nativeVersion) || !await isCurrentSourceEvent(tx, event)
-        || !policy?.configuration.allowedRequesterIds.includes(event.authorId)) {
+        || !policy?.configuration.allowedRequesterIds.includes(requesterForPolicy(event))) {
         return { invalid: 'SOURCE_NOT_CURRENT: the Main reply source, audience or authorization changed.' }
       }
       return { reply: { ...reply, attempts: receipt?.attempts ?? effect.attempts } }
@@ -257,7 +266,7 @@ export class Outbox {
     const requireOriginPolicy = delivery.purpose === 'result' || trigger.deliveryOrigin?.source.kind === 'github'
     if (trigger.deliveryOrigin && (!originEvent || !await isCurrentSourceEvent(transaction, originEvent)
       || originEvent.authorId !== trigger.deliveryOrigin.authorId
-      || originPolicy && !originPolicy.configuration.allowedRequesterIds.includes(originEvent.authorId)
+      || originPolicy && !originPolicy.configuration.allowedRequesterIds.includes(requesterForPolicy(originEvent))
       || requireOriginPolicy && (!originPolicy || !matchesOrigin(trigger.deliveryOrigin, originEvent)))) {
       return 'SOURCE_NOT_CURRENT: the original Main source is no longer current and authorized.'
     }
@@ -296,7 +305,7 @@ export class Outbox {
       if (evidence) {
         if (!await isCurrentSourceEvent(transaction, evidence)) return 'SOURCE_NOT_CURRENT: the destination evidence is no longer current.'
         const policy = await transaction.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state', JSON.stringify(['policy-state', evidence.source.sourceInstanceId]))
-        if (policy && !policy.configuration.allowedRequesterIds.includes(evidence.authorId)) return 'ACTOR_NOT_ALLOWED: the destination follow-up actor is no longer authorized.'
+        if (policy && !policy.configuration.allowedRequesterIds.includes(requesterForPolicy(evidence))) return 'ACTOR_NOT_ALLOWED: the destination follow-up actor is no longer authorized.'
       }
       if (delivery.basis.kind !== 'ready-report') return 'INVALID_DELIVERY: a result needs a ready-report basis.'
       const report = await transaction.get<ReadyReport>('report', delivery.ticketId)
@@ -312,7 +321,7 @@ export class Outbox {
         }
         const allowEnded = ticket.state === 'ended' && effect.attempts > 1
           && delivery.effectId === effect.id && delivery.effectGeneration === effect.generation
-        const reply = await mainResultReply(transaction, delivery.ticketId, report.id, allowEnded)
+        const reply = await mainResultReply(transaction, delivery.ticketId, report.id, allowEnded, this.jointAccess)
         if (!reply || ('text' in reply ? delivery.text !== reply.text
           : createHash('sha256').update(delivery.text).digest('hex') !== reply.digest)
           || delivery.basis.directionVersion !== report.directionVersion) {
@@ -345,7 +354,7 @@ export class Outbox {
       if (event) {
         if (!await isCurrentSourceEvent(transaction, event)) return 'SOURCE_NOT_CURRENT: the question event is no longer current.'
         const policy = await transaction.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state', JSON.stringify(['policy-state', event.source.sourceInstanceId]))
-        if (policy && !policy.configuration.allowedRequesterIds.includes(event.authorId)) return 'ACTOR_NOT_ALLOWED: the question author is no longer authorized.'
+        if (policy && !policy.configuration.allowedRequesterIds.includes(requesterForPolicy(event))) return 'ACTOR_NOT_ALLOWED: the question author is no longer authorized.'
       }
       if (ticket.constraint?.kind !== 'waiting-human' || ticket.constraint.attentionId !== attention.id
         || attention.directionVersion !== undefined && attention.directionVersion !== (ticket.directionVersion ?? 1)) {
@@ -365,7 +374,7 @@ export class Outbox {
       }
       if (!await isCurrentSourceEvent(transaction, question)) return 'SOURCE_NOT_CURRENT: the answered question is no longer current.'
       const policy = await transaction.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state', JSON.stringify(['policy-state', question.source.sourceInstanceId]))
-      if (policy && !policy.configuration.allowedRequesterIds.includes(question.authorId)) return 'ACTOR_NOT_ALLOWED: the question author is no longer authorized.'
+      if (policy && !policy.configuration.allowedRequesterIds.includes(requesterForPolicy(question))) return 'ACTOR_NOT_ALLOWED: the question author is no longer authorized.'
       if (delivery.destination.sourceInstanceId !== question.source.sourceInstanceId || delivery.destination.actorId !== question.authorId
         || delivery.destination.eventId !== question.objectId || delivery.destination.threadId !== question.threadId) {
         return 'DESTINATION_MISMATCH: an answer returns to the human question it names.'

@@ -156,6 +156,91 @@ function capabilityName(value) {
   return value.trim().normalize('NFKC').toLowerCase()
 }
 
+const requestDecision = { approved: 'Approved', rejected: 'Rejected', pending: 'Needs approval' }
+const stepName = { installation: 'Installation', enablement: 'Activation', resourceGrant: 'Resource grant', actionGrant: 'Action permission' }
+const stepState = { complete: 'Complete', pending: 'Pending', blocked: 'Blocked' }
+
+function ExtensionRequests({ call, instanceId }) {
+  const [requests, setRequests] = useState([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [refresh, reload] = useState(0)
+  const command = useRef(null)
+  const focus = useRef(null)
+  const section = useRef(null)
+  useEffect(() => {
+    let current = true
+    void call('capability-request-list', { instanceId }).then(result => {
+      if (current) setRequests(result?.requests ?? [])
+    }, failure => {
+      if (!current) return
+      setRequests([])
+      setError(failure.message)
+    })
+    return () => { current = false }
+  }, [call, instanceId, refresh])
+  useLayoutEffect(() => {
+    if (busy || !focus.current) return
+    const summary = [...section.current?.querySelectorAll('summary') ?? []].find(item => item.dataset.extensionId === focus.current)
+    summary?.focus({ preventScroll: true })
+    focus.current = null
+  }, [requests, busy])
+
+  async function update(request, action, approved) {
+    if (command.current?.running) return
+    const { id, revision: expectedRevision } = request
+    const identity = JSON.stringify([id, expectedRevision, action, approved])
+    const commandId = command.current?.identity === identity ? command.current.commandId : crypto.randomUUID()
+    command.current = { identity, commandId, running: true }
+    setBusy(true)
+    setError('')
+    try {
+      const result = await call('capability-request-' + action, { instanceId, id, expectedRevision, commandId,
+        ...(action === 'review' ? { approved } : {}) })
+      const next = result.request ?? result
+      setRequests(rows => rows.map(row => row.id === id ? next : row))
+      command.current = null
+    } catch (failure) {
+      command.current.running = false
+      setError(failure.message)
+      if (failure.code === 'SOURCE_NOT_AUTHORIZED' || failure.code === 'CLIENT_REVOKED') setRequests([])
+      if (failure.code === 'CAPABILITY_REVISION_CONFLICT') reload(value => value + 1)
+    } finally {
+      focus.current = id
+      setBusy(false)
+    }
+  }
+  if (!requests.length && !error) return null
+  return h('div', { ref: section, 'data-extension-requests': '', 'aria-busy': busy },
+    error ? h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft',
+      onClick: () => { setError(''); reload(value => value + 1) } }, t('Retry')) }, hostText(error)) : null,
+    requests.length ? h(SectionCard, { title: t('Extension requests') }, requests.map(request => {
+      const { id, candidate, decision, purpose, environment, permissions, stages, blocker, requiresRestart } = request
+      const canInstall = candidate.kind === 'agent-plugin' && decision === 'approved'
+      const installed = stages.installation === 'complete'
+      const button = (label, action, approved) => h('button', { type: 'button', disabled: busy, className: 'bt-soft',
+        'data-extension-action': action, onClick: () => update(request, action, approved) }, t(label))
+      return h('details', { key: id, className: 'bt-extension-request' },
+        h('summary', { 'data-extension-id': id }, candidate.name + ' @ ' + candidate.version + ' · ' + t(requestDecision[decision])),
+        h(DetailList, { items: [
+          { label: t('Source'), value: candidate.source }, { label: t('Purpose'), value: purpose },
+          { label: t('Execution environment'), value: environment },
+          { label: t('Dependencies'), value: candidate.dependencies.join(', ') || t('None') },
+          { label: t('Required permissions'), value: permissions.join(', ') || t('None') },
+          { label: t('Restart required'), value: requiresRestart === null ? t('Unknown') : t(requiresRestart ? 'Yes' : 'No') },
+          ...Object.entries(stepName).map(([key, label]) => ({ label: t(label), value: t(stepState[stages[key]]) })),
+        ] }),
+        blocker && decision !== 'rejected' ? h('p', { className: 'bt-ps-description' }, hostText(blocker)) : null,
+        request.work && decision === 'pending' ? h('p', null, t('Review this request in the original Main conversation.')) : null,
+        h('div', { className: 'bt-ps-actions' },
+          !request.work && decision === 'pending' ? button('Reject', 'review', false) : null,
+          !request.work && decision === 'pending' ? button('Approve', 'review', true) : null,
+          canInstall && !installed ? button('Install extension', 'install') : null,
+          canInstall && installed && stages.enablement !== 'complete' ? button('Enable extension', 'enable') : null,
+          canInstall && installed ? button('Verify installation', 'verify') : null))
+    })) : null)
+}
+
 export function CapabilitySettings(props) {
   return h(CapabilityLibrary, { ...props, key: `${props.binding.instanceId}:${Boolean(props.readOnly)}` })
 }
@@ -330,6 +415,7 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
                 restricted ? null : action('Edit', () => choose('edit', item), hostBusy,
                   { 'aria-label': t('Edit {name}', { name: item.name }), 'data-cap-trigger': `edit:${item.id}` })) })
           })) : null) : null,
+      restricted || editingHost ? null : h(ExtensionRequests, { call, instanceId }),
       restricted ? null : h(ProductMcpSettings, { binding, call, onConfigured: setHasHostTool, onEditing: setEditingHost,
         onBusy: setHostBusy }))
   }

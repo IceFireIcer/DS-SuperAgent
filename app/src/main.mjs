@@ -1,9 +1,9 @@
 // Electron main process: one window for DS SuperAgent, served by the app's own DSH Host.
 // The window loads the Host's loopback address as DSH Web does: DSH's sign-in sends the page's
 // origin as the address the browser comes back to, and accepts only a loopback one.
-import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, session, shell as electronShell, Tray } from 'electron'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, Tray } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { release } from 'node:os'
@@ -19,6 +19,9 @@ import { BotViews, isBotId } from './bot-views.mjs'
 import { importFromBrowser, listSources } from './browser-sources.mjs'
 import { CookieImports, isProductBrowserImportId, ProductCookieImports } from './cookie-import.mjs'
 import { CredentialImports } from './credential-import.mjs'
+import { createChatGPTBridge } from './chatgpt-bridge.mjs'
+import { createChatGPTRelay } from './chatgpt-relay.mjs'
+import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { parseCookieFile } from './cookie-parse.mjs'
 import { userDshHome, userDshHomes } from './dsh-home.mjs'
 import { real, within } from './copy-tree.mjs'
@@ -124,6 +127,7 @@ let maintenance
 let resetting = false
 let startup
 let quietStartup = false
+let startupSoundMuted = false
 let updateLaunchPending = false
 let updateExitAllowed = false
 let updateExitCommitted = false
@@ -172,6 +176,7 @@ const botViews = new BotViews({
 const cookieImports = new CookieImports()
 const productCookieImports = new ProductCookieImports()
 const credentialImports = new CredentialImports()
+let chatgpt
 const remoteProduct = new RemoteProductClient()
 const classicAgent = createDesktopClassicAgent({ window: () => mainWindow, remote: () => remoteProduct.status().connected })
 const operationsLog = createOperationsLog(join(app.getPath('userData'), 'logs', 'operations.jsonl'))
@@ -224,6 +229,7 @@ const shell = createShell({
     startupScreen.focus()
   },
   quit: () => { app.quit() },
+  replay: () => { void replayStartup().catch(() => note('shell', 'STARTUP_REPLAY_UNAVAILABLE')) },
   locations: () => {
     if (!places || !loadedWindows.has(mainWindow) || hostState !== HOST_STATE.running) return
     shell.open()
@@ -233,13 +239,23 @@ const shell = createShell({
   status: () => hostState,
   onSuspend: () => { suspended = true; clearComputer(true) },
   onResume: () => resumeHost(),
-  busy: () => choosing !== undefined || copying !== undefined || startupScreen.active(),
+  busy: () => choosing !== undefined || copying !== undefined || (startupScreen.active() && !startupScreen.replaying()),
   ready: () => !failed && !stopping && bootstrap !== undefined,
   notice: { marker: () => join(app.getPath('userData'), 'tray-close-acknowledged'), show: (options) => dialog.showMessageBox(options) },
   // Without a tray the close asks whether the app should end.
   fallback: { show: (options) => dialog.showMessageBox(options) },
 })
-const startupScreen = createStartupScreen({ WebContentsView, ipcMain, nativeTheme, quitting: shell.isQuitting, onFailure: fail })
+const startupScreen = createStartupScreen({ WebContentsView, ipcMain, nativeTheme,
+  quitting: shell.isQuitting, onFailure: fail,
+  viewingFile: () => join(app.getPath('userData'), 'startup-v4'),
+  getSoundMuted: () => startupSoundMuted,
+  setSoundMuted(muted) {
+    startupSoundMuted = muted
+    try {
+      writeFileSync(join(app.getPath('userData'), 'startup-sound'), muted ? 'muted' : 'enabled')
+    } catch { /* Keep the in-memory preference. */ }
+  },
+})
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
 app.once('will-quit', () => {
   opening?.abort()
@@ -341,6 +357,12 @@ function unlockProductData() {
   hostLockPid = undefined
 }
 
+function closeChatGPT() {
+  const bridge = chatgpt
+  chatgpt = undefined
+  return bridge?.close().catch(() => note('host', 'PLAN_RELAY_CLOSE_FAILED'))
+}
+
 function stopHost({ forBackup = false, verifyReset, holdLock = forBackup || Boolean(verifyReset) } = {}) {
   stopping = true
   clearComputer(true)
@@ -353,7 +375,7 @@ function stopHost({ forBackup = false, verifyReset, holdLock = forBackup || Bool
       hostLockPid = process.pid
     } else unlockProductData()
   }
-  hostStop ??= Promise.resolve().then(() => host?.stop(verifyReset ? { purpose: 'reset' } : { forBackup })).then(checkpoint => {
+  hostStop ??= Promise.resolve().then(closeChatGPT).then(() => host?.stop(verifyReset ? { purpose: 'reset' } : { forBackup })).then(checkpoint => {
     confirmedExit()
     return checkpoint
   }, (error) => {
@@ -371,6 +393,7 @@ function stopHost({ forBackup = false, verifyReset, holdLock = forBackup || Bool
 // The Host is gone while the computer sleeps: the app hears it when it wakes, and replaces it
 // then. Outside a sleep the failure is the user's now, with a chance to try again.
 function hostFailure(error) {
+  void closeChatGPT()
   clearComputer(false)
   note('host', 'HOST_FAILED', app.getVersion())
   if (suspended) { deferredFailure = error; return }
@@ -379,8 +402,20 @@ function hostFailure(error) {
 
 // A Host that the shell listens to: the browser resource endpoint and a failure both arrive here.
 function wireHost(instance) {
+  chatgpt = createChatGPTBridge({
+    getSignIn: () => createChatGPTSignIn({
+      userData: join(profileHome(places.dataDir), 'core'),
+      safeStorage,
+      mockKeychain: process.platform === 'darwin' && app.commandLine.hasSwitch('use-mock-keychain'),
+    }),
+    getRelay: signIn => createChatGPTRelay({ signIn }),
+    openExternal: url => electronShell.openExternal(url),
+  })
   instance.onMessage(message => {
     if (instance !== host || stopping) return
+    if (chatgpt?.handle(message, response => {
+      if (instance === host && !stopping && instance.isRunning()) instance.send(response)
+    })) return
     if (message?.type === 'ds-superagent:computer-shell-cancel' && computerControlId(message.id)) {
       computerApprovals.get(message.id)?.abort()
       return
@@ -642,7 +677,6 @@ async function start() {
   // The product preload needs its exact loopback origin at construction, before
   // the first-run dialogs and before the Host is allowed to open the profile.
   const portFile = join(app.getPath('userData'), 'host-port.json')
-  const returning = existsSync(portFile)
   const port = await hostPort(portFile)
   if (shell.isQuitting()) return
   hostPortNumber = port
@@ -650,11 +684,11 @@ async function start() {
   // The product stores appearance per origin. Remember only its quiet setting
   // so the next cold start can respect it before the Host serves any document.
   const motionFile = join(app.getPath('userData'), 'startup-motion')
+  try { startupSoundMuted = readFileSync(join(app.getPath('userData'), 'startup-sound'), 'utf8') === 'muted' }
+  catch { /* Use the sound-enabled default until a preference has been saved. */ }
   let cachedMotion
   try { cachedMotion = readFileSync(motionFile, 'utf8') } catch { /* No desktop preference yet. */ }
-  // An older installation may have Quiet saved only in renderer storage.
-  // Keep that first upgrade static until the trusted product reports its setting.
-  quietStartup = cachedMotion === undefined ? returning : cachedMotion === origin
+  quietStartup = cachedMotion === origin
   ipcMain.on(IPC.quietMotion, (event, quiet) => {
     if (!fromWindow(event) || typeof quiet !== 'boolean' || stopping || shell.isQuitting()) return
     const preference = quiet ? origin : ''
@@ -665,7 +699,12 @@ async function start() {
     try { writeFileSync(motionFile, preference) } catch { /* Keep the in-memory preference. */ }
   })
   const win = createWindow()
-  win.show()
+  // Prepare the sandbox and its local images while the native window is
+  // still hidden. The first paint can then show the swim immediately.
+  await showLoading(win, true)
+  if (shell.isQuitting() || win.isDestroyed()) return
+  if (!shell.isHidden(win)) win.show()
+  if (failed) return
   choosing = new AbortController()
   const where = await chooseLocations(choosing.signal, win).finally(() => { choosing = undefined })
   if (where.quit) { app.quit(); return }
@@ -1296,7 +1335,11 @@ function createWindow() {
   // The tabs that outlived the last window join this one.
   botViews.attach(win)
   const contents = win.webContents
-  showLoading(win)
+  const background = () => {
+    if (win === mainWindow && startupScreen.active()) startupScreen.cancelAnimation()
+  }
+  win.on('minimize', background)
+  win.on('hide', background)
   win.on('focus', startupScreen.focus)
   contents.on('focus', startupScreen.focus)
   contents.once('destroyed', () => { if (mainWindow === win) notifications.clear() })
@@ -1370,10 +1413,12 @@ function createWindow() {
   return win
 }
 
-function showLoading(win) {
+function showLoading(win, coldStart = false) {
   const { lang, starting } = startupText(app.getLocale())
   if (process.platform === 'win32') win.setTitleBarOverlay(startupColors(nativeTheme.shouldUseDarkColors))
-  void startupScreen.show(win, starting, { lang, quiet: quietStartup }).catch(fail)
+  return startupScreen.show(win, starting, {
+    lang, quiet: quietStartup, coldStart,
+  }).catch(error => { void fail(error) })
 }
 
 function openProduct(home, options) {
@@ -1385,8 +1430,61 @@ function openProduct(home, options) {
 // Only an explicit open in the shell creates a replacement for a destroyed window.
 function rebuildWindow() {
   const win = createWindow()
+  void showLoading(win)
   void connectHost(win)
   return win
+}
+
+function inForeground(win) {
+  return !shell.isHidden(win) && !shell.isSuspended() && !shell.isSessionEnding()
+}
+
+function restoreCaption(win) {
+  if (process.platform !== 'win32') return
+  const dark = nativeTheme.shouldUseDarkColors
+  win.setTitleBarOverlay(captions.get(win) ?? { color: dark ? '#1b1b1c' : '#f9fafb', symbolColor: dark ? '#f9fafb' : '#0f1115' })
+}
+
+async function finishStartup(win, current, reducedMotion) {
+  const contents = win.webContents
+  const foreground = () => inForeground(win)
+  // Manual playback can start while a reduced-motion window waits for Main.
+  const play = foreground() && await startupScreen.waitForIntro()
+  if (!current()) return
+  if (play && !reducedMotion && foreground()) {
+    const anchor = await measureBrandAnchor(contents)
+    if (!current()) return
+    if (foreground() && trustedPage(contents.getURL())) await startupScreen.handoff(anchor)
+    if (!current()) return
+    if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
+  }
+  if (foreground()) await startupScreen.rememberViewing()
+  await handoffMain(win, startupScreen, current, foreground)
+  if (current()) restoreCaption(win)
+}
+
+async function replayStartup() {
+  const win = mainWindow
+  const current = () => win && mainWindow === win && !win.isDestroyed() && loadedWindows.has(win)
+    && !failed && !stopping && !shell.isQuitting()
+  if (startupScreen.active()) return startupScreen.playFull()
+  if (!current() || !trustedPage(win.webContents.getURL())) return
+  const { lang, starting } = startupText(app.getLocale())
+  if (process.platform === 'win32') win.setTitleBarOverlay(startupColors(nativeTheme.shouldUseDarkColors))
+  try {
+    win.webContents.setBackgroundThrottling(false)
+    await startupScreen.show(win, starting, { lang, replay: true })
+    if (!current()) return
+    await finishStartup(win, current, false)
+  } catch (error) {
+    if (current() && (!startupScreen.active() || startupScreen.replaying())) {
+      startupScreen.close()
+      win.webContents.setBackgroundThrottling(true)
+      restoreCaption(win)
+    }
+    throw error
+  }
+  if (current()) void flushDeferredUpdate().catch(error => console.error(error))
 }
 
 async function loadProductPage(win, url, current, signal) {
@@ -1415,28 +1513,15 @@ async function loadProductPage(win, url, current, signal) {
     // Set this on the loaded renderer. The opaque startup view otherwise hides
     // the document and suspends the first product poll needed for handoff.
     contents.setBackgroundThrottling(false)
-    const foreground = () => !shell.isHidden(win) && !shell.isSuspended() && !shell.isSessionEnding()
-    // Sample the actual landing page after the intro. An early composer may
-    // have been replaced by the restored conversation or a requested work.
-    const play = foreground() && await startupScreen.waitForIntro()
+    // Give the restored landing page its two paints while the name fades in.
+    if (inForeground(win)) await startupScreen.waitForSignature()
     if (!current()) return
     if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
     const state = await waitForMainView(contents, signal)
     if (!current()) return
     if (!state?.ready || !trustedPage(contents.getURL())) throw new Error('The product page closed before it became ready.')
-    if (play && !state.reducedMotion && foreground()) {
-      const anchor = await measureBrandAnchor(contents)
-      if (!current()) return
-      if (foreground() && trustedPage(contents.getURL())) await startupScreen.handoff(anchor)
-      if (!current()) return
-      if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
-    }
-    await handoffMain(win, startupScreen, current, foreground)
+    await finishStartup(win, current, state.reducedMotion)
     if (!current()) return
-    if (process.platform === 'win32') {
-      const dark = nativeTheme.shouldUseDarkColors
-      win.setTitleBarOverlay(captions.get(win) ?? { color: dark ? '#1b1b1c' : '#f9fafb', symbolColor: dark ? '#f9fafb' : '#0f1115' })
-    }
   }
   loadedWindows.add(win)
   updateBadge(win)
@@ -1571,7 +1656,7 @@ async function relaunchHost(cause, { rollback = false } = {}) {
   if (cause !== undefined) console.warn(`${PRODUCT_NAME}: replacing the Host: ${cause instanceof Error ? cause.message : String(cause)}`)
   opening?.abort()
   bootstrap = undefined
-  if (mainWindow && startupScreen.active()) showLoading(mainWindow)
+  if (mainWindow && startupScreen.active()) void showLoading(mainWindow)
   try {
     await host?.stop()
   } catch (error) {

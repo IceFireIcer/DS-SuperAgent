@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Engine, NativeSessions } from '../dist/index.js'
-import { isRecallTool, prepareContextRecall } from '../dist/context-recall.js'
+import { bindRecall, isRecallTool, prepareContextRecall } from '../dist/context-recall.js'
 import { estimateContextTokens, planContextWindow } from '../dist/context-window.js'
 import { ProductMemory, memoryToolsFor } from '../dist/product-memory.js'
 import { SqliteStorage } from '../dist/storage.js'
@@ -229,4 +229,70 @@ test('only the scoped lookup tools need live reauthorization instead of generic 
     assert.equal(isRecallTool(name), true)
   }
   for (const name of ['read_context_evidence', 'read_file', 'report_ready', undefined]) assert.equal(isRecallTool(name), false)
+})
+
+test('Main merges confirmed bilingual facts across readers and checks the source again on every read', async t => {
+  const { engine, memory, calls } = await recordedFixture(t)
+  const main = await engine.openMain(home)
+  const { conversationId } = await engine.createMainConversation(home)
+  const reader = { role: 'main', sessionId: main.mainSessionId, generation: main.generation }
+  const tools = memoryToolsFor(memory, reader)
+  const run = (name, args) => tools.find(tool => tool.name === name).execute(args, new AbortController().signal).then(JSON.parse)
+  const text = 'Blue widget 接口约定 ' + 'field '.repeat(60)
+  const publish = commandId => memory.projectIndex.dispatch('project-index-save', { instanceId, commandId,
+    scope: { kind: 'global' }, text })
+  const fact = await publish('fact')
+  const independent = await publish('independent')
+  const proposal = await run('propose_memory', { text, reason: 'Reviewed contract', factId: fact.id, factRevision: fact.revision })
+  const saved = await memory.decide({ commandId: 'approve', proposalId: proposal.id, approve: true })
+  const [match] = await run('search_memory', { query: '接口约定' })
+  assert.equal(match.id, saved.entryId)
+  assert.deepEqual(match.fact, { id: fact.id, revision: fact.revision })
+  const first = await run('read_memory', { id: match.id, maxBytes: 256 })
+  assert.ok(first.pagination.cursor)
+  assert.equal((await run('query_project_index', { query: '完全无关' })).items.length, 0)
+  assert.equal(await prepareContextRecall({ ...reader, tools, text: '完全无关' }), '')
+  const browse = await run('query_project_index', { source: 'main', scope: 'global', limit: 1 })
+  assert.ok(browse.cursor)
+  assert.deepEqual((await run('query_project_index', { source: 'work' })).items, [])
+  await assert.rejects(run('query_project_index', { source: 'invalid' }), { code: 'INVALID_INPUT' })
+  await assert.rejects(run('query_project_index', { after: browse.cursor }), { code: 'CONTEXT_CURSOR_STALE' })
+  assert.equal(calls.length, 0)
+
+  const ask = async (commandId, target = {}) => {
+    await engine.sendMainMessage({ instanceId, commandId, ...target, text: 'Review blue widget 接口约定' })
+    const lines = calls.at(-1).system.split('\n').filter(line => /"tool":"read_(?:memory|project_index)"/u.test(line))
+    assert.ok(estimateContextTokens(lines.join('\n')) <= 1024)
+    return lines.map(line => JSON.parse(line).id).sort()
+  }
+  const expected = [fact.id, independent.id].sort()
+  assert.deepEqual(await ask('first'), expected)
+  assert.deepEqual(await ask('second', { conversationId }), expected)
+  await memory.projectIndex.dispatch('project-index-forget', { instanceId, commandId: 'withdraw', id: fact.id, expectedRevision: 1 })
+  await assert.rejects(run('read_memory', { id: match.id, after: first.pagination.cursor }), { code: 'NOT_FOUND' })
+  await assert.rejects(run('read_project_index', { id: fact.id }), { code: 'NOT_FOUND' })
+  assert.equal((await run('read_project_index', { id: independent.id })).text, text.trim())
+  assert.deepEqual(await ask('after-withdrawal'), [independent.id])
+  assert.deepEqual(calls.map(call => call.model), ['main', 'main', 'main'])
+})
+
+test('recall deduplicates only candidates with the same verified source identity and version', async () => {
+  const owner = { role: 'main', sessionId: 'session' }
+  const candidate = (id, score, source, revision) => ({
+    id, score, snippet: 'Blue widget source', fact: { id: source, revision },
+  })
+  const bind = (name, matches) => bindRecall({ name, execute: async () => '' }, owner, async () => matches)
+  const tools = [
+    bind('read_memory', [candidate('memory-a', 2, 'fact-1', 3)]),
+    bind('read_project_index', [
+      candidate('fact-a', 4, 'fact-1', 3),
+      candidate('fact-b', 3, 'fact-1', 4),
+      candidate('fact-c', 2, 'fact-2', 3),
+      { id: 'fact-d', score: 1, snippet: 'Blue widget source' },
+    ]),
+  ]
+  const section = await prepareContextRecall({ ...owner, tools, text: 'blue widget' })
+  const refs = section.split('\n').slice(1).map(line => JSON.parse(line))
+  assert.deepEqual(refs.map(ref => ref.id), ['fact-a', 'fact-b', 'fact-c', 'fact-d'])
+  assert.ok(refs.every(ref => !Object.hasOwn(ref, 'fact')))
 })

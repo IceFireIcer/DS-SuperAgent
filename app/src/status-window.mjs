@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { PRODUCT_NAME } from './product.mjs'
 
@@ -38,30 +39,45 @@ ${actions.length ? `<div class="status-actions">${actions.map(({ action, label }
   return `data:text/html;charset=utf-8,${encodeURIComponent(markup)}`
 }
 
-export function startupPage(message, { loading = true, lang = 'en', detail, actions = [], page = 0, quiet = false } = {}) {
+export function startupPage(message, { loading = true, lang = 'en', detail, actions = [],
+  page = 0, quiet = false, soundMuted = false, coldStart = true, dark = false, clip = 'intro', replay = false } = {}) {
   const failure = detail !== undefined
   const kind = failure ? 'failure' : loading ? 'loading' : 'notice'
   const skip = { zh: '跳过动画', 'zh-Hant': '跳過動畫' }[lang] ?? 'Skip animation'
+  const delayed = { zh: '仍在启动，工作台就绪后会自动打开', 'zh-Hant': '仍在啟動，工作台就緒後會自動開啟' }[lang]
+    ?? 'Still starting. The workspace will open when it is ready.'
+  const play = { zh: '播放完整版', 'zh-Hant': '播放完整版' }[lang] ?? 'Play full animation'
+  const soundOn = { zh: '声音已开', 'zh-Hant': '聲音已開' }[lang] ?? 'Sound on'
+  const soundOff = { zh: '声音已关', 'zh-Hant': '聲音已關' }[lang] ?? 'Sound off'
   const buttons = actions.map(({ action, label }, index) =>
     `<button type="button" data-startup-action="${escapeHtml(action)}"${index === 0 ? ' autofocus' : ''}>${escapeHtml(label)}</button>`).join('')
   const status = loading && !failure
     ? `<div class="startup-feedback">
-<p class="startup-status" role="status">${escapeHtml(message)}</p>
-<button type="button" data-startup-action="skip" hidden>${skip}</button>
+<p class="startup-status" role="status" data-delayed="${delayed}">${escapeHtml(message)}</p>
 </div>`
     : `<section class="status-panel" role="${failure ? 'alert' : 'status'}">
 <p class="status-message">${escapeHtml(message)}</p>
 ${failure ? `<p class="status-detail">${escapeHtml(detail)}</p>` : ''}
 ${buttons ? `<div class="status-actions">${buttons}</div>` : ''}
 </section>`
+  const mediaControls = loading && !failure && coldStart
+    ? `<div class="startup-controls">
+<button type="button" data-startup-action="sound" data-on="${soundOn}" data-off="${soundOff}" aria-pressed="${!soundMuted}">${soundMuted ? soundOff : soundOn}</button>
+<button type="button" data-startup-action="play" hidden>${play}</button>
+<button type="button" data-startup-action="skip" hidden>${skip}</button></div>`
+    : ''
   const markup = startupTemplate
     .replace('__LANG__', ['zh', 'zh-Hant'].includes(lang) ? lang : 'en')
+    .replace('__THEME__', dark ? 'dark' : 'light')
     .replace('__PAGE__', String(page))
     .replace('__TITLE__', escapeHtml(PRODUCT_NAME))
     .replace('__STYLE__', startupStylesheet)
     .replace('__STATUS__', kind)
-    .replace('__MOTION__', quiet ? 'reduced' : 'normal')
+    .replace('__CLIP__', clip === 'daily' ? 'daily' : 'intro')
+    .replace('__MOTION__', !coldStart ? 'static' : replay ? 'manual' : quiet ? 'reduced' : 'normal')
+    .replace('__SOUND__', soundMuted ? 'muted' : 'on')
     .replace('__LOGO__', logoMarkup)
+    .replace('__MEDIA_CONTROLS__', () => mediaControls)
     .replace('__STATUS_PANEL__', () => status)
   return `data:text/html;charset=utf-8,${encodeURIComponent(markup)}`
 }
@@ -74,17 +90,58 @@ export function statusWindow(BrowserWindow, options, preload) {
   return window
 }
 
-export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFailure, nativeTheme }) {
+export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFailure,
+  nativeTheme, viewingFile, getSoundMuted = () => false, setSoundMuted = () => {} }) {
   let layer
   let sequence = 0
   let page
 
-  ipcMain.on('ds-superagent:startup-action', (event, action) => {
+  function initialClip() {
+    try {
+      if (viewingFile && readFileSync(viewingFile(), 'utf8') === 'seen') return 'daily'
+    } catch { /* The V4 introduction has not been seen on this installation. */ }
+    return 'intro'
+  }
+
+  function trustedStartupSender(event) {
     const contents = layer?.view.webContents
-    if (!contents || contents.isDestroyed() || !page || quitting() || event.sender !== contents
-      || event.senderFrame !== contents.mainFrame || event.senderFrame?.url !== page.url
-      || !page.actions.some(choice => choice.action === action)) return
-    page.answer.resolve(action)
+    return Boolean(contents && !contents.isDestroyed() && page && !quitting()
+      && event.sender === contents && event.senderFrame === contents.mainFrame
+      && event.senderFrame?.url === page.url)
+  }
+
+  ipcMain.on('ds-superagent:startup-action', (event, action) => {
+    if (trustedStartupSender(event) && page.actions.some(choice => choice.action === action)) {
+      page.answer.resolve(action)
+    }
+  })
+
+  function startupAssets(dark) {
+    const suffix = dark ? '' : '-light'
+    const files = {
+      intro: `wait-for-me-intro${suffix}.webp`,
+      daily: `wait-for-me-daily${suffix}.webp`,
+      poster: `wait-for-me-poster${suffix}.webp`,
+      sound: 'wait-for-me.ogg',
+    }
+    const pending = new Map()
+    return kind => {
+      if (typeof kind !== 'string' || !Object.hasOwn(files, kind)) return null
+      if (!pending.has(kind)) {
+        const file = new URL(`../assets/startup/${files[kind]}`, import.meta.url)
+        pending.set(kind, readFile(file).catch(() => null))
+      }
+      return pending.get(kind)
+    }
+  }
+
+  ipcMain.handle('ds-superagent:startup-assets', (event, kind) => {
+    if (!trustedStartupSender(event) || !page.coldStart) return null
+    return page.asset(kind)
+  })
+
+  ipcMain.on('ds-superagent:startup-sound', (event, muted) => {
+    if (trustedStartupSender(event) && page.coldStart && typeof muted === 'boolean') setSoundMuted(muted)
   })
 
   function close() {
@@ -109,7 +166,7 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
 
   async function motion(script) {
     const current = page
-    if (!current || current.actions.length || quitting()) return
+    if (!current?.coldStart || quitting()) return
     try {
       await Promise.race([current.loaded, current.answer.promise])
       if (current !== page || quitting()) return
@@ -121,14 +178,14 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
   function attach(win) {
     const view = new WebContentsView({ webPreferences: {
       preload: startupPreload, sandbox: true, contextIsolation: true, nodeIntegration: false,
-      webviewTag: false, devTools: false, partition: 'ds-superagent-startup',
+      webviewTag: false, devTools: false, autoplayPolicy: 'no-user-gesture-required', partition: 'ds-superagent-startup',
     } })
     const contents = view.webContents
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     contents.on('will-navigate', event => event.preventDefault())
     contents.on('render-process-gone', (_event, { reason = 'unknown', exitCode = 'unknown' } = {}) => {
       if (layer?.view !== view) return
-      const recovering = page?.actions.length > 0
+      const recovering = page?.replay || page?.actions.length > 0
       close()
       if (!recovering && !quitting()) onFailure(new Error(`Startup renderer stopped (${reason}, exit ${exitCode}).`))
     })
@@ -144,12 +201,29 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
 
   return {
     active: () => Boolean(layer),
+    replaying: () => page?.replay === true,
     close,
     focus,
+    playFull() { return motion('window.startupAnimation?.play()') },
+    async rememberViewing() {
+      // Called only after Main is ready. A skip followed by a failed boot
+      // or a hidden window must leave the introduction available next time.
+      const current = page
+      if (!viewingFile || !current?.coldStart || current.clip === 'daily' || current.canceled) return
+      const watched = await motion('window.startupAnimation?.watched()')
+      if (watched !== true || page !== current || current.canceled || quitting()
+        || !layer.win.isVisible() || layer.win.isMinimized()) return
+      try { writeFileSync(viewingFile(), 'seen') } catch { /* Retry at the next successful viewing. */ }
+    },
     reduceMotion() { void motion('window.startupAnimation?.reduce()') },
     cancelAnimation() {
+      if (page) page.canceled = true
       layer?.view.setBackgroundColor(startupColors(nativeTheme.shouldUseDarkColors).color)
       void motion('window.startupAnimation?.cancel()')
+    },
+    waitForSignature() {
+      if (!layer?.win.isVisible() || layer.win.isMinimized()) return
+      return motion('window.startupAnimation?.waitForSignature()')
     },
     async waitForIntro() {
       const loading = page
@@ -166,25 +240,43 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
     raise() {
       if (layer) layer.win.contentView.addChildView(layer.view)
     },
-    async show(win, message, { detail, actions = [], lang, quiet } = {}) {
+    async show(win, message, { detail, actions = [], lang, quiet,
+      coldStart = true, replay = false } = {}) {
       if (quitting() || win.isDestroyed()) return
       if (layer && layer.win !== win) close()
       if (!layer) attach(win)
       page?.answer.resolve(undefined)
-      const url = startupPage(message, { detail, actions, lang, quiet, page: ++sequence })
-      const current = { actions, answer: Promise.withResolvers(), url }
+      coldStart = coldStart && detail === undefined && !actions.length
+      const dark = nativeTheme.shouldUseDarkColors
+      const clip = coldStart && !replay ? initialClip() : 'intro'
+      const url = startupPage(message, { detail, actions, lang, quiet, coldStart, dark, clip, replay, soundMuted: getSoundMuted(),
+        page: ++sequence })
+      const current = { actions, coldStart, clip, replay, answer: Promise.withResolvers(), url }
+      if (coldStart) {
+        // Overlap disk reads with launching the sandbox, scoped to this page.
+        current.asset = startupAssets(dark)
+        void current.asset('poster')
+        if (replay || !(quiet || nativeTheme.prefersReducedMotion)) void current.asset(clip)
+      }
       page = current
-      layer.view.setBackgroundColor(startupColors(nativeTheme.shouldUseDarkColors).color)
+      layer.view.setBackgroundColor(startupColors(dark).color)
       try {
         current.loaded = layer.view.webContents.loadURL(url)
+        if (coldStart && !win.isVisible()) layer.view.webContents.setBackgroundThrottling(false)
         await current.loaded
       } catch (error) {
         if (page !== current || quitting()) return
         close()
-        if (!actions.length) onFailure(new Error(`Startup view could not load (${error.code ?? 'load failed'}).`))
+        if (!replay && !actions.length) onFailure(new Error(`Startup view could not load (${error.code ?? 'load failed'}).`))
         return
       }
       if (page !== current || quitting()) return
+      if (coldStart && !win.isVisible()) {
+        // Give the hidden compositor a frame before revealing the window.
+        // Native hide/minimize still cancel the film if the user leaves.
+        await motion('new Promise(resolve => { requestAnimationFrame(() => resolve()); setTimeout(resolve, 120) })')
+        if (page !== current || quitting()) return
+      }
       focus()
       if (actions.length) return current.answer.promise
     },

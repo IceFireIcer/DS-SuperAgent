@@ -4,6 +4,7 @@ import type { RemoteJobRecovery } from './remote-protocol.js'
 import type { EnvironmentAssetCapabilities, EnvironmentAssetPage, EnvironmentAssetReference, EnvironmentAssetSupport, EnvironmentSkillSummary, SpillStream } from './environment-assets.js'
 import type { CapabilityId } from './capability-locations.js'
 import type { WorkCopySnapshot } from './work-copy.js'
+import type { WorkerNodeDescription, WorkerNodeOperation, WorkerNodeRequest, WorkerNodeSnapshot } from './worker-node-protocol.js'
 
 export type EnvironmentKind = 'local' | 'remote'
 
@@ -50,6 +51,8 @@ export interface EnvironmentProbe {
 export interface PreparedEnvironment {
   readonly cwd: string
   readonly pathGrants?: readonly PathGrant[]
+  /** Resolve through the same permission, path grant and physical root checks as the eventual tool. */
+  resolveWriteTarget?(path: string, operation: 'write' | 'command', signal?: AbortSignal): Promise<string>
   invoke(name: string, args: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>>
   artifact(path: string, signal?: AbortSignal): Promise<Artifact>
   stageAttachment?(reference: EnvironmentAssetReference, path: string, signal?: AbortSignal): Promise<{ path: string; bytes: number; sha256: string }>
@@ -89,8 +92,12 @@ export interface ExecutionEnvironment {
   readonly online?: boolean
   readonly assetSupport?: EnvironmentAssetSupport
   probe?(identity: { instanceId: string; actorId: string }, signal?: AbortSignal): Promise<EnvironmentProbe>
+  workerPairingMatches?(pairingId: string): boolean
+  describeWorker?(identity: { instanceId: string; actorId: string }, signal?: AbortSignal): Promise<WorkerNodeDescription>
+  requestWorker?(operation: WorkerNodeOperation, request: WorkerNodeRequest, signal?: AbortSignal): Promise<WorkerNodeSnapshot>
   assetCapabilities?(identity: { instanceId: string; actorId: string }): Promise<EnvironmentAssetCapabilities>
   authorize(identity: { instanceId: string; actorId: string }): void
+  inspectArtifact?(identity: { instanceId: string; actorId: string }, path: string, signal?: AbortSignal): Promise<Artifact>
   prepare(identity: { instanceId: string; actorId: string }, signal?: AbortSignal,
     options?: EnvironmentPrepareOptions): Promise<PreparedEnvironment>
   close(): Promise<void>

@@ -6,6 +6,7 @@ import type { Assignment, ReadyReport } from './execution.js'
 import type { JobRecord } from './jobs.js'
 import { navigationScope } from './main-navigation.js'
 import { CoreError, type RecordKind } from './model.js'
+import { readResultMeasurements } from './result-review.js'
 import type { AsyncTx } from './storage.js'
 import type { WorkCheckpoint } from './work-checkpoints.js'
 import { boardStates } from './work-board-facts.js'
@@ -255,10 +256,19 @@ async function freezeWork(tx: AsyncTx, item: Address, at: number, journal: Await
       partial ||= saved.partial
       checkpoint = saved.checkpoints.at(-1)
       if (checkpoint && latestNote && latestNote.directionVersion > checkpoint.directionVersion) checkpoint = undefined
+      const outcomes = await readResultMeasurements(tx, { instanceId: tx.instanceId, ...item }, saved.checkpoints,
+        { remote: false, canReadTicket: options.canReadTicket })
       for (const value of saved.checkpoints) {
         const source: Source = { kind: 'work-checkpoint', id: value.id, at: value.createdAt, directionVersion: value.directionVersion,
           text: [clean(value.plan), clean(value.decision), clean(value.reason)].filter(Boolean).join(' · ') }
         evidence.push(source)
+        const outcome = outcomes.get(value.id)
+        if (outcome) {
+          point('worker', 'validation', source, outcome)
+          if (value.directionVersion === checkpoint?.directionVersion && value.assignmentId === checkpoint.assignmentId) {
+            validationMissing = outcome !== 'passed'
+          }
+        }
         if (value.stage === 'direction' && !changes.some(change => change.value.directionVersion === value.directionVersion)) {
           point('router', 'direction', source)
         }
@@ -267,7 +277,7 @@ async function freezeWork(tx: AsyncTx, item: Address, at: number, journal: Await
       reason = clean(revision?.reason ?? checkpoint?.reason)
       if (checkpoint?.validationJobId) {
         const validation = await validationAt(tx, checkpoint, at)
-        validationMissing = validation?.outcome !== 'passed'
+        validationMissing ||= validation?.outcome !== 'passed'
         if (!validation) absent.add('validation')
         else {
           const source: Source = { kind: 'job', id: validation.id, at: validation.at, directionVersion: checkpoint.directionVersion }

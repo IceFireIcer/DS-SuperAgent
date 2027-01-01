@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { canonicalJson } from './commands.js'
 import { CoreError, identifier } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
+import type { WorkspaceSnapshot } from './product-workspaces.js'
 import { isCurrentSourceEvent, sourceIntakeForEvent, type SourceEvent } from './source-events.js'
 import type { SourceIntake } from './source-intake.js'
 import { authorizedScheduleEvent } from './product-schedules.js'
@@ -10,6 +11,8 @@ import { sourceAttachmentView, type ProductAttachmentView, type SourceAttachment
 export type MainSourceHandoffState = 'pending' | 'presented' | 'delegated' | 'discarded'
 
 export interface MainSourceHandoff {
+  imDestination?: ImDestination
+  goal?: import('./goal-scope.js').GoalStep
   id: string
   version: 1
   instanceId: string
@@ -34,6 +37,13 @@ export interface MainSourceHandoff {
   lastError?: string
   createdAt: number
   updatedAt: number
+}
+
+export interface ImDestination {
+  mainId: string
+  conversationId: string
+  workspace?: WorkspaceSnapshot
+  useMainSession?: boolean
 }
 
 export interface MainSourceDeliveryView {
@@ -73,7 +83,7 @@ const commandKey = (eventId: string) => `main-source:${createHash('sha256').upda
 export class MainSourceHandoffs {
   constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly now: () => number = Date.now) {}
 
-  async create(transaction: AsyncTx, request: { event: SourceEvent; mainId: string; commandId: string; authorizedBy?: string }): Promise<MainSourceHandoff> {
+  async create(transaction: AsyncTx, request: { event: SourceEvent; mainId: string; commandId: string; authorizedBy?: string; imDestination?: ImDestination }): Promise<MainSourceHandoff> {
     identifier(request.mainId, 'mainId')
     identifier(request.commandId, 'commandId')
     const { event } = request
@@ -96,6 +106,7 @@ export class MainSourceHandoffs {
     }
     const reference = `superagent://${encodeURIComponent(this.instanceId)}/source-events/${encodeURIComponent(event.id)}`
     const handoff: MainSourceHandoff = { id, version: 1, instanceId: this.instanceId, mainId: request.mainId,
+      ...(request.imDestination && { imDestination: request.imDestination }),
       sourceEventId: event.id, sourceInstanceId: event.source.sourceInstanceId, threadId: event.threadId, objectId: event.objectId,
       authorId: event.authorId, authorKind: event.authorKind, addressing: event.addressing, nativeVersion: event.version,
       text: event.text, ...(event.attachments ? { sourceActorId: event.source.actorId,
@@ -139,7 +150,7 @@ export class MainSourceHandoffs {
         const page = await transaction.scan<MainSourceHandoff>('main-source-handoff', { limit: 100, ...(scanAfter === undefined ? {} : { after: scanAfter }) })
         for (const entry of page.items) if (entry.value.mainId === mainId) {
           if (items.length === limit) return { items, cursor: lastIncluded }
-          const { attachments, sourceActorId: _sourceActorId, ...visible } = entry.value
+          const { attachments, sourceActorId: _sourceActorId, imDestination: _imDestination, ...visible } = entry.value
           const attachmentViews = await Promise.all((attachments ?? []).map(async attachment =>
             sourceAttachmentView(attachment, (await transaction.get<{ state: ProductAttachmentView['state'] }>(
               'product-attachment', `ref:${attachment.id}`))?.state ?? 'revoked')))

@@ -21,7 +21,7 @@ export function t55ControlsReply(body, user, id) {
   const invoke = (name, input) => ({ type: 'tool_use', id, name, input })
   if (has('delegate_work') && user === t55Request && completed === 0) return invoke('delegate_work', { items: plan })
 
-  const router = tools.filter(tool => /^(establish_work_plan|deliver_result|record_work_update|assign_worker)/u.test(tool.name))
+  const router = tools.filter(tool => /^(establish_work_plan|deliver_result|record_work_update|assign_worker|acknowledge_attention_answer)/u.test(tool.name))
   if (router.length) {
     const tool = router[completed]
     if (!tool) return undefined
@@ -38,7 +38,9 @@ export function t55ControlsReply(body, user, id) {
   const goal = blocks.findLast(block => block.type === 'text' && (block.text.includes(`Goal:\n${alpha}`) || block.text.includes(`Goal:\n${beta}`)))?.text
   if (!goal) return undefined
   const isAlpha = goal.includes(`Goal:\n${alpha}`)
-  if (isAlpha && user.includes(`Goal:\n${alpha}`) && completed === 0) return invoke('ask_human', { question: t55Question, options: 'Yes\nNo' })
+  if (isAlpha && user.includes(`Goal:\n${alpha}`)) {
+    return completed === 0 ? invoke('ask_human', { question: t55Question, options: 'Yes\nNo' }) : undefined
+  }
   if (!isAlpha && user.includes(`Goal:\n${beta}`) && completed === 0) {
     return invoke('start_shell', { command: 'node -e "setTimeout(() => {}, 60000)"' })
   }

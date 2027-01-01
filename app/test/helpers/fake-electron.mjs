@@ -167,6 +167,7 @@ class FakeApp extends EventEmitter {
 }
 
 export const app = new FakeApp()
+export const safeStorage = { isEncryptionAvailable: () => false }
 export const autoUpdater = new EventEmitter()
 
 export const BrowserWindow = FakeWindow

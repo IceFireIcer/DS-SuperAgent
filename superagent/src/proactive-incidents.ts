@@ -2,6 +2,7 @@ import type { DeliveryDestination } from './deliveries.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { CoreError, type Work } from './model.js'
 import { digest } from './operation-approval.js'
+import { automationTarget, type AutomationTarget } from './product-workspaces.js'
 import { matchesProactiveRule, ownedByOtherWork, proactiveSourceGrant } from './proactive-actions.js'
 import type { ProactiveCandidate, ProactiveOptions, ProactiveRule, ProactiveRun } from './proactive.js'
 import { authorizedScheduleEvent } from './product-schedules.js'
@@ -12,6 +13,7 @@ export { normalizeProactiveIncident, type ProactiveIncident } from './source-eve
 
 interface IncidentRecord {
   id: string
+  automation?: AutomationTarget
   facts: ProactiveIncident
   ruleScope?: string
   runId?: string
@@ -61,12 +63,13 @@ export function incidentText({ repository, commit, check, failure }: ProactiveIn
 }
 
 function keyFor(facts: ProactiveIncident, rule: ProactiveRule) {
-  return `incident:${digest([facts, rule.scope ?? null, rule.budget.maxArtifactBytes ?? 5 * 1024 * 1024])}`
+  const target = automationTarget(rule)
+  return `incident:${digest([facts, rule.scope ?? null, rule.budget.maxArtifactBytes ?? 5 * 1024 * 1024, ...(target ? [target] : [])])}`
 }
 
-function relatedPrefix(facts: ProactiveIncident, ruleScope?: string) {
+function relatedPrefix(facts: ProactiveIncident, ruleScope?: string, automation?: AutomationTarget) {
   const scope = [facts.repository.toLowerCase(), facts.visibility, facts.target ?? null, facts.authority ?? null,
-    facts.executionScope ?? null, ruleScope ?? null]
+    facts.executionScope ?? null, ruleScope ?? null, ...(automation ? [automation] : [])]
   return `related:${digest(scope)}:`
 }
 
@@ -146,7 +149,8 @@ export async function recordIncident(tx: AsyncTx, observation: NonNullable<Await
   run: ProactiveRun, reserve: boolean) {
   const { id, facts, event } = observation
   const previousRecord = await tx.get<IncidentRecord>('proactive-incident', id)
-  const record: IncidentRecord = previousRecord ? { ...previousRecord } : { id, facts, ...(observation.ruleScope ? { ruleScope: observation.ruleScope } : {}) }
+  const record: IncidentRecord = previousRecord ? { ...previousRecord } : { id, facts, ...(observation.ruleScope ? { ruleScope: observation.ruleScope } : {}),
+    ...(run.automationTarget && { automation: run.automationTarget }) }
   if (previousRecord && (digest(previousRecord.facts) !== digest(facts)
     || (previousRecord.ruleScope ?? null) !== (observation.ruleScope ?? null))) {
     throw new CoreError('IDENTITY_CONFLICT', 'The incident key already belongs to different source facts.')
@@ -162,7 +166,7 @@ export async function recordIncident(tx: AsyncTx, observation: NonNullable<Await
   if (reserve && !record.runId) record.runId = run.id
   if (!previousRecord) {
     await tx.insert('proactive-incident', id, record)
-    await tx.insert('proactive-incident', `${relatedPrefix(facts, observation.ruleScope)}${id}`, { id })
+    await tx.insert('proactive-incident', `${relatedPrefix(facts, observation.ruleScope, record.automation)}${id}`, { id })
   } else if (record.runId !== previousRecord.runId) await tx.replace('proactive-incident', id, record)
   const key = evidenceKey(id, event.id)
   const previous = await tx.get<Evidence>('proactive-evidence', key)
@@ -307,6 +311,11 @@ export async function readIncident(tx: AsyncTx, run: ProactiveRun, options: Gran
   if (record.runId && run.id !== record.runId) {
     const owner = await tx.get<ProactiveRun>('proactive-run', record.runId)
     if (!owner || owner.incidentId !== id) return
+    // A linked observation is a lookup through its own source grant. The primary work may
+    // continue via another audience after that grant is revoked.
+    const original = await tx.get<Evidence>('proactive-evidence', evidenceKey(id, run.eventId))
+    if (!original || original.eventId !== run.eventId || original.sourceInstanceId !== run.sourceInstanceId
+      || !await currentEvidence(tx, owner, original, rules, options)) return
     run = owner
   }
   const evidence: IncidentEvidenceView[] = []
@@ -322,7 +331,7 @@ export async function readIncident(tx: AsyncTx, run: ProactiveRun, options: Gran
   }
   if (!evidence.length) return
   const related: RelatedIncident[] = []
-  const prefix = relatedPrefix(record.facts, record.ruleScope)
+  const prefix = relatedPrefix(record.facts, record.ruleScope, record.automation)
   let after = prefix
   let scanned = 0
   while (scanned < relatedScanLimit && related.length < relatedLimit) {

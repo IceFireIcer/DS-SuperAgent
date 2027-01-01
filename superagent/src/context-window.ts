@@ -38,6 +38,7 @@ export interface ContextWindowInput {
   nextInputTokens?: number
   nextToolTokens?: number
   nextOutputTokens?: number
+  outputCap?: number
 }
 
 export function validateContextWindowPolicy(policy: ContextWindowPolicy) {
@@ -104,7 +105,10 @@ export function planContextWindow(input: ContextWindowInput) {
   validateContextWindowPolicy(policy)
   const thresholds = { ...initialThresholds, ...policy.thresholds }
   const budgets = allocate(windowTokens, role, phase, policy)
-  const outputTokens = Math.max(1, budgets.output, nextOutputTokens)
+  if (input.outputCap !== undefined && (!Number.isSafeInteger(input.outputCap) || input.outputCap < 1)) {
+    throw new CoreError('INVALID_INPUT', 'Choose a positive output limit for the selected model.')
+  }
+  const outputTokens = Math.min(input.outputCap ?? Infinity, Math.max(1, budgets.output, nextOutputTokens))
   const inputLimit = Math.max(0, windowTokens - outputTokens)
   const remainingTokens = Math.max(0, inputLimit - inputTokens)
   const projectedUsage = projectedTokens / windowTokens
@@ -138,9 +142,11 @@ export function estimateContextTokens(text: string) {
   return Math.ceil(Buffer.byteLength(text) / 3)
 }
 
-function requireSpace(plan: ContextWindowPlan, reference?: ContextEvidenceRef, checkpointId?: string) {
+export function requireSpace(plan: ContextWindowPlan, reference?: ContextEvidenceRef, checkpointId?: string,
+  tools?: { tokens: number; evidenceReader: boolean }) {
   if (plan.exhausted) {
-    const message = `The ${plan.role} context needs ${plan.inputTokens} input tokens with ${plan.outputTokens} reserved for output in a ${plan.windowTokens}-token window. Resume from the saved progress after freeing context.`
+    const detail = tools?.tokens ? ` Required tools${tools.evidenceReader ? ', including the evidence reader,' : ''} use ${tools.tokens} input tokens.` : ''
+    const message = `The ${plan.role} context needs ${plan.inputTokens} input tokens with ${plan.outputTokens} reserved for output in a ${plan.windowTokens}-token window.${detail} Resume from the saved progress after freeing context.`
     throw Object.assign(new CoreError('CONTEXT_WINDOW_EXHAUSTED', message), { plan, ...(reference ? { evidenceId: reference.id } : {}),
       ...(checkpointId ? { checkpointId } : {}) })
   }
@@ -259,8 +265,8 @@ export async function prepareNativeContext(options: NativeContextInput) {
   const predictSpill = evidence && predictedResult * 3 > resultLimit(forecast, policy)
   // Forecast a bounded reference and the reader schema in place of a raw result that cannot be sent inline.
   const nextToolTokens = predictSpill ? Math.ceil(contextReferenceBytes / 3) + (readerActive ? 0 : readerCost) : predictedResult
-  const budget = { ...options, nextToolTokens,
-    nextInputTokens: base + toolTokens(active) + (readerActive ? readerCost : 0) + estimateContextTokens(text) }
+  const schemaTokens = toolTokens(active) + (readerActive ? readerCost : 0)
+  const budget = { ...options, nextToolTokens, nextInputTokens: base + schemaTokens + estimateContextTokens(text) }
   const initial = planContextWindow(budget)
   if (trace) {
     trace.forecast = forecast
@@ -272,7 +278,7 @@ export async function prepareNativeContext(options: NativeContextInput) {
     || checkpoint?.ticketId !== undefined && checkpoint.ticketId !== scope.ticketId)) {
     throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Bind the checkpoint to the current Session generation and Ticket.')
   }
-  const prepared = compaction && sessionId && (initial.checkpoint || initial.exhausted)
+  const prepared = compaction && sessionId && (checkpoint?.rebuild || initial.checkpoint || initial.exhausted)
     ? await compaction.prepare({ ...scope, ...checkpoint, sessionId, role, text: options.text, plan: initial }).catch(error => {
       if (trace) trace.failure = { kind: 'checkpoint', error, at: Date.now() }
       throw error
@@ -285,8 +291,12 @@ export async function prepareNativeContext(options: NativeContextInput) {
       trace.skippedAt = Date.now()
     }
   }
+  if (checkpoint?.rebuild && !prepared?.applyCompaction) {
+    throw Object.assign(new CoreError('CONTEXT_REBUILD_REQUIRED', 'The previous exchange cannot be safely replaced. Resume from the saved progress with a compatible model.'),
+      { checkpointId: prepared?.checkpoint.id })
+  }
   const plan = prepared?.applyCompaction ? planContextWindow({ ...budget, usedTokens: prepared.historyTokens }) : initial
-  requireSpace(plan, undefined, prepared?.checkpoint.id)
+  requireSpace(plan, undefined, prepared?.checkpoint.id, { tokens: schemaTokens, evidenceReader: readerActive })
   let occupied = plan.inputTokens - nextToolTokens
   let resultBytes = 0
   const spills: { id: string; source: string; totalBytes: number; at: number; trigger: 'input-limit' | 'inline-limit' }[] = []
@@ -294,7 +304,7 @@ export async function prepareNativeContext(options: NativeContextInput) {
   let externalize = forecast.externalize
   const phase = !options.phase || options.phase === 'initial' ? 'followup' : options.phase
   const followup = (tokens: number) => planContextWindow({ role, windowTokens, phase, usedTokens: occupied,
-    nextToolTokens: tokens, nextOutputTokens: plan.outputTokens, ...(policy ? { policy } : {}) })
+    nextToolTokens: tokens, nextOutputTokens: plan.outputTokens, outputCap: plan.outputTokens, ...(policy ? { policy } : {}) })
 
   let saved = prepared?.checkpoint
   let saving: Promise<void> | undefined

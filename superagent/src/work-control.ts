@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { Attention } from './attention.js'
+import type { BackgroundCheckpoint } from './background-budget.js'
 import type { BrowserOperation } from './browser-resources.js'
 import type { ClientIdentity } from './client-access.js'
+import { interruptedValidation, localValidationIn } from './checkpoint-recovery.js'
 import { commandTransaction } from './commands.js'
 import type { Effect } from './effects.js'
 import { isEnvironmentHandoffActive, loadEnvironmentHandoff } from './environment-handoff.js'
@@ -16,9 +18,14 @@ import { CoreError, identifier, type RecordKind, type Work } from './model.js'
 import { listOperationsIn, operationBlockedIn, remoteOperationId } from './operation-receipts.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { SubagentRecord } from './subagents.js'
-import { readSupervisionDiagnosticsIn, supervisionGrantedIn } from './supervision-diagnostics.js'
+import { readSupervisionDiagnosticsIn, supervisionGrantedIn, type WorkCondition } from './supervision-diagnostics.js'
+import { latestWorkCheckpoint } from './work-checkpoints.js'
+import { dependencyState } from './work-dependencies.js'
+import { workerModelRoutingIn } from './worker-model-pool.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkReceipt, MainWorkSplit } from './work-delegation.js'
 import { mcpBlockIn } from './worker-mcp-calls.js'
+import { currentNodeRunIn } from './worker-node-execution.js'
+import type { WorkerNodes } from './worker-nodes.js'
 
 const addressFields = ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId'] as const
 export const workControlFields = {
@@ -29,7 +36,7 @@ export const workControlFields = {
 type Target = Record<typeof addressFields[number], string>
 type Action = 'stop' | 'retry' | 'resume' | 'reconcile'
 type Guard = (tx: AsyncTx) => Promise<void>
-type ExecutionControl = Pick<Execution, 'reconcileRemoteStop' | 'reconcileRemoteWork'> & {
+type ExecutionControl = Pick<Execution, 'reconcileRemoteStop' | 'reconcileRemoteWork' | 'validationAdmissionIn'> & {
   [K in 'stopTicket' | 'resumeTicket' | 'retryTicket']: (command: Parameters<Execution[K]>[0], guard: Guard) => Promise<unknown>
 }
 interface Options {
@@ -42,6 +49,7 @@ interface Options {
   canRead(trigger: Work['trigger']): boolean
   canCommand: boolean
   execution: ExecutionControl | undefined
+  workerNodes?: WorkerNodes
   remote: boolean
 }
 interface Pending {
@@ -154,6 +162,21 @@ async function pendingWork(tx: AsyncTx, ticketId: string, assignment: Assignment
   const remote = new Map(receipts.map(row => [row.operationId, row]))
   const versions: unknown[] = receipts.map(row => [row.operationId, row.revision, row.state, row.decision, row.decidedAt,
     row.generation, row.fingerprint, row.externalReceipt])
+  if (assignment?.nodeId) {
+    const run = await currentNodeRunIn(tx, ticketId)
+    if (run) {
+      const current = run.actorId === actorId && run.assignmentId === assignment.id && run.generation === assignment.generation
+        && run.nodeId === assignment.nodeId && run.sessionId === assignment.sessionId
+      const state = !current || run.state === 'unknown' ? 'unknown' : stop ? 'cancelling'
+        : run.state === 'starting' ? 'starting' : 'running'
+      add({ kind: 'turn', id: current ? run.runId : assignment.id, state })
+      versions.push([run.runId, run.assignmentId, run.generation, state, run.failure])
+      if (current) {
+        lastReceiptAt = run.lastContact ?? 0
+        canCheck = !!stop?.pendingDeviceConfirmation && stop.assignmentId === assignment.id
+      }
+    }
+  }
   const jobs = await jobSnapshotIn(tx, ticketId)
   for (const job of jobs) {
     const device = job.environmentKind === 'remote' || !!job.remote
@@ -168,7 +191,7 @@ async function pendingWork(tx: AsyncTx, ticketId: string, assignment: Assignment
     const applied = valid && receipt?.state === 'applied' && outcome !== undefined
     versions.push([job.id, job.assignmentId, job.generation, job.environmentId, job.state, job.cancelReason, job.startedAt,
       job.finishedAt, job.remote?.deviceId, job.remote?.deviceIncarnation, job.remote?.deviceState, job.remote?.rangeSettled,
-      job.remote?.recovery?.observedAt, valid])
+      job.remote?.recovery?.observedAt, job.remote?.deadlineAt, job.remote?.recoveredAt, job.resultDelivery, valid])
     if (current && applied) lastReceiptAt = Math.max(lastReceiptAt, receipt.updatedAt)
     if (terminal && !device) continue
     if (terminal && valid && (current || assignment?.id !== job.assignmentId) && job.remote?.rangeSettled && (!receipt || applied && outcome === job.state)) {
@@ -208,7 +231,107 @@ async function pendingWork(tx: AsyncTx, ticketId: string, assignment: Assignment
   }
   const call = await mcpBlockIn(tx, ticketId)
   if (call) add({ kind: 'mcp', id: call.id, state: 'unknown' })
-  return { inFlight: [...pending.values()], lastVerifiedAt, lastReceiptAt, canCheck, versions, jobs }
+  return { inFlight: [...pending.values()], lastVerifiedAt, lastReceiptAt, canCheck, versions, jobs, receipts }
+}
+
+async function executionHolds(tx: AsyncTx, ticket: Work['ticket'], assignment?: Assignment) {
+  const conditions: WorkCondition[] = []
+  const dependency = await dependencyState(tx, ticket.id)
+  if (dependency.blocked) {
+    const reason = dependency.blocked === 'verification-failed'
+      ? 'An upstream result failed verification. Recheck that version and its required artifact before continuing.'
+      : 'An upstream requirement is still open. Verify the required artifact and its current version before continuing.'
+    conditions.push({ kind: 'dependency', code: dependency.blocked, reason,
+      checkedAt: dependency.failure?.checkedAt, upstreamWorkItemId: dependency.failure?.workItemId })
+  }
+  const budgets = []
+  if (assignment) for await (const checkpoint of records<BackgroundCheckpoint>(tx, 'background-budget', 'active:')) {
+    if (checkpoint.instanceId !== tx.instanceId || checkpoint.ticketId !== ticket.id || checkpoint.stage !== 'execution'
+      || checkpoint.generation !== assignment.generation || checkpoint.directionVersion !== (ticket.directionVersion ?? 1)
+      || checkpoint.state !== 'waiting' || !['limit', 'capacity', 'price', 'cooldown'].includes(checkpoint.reason)) continue
+    budgets.push([checkpoint.id, checkpoint.revision, checkpoint.updatedAt, checkpoint.reason, checkpoint.resetAt])
+    conditions.push({ kind: 'budget', code: checkpoint.reason, checkedAt: checkpoint.updatedAt, retryAt: checkpoint.resetAt,
+      reason: checkpoint.reason === 'price' ? 'Review the missing model price before the budget can authorize this work.'
+        : 'The execution budget is on hold. The Host will recheck the original work when capacity returns.' })
+  }
+  return { conditions, versions: [dependency, budgets] }
+}
+
+async function workConditions(tx: AsyncTx, work: Awaited<ReturnType<typeof currentWork>>,
+  pending: Awaited<ReturnType<typeof pendingWork>>, holds: Awaited<ReturnType<typeof executionHolds>>, execution: ExecutionControl | undefined) {
+  const { ticket, intent, assignment, waiting } = work
+  const { jobs, inFlight, receipts } = pending
+  const conditions: WorkCondition[] = []
+  const checkpoint = await latestWorkCheckpoint(tx, ticket.id)
+  const current = checkpoint && checkpoint.assignmentId === assignment?.id && checkpoint.generation === assignment?.generation
+    && checkpoint.directionVersion === (ticket.directionVersion ?? 1) && !checkpoint.invalidatedBy ? checkpoint : undefined
+  let validationAllowed = true
+  let validationRevision: string | undefined
+  for (const receipt of receipts) {
+    if (receipt.source === 'remote' || receipt.state !== 'unknown') continue
+    conditions.push({ kind: receipt.source === 'github' ? 'delivery' : 'operation', code: 'outcome-unknown',
+      operationId: receipt.operationId, operationRevision: receipt.revision, attempts: receipt.attempts,
+      lastEventAt: receipt.updatedAt, checkedAt: receipt.lastVerifiedAttempt === receipt.attempts ? receipt.lastVerifiedAt : undefined,
+      reason: 'Inspect the original external receipt before repeating the operation.' })
+  }
+  const receiptEffects = new Set(receipts.map(receipt => receipt.effectId))
+  for (const item of inFlight) {
+    if (item.state !== 'unknown' || item.kind === 'remote-job' || item.kind === 'job'
+      || item.kind === 'delivery' && receiptEffects.has(item.id) || item.kind === 'operation' && receipts.some(receipt => receipt.operationId === item.id)) continue
+    conditions.push({ kind: item.kind === 'delivery' ? 'delivery' : 'operation', code: item.kind + '-unknown',
+      reason: 'Verify the original execution and its cleanup before making another attempt.' })
+  }
+  if (waiting) conditions.push({ kind: 'human', code: 'waiting-human', reason: 'Review the open question before continuing.' })
+  conditions.push(...holds.conditions)
+  if (intent.reason === 'environment-waiting' || intent.reason === 'setup-failed') {
+    conditions.push({ kind: 'environment', code: intent.reason,
+      reason: 'Restore the authorized execution environment and verify its original working directory.' })
+  }
+  const route = assignment && await workerModelRoutingIn(tx, assignment.id)
+  const attempt = route?.attempts.at(-1)
+  if (attempt?.result === 'rate-limit' && attempt.at >= (assignment?.createdAt ?? 0)) {
+    conditions.push({ kind: 'model', code: attempt.result, checkedAt: attempt.at, attempts: route?.attempts.length,
+      reason: 'The last model request was rate limited. Check provider availability before another attempt.' })
+  }
+  if (intent.reason === 'worker-failed' && intent.failure?.assignmentId === assignment?.id && intent.failure) {
+    const { code, failedAt } = intent.failure
+    if (code === 'USAGE_BUDGET_EXCEEDED' || code === 'USAGE_PRICE_UNKNOWN') {
+      conditions.push({ kind: 'budget', code, checkedAt: failedAt, reason: 'Review the execution budget and price before another model request.' })
+    } else if (!attempt && (code === 'RATE_LIMIT' || code === 'HTTP_429')) {
+      conditions.push({ kind: 'model', code: 'rate-limit', checkedAt: failedAt, reason: 'Check the model provider rate limit before another request.' })
+    }
+  }
+  for (const job of jobs) {
+    if (job.assignmentId !== assignment?.id || job.generation !== assignment.generation || job.environmentId !== assignment.environment?.id) continue
+    if (job.remote && job.environmentKind === 'remote') {
+      const state = inFlight.find(item => item.kind === 'remote-job' && item.id === job.id)?.state
+      if (!state) continue
+      const receipt = receipts.find(item => item.operationId === remoteOperationId(ticket.id, job.id))
+      const valid = matchesRemoteOperation(job, receipt) && job.remote.deviceId === assignment.environment.deviceId
+        && job.remote.deviceIncarnation === assignment.environment.deviceIncarnation && job.remote.actorId === work.trigger.source.actorId
+      conditions.push({ kind: 'remote-job', code: valid ? state : 'identity-mismatch', jobId: job.id,
+        ...(valid ? { attempts: receipt?.attempts, lastEventAt: receipt?.updatedAt, checkedAt: job.remote.recovery?.observedAt ?? job.remote.recoveredAt,
+          operationId: receipt?.operationId, operationRevision: receipt?.revision } : {}),
+        reason: state === 'running' && valid ? 'The original remote job is running. Wait for its verified result.'
+          : 'Reconnect the original device and check the original job before attempting more work.' })
+    } else if (current?.validationJobId === job.id && job.environmentKind === 'local') {
+      const validation = await localValidationIn(tx, job)
+      const interrupted = interruptedValidation(job)
+      if (interrupted) {
+        const admission = await execution?.validationAdmissionIn(tx, current, job)
+        validationAllowed = !!admission
+        validationRevision = admission?.policyRevision
+      }
+      const code = interrupted ? validationAllowed ? 'validation-interrupted' : 'validation-unverified' : job.state
+      const reason = code === 'validation-interrupted' ? 'The previous test timed out and its process range stopped. Retry the same authorized test.'
+        : job.state === 'exited' ? 'Inspect the recorded test exit and its result before continuing.'
+          : 'Verify the test command, authority and process range before retrying.'
+      conditions.push({ kind: 'validation', code, jobId: job.id, attempts: validation?.attempts ?? 1,
+        checkedAt: job.finishedAt ?? current.createdAt, consumedAt: job.resultDelivery?.consumed?.at, reason })
+    }
+  }
+  return { conditions, validationAllowed,
+    versions: [current?.id, current?.recovery, attempt?.id, attempt?.result, route?.remaining, validationRevision] }
 }
 
 // A newly uncertain job may predate the next supervisor inspection and have no operation receipt yet.
@@ -227,11 +350,19 @@ export async function workPausedIn(tx: AsyncTx, target: Target, sourceInstanceId
 }
 
 async function snapshot(tx: AsyncTx, target: Target, options: Options, write = false) {
-  const { ticket, intent, assignment, stop, previous, waiting, question, trigger, brief, canCommand } = await currentWork(tx, target, options, write)
-  const { inFlight, lastVerifiedAt, lastReceiptAt, canCheck, versions, jobs } = await pendingWork(tx, target.ticketId, assignment, previous, options.actorId)
+  const work = await currentWork(tx, target, options, write)
+  const { ticket, intent, assignment, stop, previous, waiting, question, trigger, brief, canCommand } = work
+  const pending = await pendingWork(tx, target.ticketId, assignment, previous, options.actorId)
+  const { inFlight, lastVerifiedAt, lastReceiptAt, canCheck, versions, jobs } = pending
+  const holds = await executionHolds(tx, ticket, assignment)
+  const diagnosis = await workConditions(tx, work, pending, holds, options.execution)
   const handoff = await loadEnvironmentHandoff(tx, target.ticketId)
   if (handoff && isEnvironmentHandoffActive(handoff)) inFlight.push({ kind: 'handoff', id: handoff.id, state: 'running' })
-  if (assignment && intent.reason === 'worker-running') inFlight.push({ kind: 'turn', id: assignment.id, state: 'running' })
+  if (assignment && intent.reason === 'worker-running' && !inFlight.some(row => row.kind === 'turn')) {
+    inFlight.push({ kind: 'turn', id: assignment.id, state: 'running' })
+  }
+  const node = assignment?.nodeId ? await options.workerNodes?.controlIn(tx, ticket.id, assignment.nodeId) : undefined
+  if (assignment?.nodeId) versions.push([assignment.nodeId, node])
   const paused = await workPausedIn(tx, target, trigger.source.sourceInstanceId)
   const layers = await pauseVersions(tx, target, brief, trigger)
   const lease = await tx.get<HostLeaseRecord>('host-lease', hostLeaseKey(tx.instanceId))
@@ -246,14 +377,16 @@ async function snapshot(tx: AsyncTx, target: Target, options: Options, write = f
   const unknown = inFlight.some(item => item.state === 'unknown') || (manualStop
     ? !boundStop || stop.state === 'stopped' && !confirmed : await operationBlockedIn(tx, target.ticketId))
   const mayAct = canCommand && !!options.execution && admitted
-  const quiet = mayAct && !paused && !waiting && !unknown && !inFlight.length && intent.reason !== 'environment-waiting'
+  const quiet = mayAct && (!assignment?.nodeId || node?.start === true) && !paused && !waiting && !unknown
+    && !inFlight.length && !holds.conditions.length && intent.reason !== 'environment-waiting'
     && ticket.state === 'open' && intent.state !== 'ready'
   const permissions = {
     stop: mayAct && !manualStop && ticket.state === 'open' && intent.state !== 'ready',
     resume: quiet && confirmed,
-    retry: quiet && !manualStop && !ticket.constraint && !!assignment && assignment.state !== 'stopping'
+    retry: quiet && diagnosis.validationAllowed && !manualStop && !ticket.constraint && !!assignment && assignment.state !== 'stopping'
       && ['worker-idle', 'recovery-blocked', 'recovery-exhausted'].includes(intent.reason),
-    reconcile: mayAct && canCheck && (waitingDevice && boundStop || !manualStop && !ticket.constraint),
+    reconcile: mayAct && canCheck && (!assignment?.nodeId || node?.check === true)
+      && (waitingDevice && boundStop || !manualStop && !ticket.constraint),
   }
   const ticketVersion = ticket.directionVersion ?? 1
   const revision = digest([target, ticketVersion, ticket.state, ticket.constraint, ticket.triggerId, trigger.expectedPairedAt,
@@ -261,7 +394,7 @@ async function snapshot(tx: AsyncTx, target: Target, options: Options, write = f
     assignment?.environment, assignment?.expectedPairedAt, assignment?.configurationRevision, assignment?.runtimeToken,
     intent.state, intent.reason, handoff?.id, handoff?.state, previous?.id, previous?.state, previous?.assignmentId,
     previous?.cancellationConfirmedAt, previous?.resumedAt, confirmed, waitingDevice, question, waiting, paused, layers,
-    unknown, inFlight, versions, lease?.epoch, admitted, lastCheck])
+    unknown, inFlight, versions, lease?.epoch, admitted, lastCheck, holds.versions, diagnosis.versions, diagnosis.conditions])
   const status = manualStop ? waitingDevice ? 'waiting-device' : unknown ? 'unverified' : inFlight.length ? 'in-flight' : confirmed ? 'confirmed' : 'requested'
     : waiting ? 'decision' : unknown ? 'unverified' : paused ? 'paused' : inFlight.length ? 'in-flight' : 'clear'
   const view = { ...target, revision, ticketVersion, generation: assignment?.generation, permissions, status, manualStop, waiting,
@@ -270,7 +403,7 @@ async function snapshot(tx: AsyncTx, target: Target, options: Options, write = f
     confirmedAt: confirmed || previous?.resumedAt !== undefined ? previous?.cancellationConfirmedAt : undefined,
     lastReceiptAt: lastReceiptAt || undefined, lastVerifiedAt: lastVerifiedAt || undefined, at: Date.now(),
     inFlight: options.remote ? inFlight.map(({ kind, state }) => ({ kind, state })) : inFlight }
-  return { view, jobs, source: trigger.source }
+  return { view, jobs, source: trigger.source, conditions: diagnosis.conditions }
 }
 
 // Local pause commands have their own durable receipts. A newer layer alone does not identify its writer.
@@ -305,11 +438,11 @@ export async function dispatchWorkControl(endpoint: string, payload: Record<stri
   const targetHash = digest(target)
   const key = (id: string) => `work-control:${digest([actorId, options.clientId, id])}`
   const read = (pendingId?: string) => storage.transaction(instanceId, async tx => {
-    const { view, jobs, source } = await snapshot(tx, target, options)
+    const { view, jobs, source, conditions } = await snapshot(tx, target, options)
     const canDecide = !options.remote && source.kind === 'desktop' && view.permissions.stop
       && !view.inFlight.some(item => item.kind === 'handoff') && await supervisionGrantedIn(tx, source.sourceInstanceId, actorId)
     const diagnostics = await readSupervisionDiagnosticsIn(tx, view, {
-      remote: options.remote, canDecide, jobs,
+      remote: options.remote, canDecide, jobs, conditions,
     })
     const prior = pendingId ? await tx.get<Receipt>('work-command', key(pendingId)) : undefined
     const pause = pendingId && view.canPause && !prior ? await pauseReceipt(tx, target, pendingId) : undefined

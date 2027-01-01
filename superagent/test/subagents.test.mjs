@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -46,7 +46,7 @@ function scripted(plan) {
 }
 
 async function fixture(t, { commands, plan, respond, source = {}, jobs = {}, subagents = {}, extraEnvironments = [], environmentByThread = {} }) {
-  const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-subagents-'))
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'ds-superagent-subagents-')))
   const root = join(directory, 'work')
   await mkdir(root)
   const environments = []
@@ -282,7 +282,7 @@ test('a delegated child inherits the parent Working directory and tools, and its
 
 test('two Workers with their own child Agents never share a directory or a tool scope', { timeout: 60000 }, async t => {
   const seen = []
-  const { engine, accept, directory } = await fixture(t, {
+  const { engine, accept, directory, storage, native } = await fixture(t, {
     commands: verifyCommand,
     source: { allowedThreadIds: ['room', 'lab'], versionOrder: 'sequence' },
     extraEnvironments: [{ id: 'lab-project', directory: 'lab-work' }],
@@ -314,6 +314,37 @@ test('two Workers with their own child Agents never share a directory or a tool 
   assert.equal((await engine.listSubagents(room)).length, 1)
   assert.equal((await engine.listSubagents(lab)).length, 1)
   assert.notEqual(roomChild.assignmentId, labChild.assignmentId)
+  await engine.effects.drain()
+  const restarted = new core.Subagents(native, storage, 'private', 'replacement')
+  for (const [child, folder] of [[roomChild, 'work'], [labChild, 'lab-work']]) {
+    const writer = await native.sessionPersistence.open(child.sessionId, 'write')
+    try {
+      const { events } = await writer.read()
+      const input = events.findIndex(event => event.type === 'user/message' && event.data.source.kind === 'user')
+      const start = events.findIndex(event => event.type === 'turn/start')
+      assert.ok(start >= 0 && input > start)
+      assert.equal(writer.header.parentSession, child.parentSessionId)
+      assert.equal(writer.header.delegationDepth, 1)
+      assert.equal(writer.header.cwd, join(directory, folder))
+      assert.equal(child.cwd, writer.header.cwd)
+      assert.equal(child.usage.calls, events.filter(event => event.type === 'assistant/message').length)
+      await storage.transaction('private', async tx => {
+        const key = JSON.stringify(['subagent', child.ticketId]) + ':' + child.id
+        const row = await tx.get('subagent', key)
+        assert.equal(events[input].data.id, row.messageId)
+        const pending = { ...row, state: 'unknown', phase: 'cleanup' }
+        delete pending.finishedAt
+        delete pending.cleanupConfirmedAt
+        delete pending.result
+        await tx.replace('subagent', key, pending)
+      })
+      assert.equal((await restarted.view(child.ticketId, child.id)).settled, false)
+    } finally { await writer.close() }
+    const recovered = await restarted.view(child.ticketId, child.id)
+    assert.equal(recovered.state, 'completed')
+    assert.deepEqual(recovered.result, child.result)
+    assert.ok(recovered.cleanupConfirmedAt >= child.startedAt)
+  }
   await assert.rejects(engine.getSubagent(room, labChild.id), { code: 'NOT_FOUND' })
   await assert.rejects(engine.getSubagent(lab, roomChild.id), { code: 'NOT_FOUND' })
   // Each child wrote only into its own parent's bound directory, and the two directories never share files.
@@ -515,17 +546,32 @@ test('a stop that cannot confirm the child stays stopping instead of claiming th
   }
 })
 
-test('closing a stopped child keeps its claim until the cancellation fact commits', async t => {
+test('a cancellation before attach keeps the reservation until the cancellation fact commits', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-subagents-stop-claim-'))
   let storage
   t.after(async () => { await storage?.close(); await rm(directory, { recursive: true, force: true }) })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   const subagents = new core.Subagents({}, storage, 'private', 'this-runtime')
-  await subagents.stopChildren(['child'])
-  await subagents.close('child', true)
-  assert.equal(subagents.claimed.has('child'), true)
-  await subagents.finishStopped(['child'])
-  assert.equal(subagents.claimed.has('child'), false)
+  const tx = operation => storage.transaction('private', operation)
+  await tx(async transaction => {
+    await transaction.insert('ticket', 'ticket', { state: 'open', mandateId: 'mandate' })
+    await transaction.insert('assignment', 'ticket', { id: 'assignment', generation: 'generation', state: 'running',
+      sessionId: 'parent', environment: { id: 'project' } })
+  })
+  const scope = { parent: { id: 'parent', session: { header: {} } }, cwd: directory, tools: [],
+    environmentId: 'project', mandateId: 'mandate', configurationRevision: 2,
+    model: { provider: 'mock', model: 'worker' }, async authorize() {} }
+  const record = await tx(transaction => subagents.start(transaction, { id: 'child', ticketId: 'ticket',
+    assignmentId: 'assignment', generation: 'generation', mandateId: 'mandate', task: 'inspect', scope }))
+  await tx(transaction => subagents.requestCancel(transaction, { ticketId: 'ticket', id: record.id, reason: 'stop' }))
+  assert.deepEqual(await subagents.stopChildren([record.id]), [record.id])
+  subagents.attach(record, scope)
+  assert.equal(await tx(transaction => subagents.hasActive(transaction, 'ticket', 'assignment')), true)
+  assert.equal((await subagents.view('ticket', record.id)).state, 'cancelling')
+  await tx(transaction => subagents.confirmCancelled(transaction, record))
+  await subagents.finishStopped([record.id])
+  assert.equal((await subagents.view('ticket', record.id)).state, 'cancelled')
+  assert.deepEqual(await tx(transaction => subagents.reservations(transaction, 'ticket')), [])
 })
 
 test('subagent history returns the actual newest records after the thousandth key', async t => {

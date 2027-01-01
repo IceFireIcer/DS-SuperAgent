@@ -51,7 +51,8 @@ function parameters(name, savedAt, iv) {
 // composer, the next draft, selection, file bytes or connection credentials.
 function submitted({ request, attachments }) {
   const { text, commandId, target, environmentId, expectedPairedAt, workspaceId, projectId } = request
-  return { request: { commandId, text, target, environmentId, expectedPairedAt, workspaceId, projectId, attachments: request.attachments },
+  return { request: { commandId, text, target, environmentId, expectedPairedAt, workspaceId, projectId,
+    workerProfiles: request.workerProfiles, attachments: request.attachments },
     attachments: attachments.map(({ id, name, bytes, kind, environmentId, mediaType, state }) =>
       ({ id, name, bytes, kind, environmentId, mediaType, state })) }
 }

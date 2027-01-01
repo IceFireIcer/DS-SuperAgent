@@ -49,6 +49,7 @@ export function proactiveAction(run: ProactiveRun, rule: ProactiveRule): Operati
     operationId: `proactive-ticket:${digest([run.instanceId, run.id])}`,
     capability: 'proactive', resource: run.sourceInstanceId, action: 'establish-ticket', workItemId: run.id,
     params: { ruleId: run.ruleId, revision: run.ruleRevision, eventId: run.eventId, scope: rule.scope ?? null,
+      ...(run.automation && { automation: run.automation }),
       ...(run.incidentId ? { incidentId: run.incidentId, facts: run.text } : {}),
       summary: run.summary ?? null, evidence: run.evidence ?? null, artifacts: run.artifacts ?? [],
       maxArtifactBytes: rule.budget.maxArtifactBytes ?? 5 * 1024 * 1024 },

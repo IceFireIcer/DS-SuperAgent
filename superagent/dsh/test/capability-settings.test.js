@@ -51,10 +51,25 @@ test('capability settings save scoped rules, select work and display the recorde
     const calls = []
     let current = structuredClone(item)
     let conflictOnSave = false
+    const extension = { id: 'ext', revision: 2, purpose: 'Inspect the report', permissions: ['read'], requiresRestart: false,
+      candidate: { kind: 'agent-plugin', source: 'npm', name: 'test-extension', version: '1.0.0', dependencies: [] },
+      decision: 'pending', environment: 'workspace', stages: { installation: 'blocked', enablement: 'pending',
+        resourceGrant: 'pending', actionGrant: 'pending' } }
     let savedPayload
     const call = async (endpoint, payload) => {
       calls.push({ endpoint, payload: structuredClone(payload) })
       if (endpoint === 'capability-list') return { items: current ? [structuredClone(current)] : [] }
+      if (endpoint === 'capability-request-list') return { requests: payload.instanceId === 'install' ? [extension] : [] }
+      if (endpoint === 'capability-request-review') {
+        assert.equal(payload.id, extension.id)
+        assert.equal(payload.expectedRevision, 2)
+        return { ...extension, revision: 3, decision: payload.approved ? 'approved' : 'rejected' }
+      }
+      if (endpoint === 'capability-request-install') {
+        assert.equal(payload.expectedRevision, 3)
+        return { request: { ...extension, decision: 'approved', revision: 4,
+          stages: { ...extension.stages, installation: 'complete' } } }
+      }
       if (endpoint === 'mcp-status') return payload.instanceId === 'host-only'
         ? { configured: true, serverName: 'Local', toolName: 'Inspect', resourceId: 'r1', revision: 1, state: 'off', approved: true }
         : { configured: false }
@@ -212,6 +227,18 @@ test('capability settings save scoped rules, select work and display the recorde
       assert.doesNotMatch(document.body.textContent, /Add capability/u)
       await click('Cancel')
       assert.equal(document.activeElement.getAttribute('aria-label'), 'Edit Local / Inspect')
+      await openLibrary('install')
+      const detail = document.querySelector('.bt-extension-request')
+      assert.match(detail.textContent, /test-extension @ 1.0.0/u)
+      detail.open = true
+      assert.equal(detail.querySelector('[data-extension-action="install"]'), null)
+      await click('Approve')
+      assert.equal(document.activeElement.tagName, 'SUMMARY')
+      await click('Install extension')
+      assert.equal(document.activeElement.tagName, 'SUMMARY')
+      assert.ok(detail.querySelector('[data-extension-action="enable"]'))
+      assert.equal(calls.filter(row => row.endpoint === 'capability-request-install').length, 1)
+      assert.equal(calls.filter(row => row.endpoint === 'capability-request-enable').length, 0)
       await openLibrary('remote-empty', true)
       assert.equal(document.querySelector('button, select, input, textarea'), null)
       assert.deepEqual(calls.filter(entry => entry.payload.instanceId === 'remote-empty').map(entry => entry.endpoint), ['capability-list'])
@@ -232,6 +259,7 @@ test('bundle edits use consecutive checks, preserve disabled members and save on
   let bundle = { id: 'pack', name: 'Review', revision: 3, bindings: [], definition: { kind: 'bundle', members: ['first', 'locked'] } }
   const { document, click, fill, findButton, key, requests } = await mountProduct(context, { responses: {
     'capability-list': () => ({ items: [...members, bundle] }),
+    'capability-request-list': () => ({ requests: [] }),
     'mcp-status': () => ({ configured: false }),
     'capability-save': ({ definition }) => { bundle = { ...bundle, definition, revision: 4 }; return bundle },
   } })

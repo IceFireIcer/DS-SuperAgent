@@ -3,7 +3,8 @@ import type { DesktopSource, IntakePolicy, Source } from './model.js'
 import type { Proactive } from './proactive.js'
 import type { SourceEvaluations } from './source-evaluations.js'
 import type { SourceEvent, SourceProjection } from './source-events.js'
-import { sourceControl, type SourceAttentions } from './source-ownership.js'
+import { requesterForPolicy, sourceControl, type SourceAttentions } from './source-ownership.js'
+import type { ImAddress } from './im-accounts/types.js'
 import type { AsyncTx } from './storage.js'
 import type { WorkInputs } from './work-inputs.js'
 
@@ -111,22 +112,26 @@ export async function routeSourceIntake(tx: AsyncTx, event: SourceEvent, options
   if (policy?.selfActorIds?.includes(event.authorId) || event.authorKind !== 'human' && event.authorId === source.actorId) {
     return ignore('SOURCE_SELF_MESSAGE')
   }
-  if (source.kind === 'im' && (event.authorKind !== 'human' || event.authorId !== source.actorId || event.addressing === 'mention'
+  if (source.kind === 'im' && (event.authorKind !== 'human' || event.addressing === 'mention'
     || !await options.authorizeImSource?.(tx, event))) return ignore('IM_AUDIENCE_CHANGED')
-  if (event.authorKind === 'human' && !(policy?.allowedRequesterIds ?? source.allowedActorIds).includes(event.authorId)) {
+  if (event.authorKind === 'human' && !(policy?.allowedRequesterIds ?? source.allowedActorIds).includes(requesterForPolicy(event))) {
     return ignore('ACTOR_NOT_ALLOWED')
   }
   const intake = { ...classify(event, policy, evidence), classificationCalls: 0 as const, evidence }
   const addressed = intake.decision === 'explicit'
+  const route = source.kind === 'im' ? await tx.get<{ address: ImAddress; sourceTenant?: string }>('im-main-address', event.objectId) : undefined
+  const group = route?.address?.chatType === 'group'
+  if (addressed && await duplicateFeishuEntry(tx, event, route?.address, route?.sourceTenant)) return ignore('SOURCE_REPLAY')
   // A forwarded message can quote a question code or command. Only the paired sender's direct reply can answer it.
   const forwarded = source.kind === 'im' && event.addressing === 'ambient'
   const control = forwarded ? undefined : sourceControl(event)
-  const waiting = (source.kind === 'feishu' || source.kind === 'im') && event.authorKind === 'human'
+  const waiting = !group && (source.kind === 'feishu' || source.kind === 'im') && event.authorKind === 'human'
     && control?.kind !== 'stop' && await options.hasWaitingSourceAttention(tx, event)
   const subscribed = await inputs.threadHasWorkerSubscriptions(tx, event.threadId, event.source.sourceInstanceId)
   evidence.workerSubscription = subscribed
   evidence.waitingAttention = waiting
-  if (!event.attachments?.length && !forwarded) await inputs.recordFanout(tx, event)
+  // A fresh group mention starts its own request, even when another member has a pending Worker.
+  if (!event.attachments?.length && !forwarded && !group) await inputs.recordFanout(tx, event)
   if (control) {
     if (event.attachments?.length) return ignore('ATTACHMENT_SCOPE_AMBIGUOUS')
     const result = await inputs.controlFromSource(tx, event, control, options.attentions)
@@ -142,7 +147,7 @@ export async function routeSourceIntake(tx: AsyncTx, event: SourceEvent, options
     return { ...intake, decision: 'explicit', reason: answer ? 'ATTENTION_ANSWER' : intake.reason,
       route: 'existing-work', routeReason: answer ? 'WAITING_ATTENTION' : 'WORKER_SUBSCRIPTION' }
   }
-  if (waiting || addressed && subscribed) {
+  if (waiting || addressed && subscribed && !group) {
     return { ...intake, route: 'background', routeReason: waiting ? 'WAITING_ATTENTION' : 'NO_ELIGIBLE_OWNER' }
   }
   if (addressed && options.mainId && options.handoff) {
@@ -174,4 +179,22 @@ export async function routeSourceIntake(tx: AsyncTx, event: SourceEvent, options
       : { ...intake, route: 'candidate', routeReason: 'AWAITING_ASSESSMENT' }
   }
   return { ...intake, route: 'background', routeReason: 'CONTEXT_ONLY' }
+}
+
+async function duplicateFeishuEntry(tx: AsyncTx, event: SourceEvent, im?: ImAddress, sourceTenant?: string) {
+  if (event.authorKind !== 'human' || event.type === 'deleted' || im?.actionId) return false
+  let tenant = im?.tenantKey ?? sourceTenant, app = im?.appId, message = im?.messageId
+  if (event.source.kind === 'feishu') {
+    const scope = /^feishu:([^:]+):[^:]+:app:(.+)$/u.exec(event.source.sourceInstanceId)
+    if (!scope || !event.objectId.startsWith('message:')) return false
+    tenant = scope[1]
+    app = scope[2]
+    message = event.objectId.slice('message:'.length)
+  } else if (im?.platform !== 'feishu') return false
+  if (!tenant || !app || !message) return false
+  const key = JSON.stringify(['feishu-entry', tenant, app, message])
+  const owner = await tx.get<{ kind: string; eventId: string }>('channel-cursor', key)
+  if (owner) return owner.kind !== event.source.kind || owner.kind === 'im' && owner.eventId !== event.id
+  await tx.insert('channel-cursor', key, { kind: event.source.kind, eventId: event.id })
+  return false
 }

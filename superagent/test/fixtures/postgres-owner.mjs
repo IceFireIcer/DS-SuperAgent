@@ -57,8 +57,9 @@ process.on('message', message => {
         `--pwfile=${passwordPath}`, '--locale=C', '--encoding=UTF8'])
     } finally { await rm(passwordPath, { force: true }) }
     if (stopRequested) { await stop(); return }
+    const logging = settings.jsonLog ? ' -c logging_collector=on -c log_destination=jsonlog -c log_filename=operations.log' : ''
     await command(binaries.pg_ctl, ['-D', join(settings.directory, 'cluster'), '-l', join(settings.directory, 'postgres.log'), '-w', '-t', '90',
-      '-o', `-h 127.0.0.1 -p ${settings.port} -c fsync=on -c synchronous_commit=on`, 'start'])
+      '-o', `-h 127.0.0.1 -p ${settings.port} -c fsync=on -c synchronous_commit=on${logging}`, 'start'])
     started = true
     if (stopRequested || !process.connected) {
       closing = undefined

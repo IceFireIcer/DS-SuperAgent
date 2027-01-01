@@ -3,10 +3,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { CoreError, identifier, triggerDeliveryTarget, type DesktopSource, type PathGrant, type Source, type Work } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
 import { isCurrentSourceEvent, type SourceEvent, type SourceEvents } from './source-events.js'
-import { answerSourceQuestion, humanInputDenial, sourceControl, sourceHumanGrant, ticketReceivesSource,
+import { answerSourceQuestion, humanInputDenial, sameImRequester, sourceControl, sourceHumanGrant, ticketReceivesSource,
   type HumanGrant, type ImSourceAuthority, type SourceAttentions, type SourceControl } from './source-ownership.js'
 import type { Effect, EffectHandler, EffectRequest, EffectResult } from './effects.js'
-import type { Assignment } from './execution.js'
+import type { Assignment, ReadyReport } from './execution.js'
+import { resultReviewVersion } from './result-review.js'
+import { digest } from './operation-approval.js'
+import type { StepReceipt } from './native-sessions.js'
+import { navigationScope } from './main-navigation.js'
 import { mergePathGrants, retainedPathGrants, saveTaskPathGrantsIn, type GrantTrigger } from './path-grants.js'
 
 export interface ThreadSubscription {
@@ -20,6 +24,12 @@ export interface ThreadSubscription {
   mode: 'worker' | 'context'
   reason: string
   addedBy: string
+}
+
+export interface ProfileResume {
+  cause: 'launch' | 'environment-handoff'
+  environment: string
+  decisions: { key: string; answer: string }[]
 }
 
 export interface WorkInput {
@@ -37,6 +47,9 @@ export interface WorkInput {
   recoveryDecisionId?: string
   receivedAt: number
   delivery?: InputDelivery
+  stepEligible?: boolean
+  clientId?: string
+  profileResume?: ProfileResume
   association?: CrossSourceAssociation
 }
 
@@ -70,6 +83,14 @@ export interface InputDelivery {
   outcome?: 'ready' | 'attention' | 'handback'
   recoveryMessageId?: string
   exhaustedAt?: number
+  firstRequest?: StepReceipt & { mode: 'same-turn' | 'followup'; assignmentId: string; generation: string; toolOffset?: number }
+  reportId?: string
+  response?: {
+    resultVersion: string
+    directionVersion: number
+    audience: string
+    actions: { tool: string; at: number; parameterDigest: string }[]
+  }
 }
 
 export interface RecoveryDecision {
@@ -395,7 +416,7 @@ export class WorkInputs {
     if (!ticket || !trigger || ticket.instanceId !== tx.instanceId || trigger.instanceId !== tx.instanceId
       || !ticketReceivesSource(trigger, event.source)) return undefined
     const requester = trigger.deliveryOrigin?.authorId ?? (await tx.get<SourceEvent>('source-event', trigger.id))?.authorId
-    if (requester !== event.authorId) return undefined
+    if (requester !== event.authorId || !await sameImRequester(tx, event, trigger.deliveryOrigin?.eventId ?? trigger.eventId)) return undefined
     const assignment = await tx.get<{ generation: string }>('assignment', ticketId)
     return { commandId: stableKey('source-stop:', [event.id]), ticketId, expectedTicketVersion: ticket.directionVersion ?? 1,
       ...(assignment ? { expectedGeneration: assignment.generation } : {}), reason: 'Stopped by the original requester in the source discussion.' }
@@ -478,14 +499,17 @@ export class WorkInputs {
     return input
   }
 
-  async attachSyntheticInput(tx: AsyncTx, request: { ticketId: string; sourceEventId: string; threadId: string; text: string; authorId: string; reason: string; dispatch?: boolean; basis?: WorkOwnership['basis'] }) {
+  async attachSyntheticInput(tx: AsyncTx, request: { ticketId: string; sourceEventId: string; threadId: string; text: string; authorId: string;
+    reason: string; dispatch?: boolean; basis?: WorkOwnership['basis']; profileResume?: ProfileResume }) {
     const ticket = await this.authorizedTicket(tx, request.ticketId)
     const id = inputKey(ticket.id, request.sourceEventId)
     const existing = await tx.get<WorkInput>('work-input', id)
     if (existing) return existing
     const directionVersion = (ticket.directionVersion ?? 1) + 1
     const input: WorkInput = { id, instanceId: this.instanceId, ticketId: ticket.id, sourceEventId: request.sourceEventId, threadId: request.threadId,
-      objectId: request.sourceEventId, text: request.text, authorId: request.authorId, ownership: 'worker', directionVersion, state: 'pending', receivedAt: this.now() }
+      objectId: request.sourceEventId, text: request.text, authorId: request.authorId, ownership: 'worker', directionVersion, state: 'pending', receivedAt: this.now(),
+      ...(request.profileResume ? { profileResume: request.profileResume } : {}),
+      ...(request.basis === 'supervisor-correction' ? { stepEligible: true } : {}) }
     await this.insertInput(tx, input)
     await this.addOwnership(tx, ticket.id, request.sourceEventId, id, '__attention__', request.basis ?? 'attention-answer', request.reason)
     ticket.state = 'open'
@@ -580,6 +604,7 @@ export class WorkInputs {
       ownership: 'worker',
       directionVersion: nextDirectionVersion,
       state: 'pending',
+      ...(!request.pathGrants?.length ? { stepEligible: true } : {}),
       ...(recoveryDecisionId ? { recoveryDecisionId } : {}),
       receivedAt: this.now(),
     }
@@ -788,7 +813,7 @@ export class WorkInputs {
   async claimDelivery(tx: AsyncTx, input: WorkInput, target: { assignmentId: string; sessionId: string }) {
     const current = await tx.get<WorkInput>('work-input', input.id)
     if (!current || current.ticketId !== input.ticketId || current.sourceEventId !== input.sourceEventId) throw new CoreError('STALE_INPUT', 'The follow-up Input is no longer current.')
-    if (current.delivery?.completedAt) return current
+    if (current.delivery?.completedAt !== undefined) return current
     const prior = current.delivery
     const delivery: InputDelivery = {
       ...(prior ?? { messageId: deliveryMessageId(current.id), claimedAt: this.now(), recoveryAttempts: 0 }),
@@ -799,6 +824,44 @@ export class WorkInputs {
     const updated: WorkInput = { ...current, delivery }
     await tx.replace('work-input', current.id, updated)
     return updated
+  }
+
+  async claimStepInputs(tx: AsyncTx, assignment: Assignment, after: number) {
+    const { ticketId, sessionId, id: assignmentId } = assignment
+    const eligible: WorkInput[] = []
+    for (const input of await this.pendingInputsForTicket(tx, ticketId)) {
+      if (input.directionVersion <= after) continue
+      // Never cross an unanswered decision, grant change or previously attempted delivery.
+      if (input.directionVersion !== after + eligible.length + 1 || !input.stepEligible || input.delivery) break
+      await this.checkStepInput(tx, input)
+      const claimed = await this.claimDelivery(tx, input, { sessionId, assignmentId })
+      await this.recordSent(tx, input.id)
+      eligible.push(claimed)
+    }
+    return eligible
+  }
+
+  async checkStepInput(tx: AsyncTx, input: WorkInput) {
+    if (input.clientId) await navigationScope(tx, input.authorId, input.clientId, true)
+    const owner = await this.inputOwnership(tx, input)
+    if (input.instanceId !== this.instanceId || !this.allowedRequesterIds.includes(input.authorId)
+      || owner?.state !== 'owned' || owner.inputId !== input.id || owner.ticketId !== input.ticketId
+      || !['main-follow-up', 'supervisor-correction'].includes(owner.basis)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The direction no longer belongs to this work.')
+    }
+  }
+
+  async recordFirstRequest(tx: AsyncTx, input: WorkInput, assignment: Assignment, receipt: StepReceipt,
+    mode: 'same-turn' | 'followup', toolOffset: number) {
+    const current = await this.getInput(tx, input.id)
+    const delivery = current?.delivery
+    if (!current || !delivery || delivery.assignmentId !== assignment.id || delivery.sessionId !== receipt.sessionId
+      || current.ticketId !== assignment.ticketId || current.state !== 'pending') {
+      throw new CoreError('STALE_INPUT', 'The model request belongs to another delivery.')
+    }
+    if (delivery.firstRequest) return
+    const firstRequest = { ...receipt, mode, assignmentId: assignment.id, generation: assignment.generation, toolOffset }
+    await tx.replace('work-input', input.id, { ...current, delivery: { ...delivery, firstRequest } })
   }
 
   async recordSent(tx: AsyncTx, inputId: string) {
@@ -816,14 +879,36 @@ export class WorkInputs {
     await tx.replace('work-input', inputId, { ...current, delivery: { ...current.delivery, persistedAt: this.now(), persistedMessageId: messageId, persistedSeq: seq } })
   }
 
-  async completeDelivery(tx: AsyncTx, inputId: string, outcome: NonNullable<InputDelivery['outcome']>) {
+  async completeDelivery(tx: AsyncTx, inputId: string, outcome: NonNullable<InputDelivery['outcome']>, reportId?: string) {
     const current = await tx.get<WorkInput>('work-input', inputId)
     if (!current?.delivery) throw new CoreError('STALE_INPUT', 'The Input has no delivery claim.')
-    if (current.delivery.completedAt) return current
-    const updated: WorkInput = { ...current, state: 'delivered', delivery: { ...current.delivery, completedAt: this.now(), outcome } }
+    if (current.delivery.completedAt !== undefined) return current
+    const response = outcome === 'ready' && reportId && current.delivery.firstRequest
+      ? await this.confirmResponse(tx, current, current.delivery.firstRequest, reportId) : undefined
+    const updated: WorkInput = { ...current, state: 'delivered', delivery: { ...current.delivery,
+      completedAt: this.now(), outcome, ...(reportId ? { reportId } : {}), ...(response ? { response } : {}) } }
     await tx.replace('work-input', inputId, updated)
     await tx.remove('pending-input', pendingInputKey(current.ticketId, inputId))
     return updated
+  }
+
+  private async confirmResponse(tx: AsyncTx, input: WorkInput, request: NonNullable<InputDelivery['firstRequest']>, reportId: string) {
+    const report = await tx.get<ReadyReport>('report', input.ticketId)
+    const assignment = await tx.get<Assignment>('assignment', input.ticketId)
+    const ticket = await tx.get<Work['ticket']>('ticket', input.ticketId)
+    const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+    if (!trigger || trigger.instanceId !== this.instanceId || trigger.id !== ticket?.triggerId
+      || request.toolOffset === undefined || request.at < input.receivedAt || request.generation !== assignment?.generation
+      || assignment.id !== request.assignmentId || assignment.sessionId !== request.sessionId || assignment.ticketId !== input.ticketId
+      || report?.id !== reportId || report.ticketId !== input.ticketId || report.assignmentId !== assignment.id
+      || report.sessionId !== assignment.sessionId || report.directionVersion < input.directionVersion || report.createdAt < request.at) return
+    const actions = report.toolFacts.slice(request.toolOffset).flatMap(({ direction, outcome, tool }) => {
+      if (outcome !== 'success' || direction?.version !== input.directionVersion || direction.at < request.at
+        || direction.at > report.createdAt) return []
+      return [{ tool, at: direction.at, parameterDigest: direction.parameterDigest }]
+    })
+    return { resultVersion: resultReviewVersion(report), directionVersion: report.directionVersion,
+      audience: digest(triggerDeliveryTarget(trigger)), actions }
   }
 
   async beginRecovery(tx: AsyncTx, inputId: string) {

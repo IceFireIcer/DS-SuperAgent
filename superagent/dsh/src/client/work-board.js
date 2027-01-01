@@ -6,7 +6,7 @@ import { BoardActions } from './work-board-actions.js'
 import { boardGroups, BoardControls, BoardFooter, EmptyBoard, sourceName } from './work-board-controls.js'
 import { createBoardPosition } from './work-board-state.js'
 import { workStatusCopy, workStatusMark } from './work-feedback.js'
-import { WorkGraph } from './work-graph.js'
+import { PlanEvidence, WorkGraph } from './work-graph.js'
 import { WorkTimeline } from './work-timeline.js'
 import { sourceTarget, useWorkHistory, WorkHistoryControls, WorkHistoryFacts, WORK_HISTORY_CSS } from './work-history.js'
 import { WORK_BOARD_CSS as BOARD_CSS } from './work-board-styles.js'
@@ -49,7 +49,7 @@ function Facts({ item, status }) {
     delivery ? h('dt', null, t('Delivery')) : null, delivery ? h('dd', null, t(delivery)) : null)
 }
 
-function WorkRow({ item, position, draft, execute, renderDetails, renderQuestion, history, selected, onSelect, onHistoryEvidence, record }) {
+function WorkRow({ item, plan, position, draft, execute, renderDetails, renderQuestion, history, selected, onSelect, onHistoryEvidence, record }) {
   const status = item.detail === 'stopping' ? 'stopping' : item.status ?? item.detail ?? 'unconfirmed'
   const origin = [item.projectName || item.projectId || (item.conversationId && t('No project')),
     item.conversationTitle || item.conversationId, sourceName(item.source), item.deviceId].filter(Boolean)
@@ -62,6 +62,7 @@ function WorkRow({ item, position, draft, execute, renderDetails, renderQuestion
       item.directionVersion ? h('span', null, t('Direction v{version}', { version: item.directionVersion })) : null),
     h('h3', null, item.goal || (history ? t('Goal unavailable at this time') : '')),
     !history ? h(ResultReviewSummary, { summary: item.resultReview }) : null,
+    plan && !history ? h(PlanEvidence, { plan, item, position }) : null,
     !history && origin.length ? h('p', { className: 'bt-board-origin' }, origin.join(' · ')) : null),
   history ? h(WorkHistoryFacts, { item, snapshot: history, selected, onSelect, onEvidence: onHistoryEvidence, record }) : h(Facts, { item, status }),
   !history ? h('div', { className: 'bt-board-row-actions' }, renderDetails?.(item), h(BoardActions, { item, position, draft, execute })) : null,
@@ -75,8 +76,14 @@ function Results({ rows, mode, drafts, graph, details, instanceId, scopeKey, cal
     onOpenRole: props.history ? undefined : onOpenRole })
   if (mode === 'timeline') return h(WorkTimeline, { items: rows, position, instanceId, call, details, scopeKey,
     frozenPage: props.history?.timeline, onEvidence: props.history ? props.onTimelineEvidence : undefined,
+    onCheckpoint: props.onCheckpoint,
     revoke: error => position.revoke(error, onRevoked) })
-  const row = item => h(WorkRow, { key: item.id, item, draft: drafts[item.id], ...props })
+  const row = item => {
+    const branch = graph && graph.instanceId === instanceId && graph.branches?.find(entry => entry.workItemId === item.id)
+    const plan = branch && branch.ticketId === item.ticketId && branch.generation === item.generation
+      && branch.directionVersion === item.directionVersion && branch.reportId === item.reportId ? branch.plan : undefined
+    return h(WorkRow, { key: item.id, item, plan, draft: drafts[item.id], ...props })
+  }
   if (mode === 'list') return h('section', { className: 'bt-work-group bt-board-list', 'aria-label': t('Work') }, rows.map(row))
   return h('div', { className: 'bt-board-columns' }, boardGroups.map(([state, label]) => {
     const matching = rows.filter(item => (legacyGroups[item.state] ?? item.state) === state)
@@ -119,7 +126,8 @@ function useBoardScroll(list, position, rows, mode) {
     if (mode === 'timeline') return
     if (target) {
       position.focusItem = null
-      target.focus({ preventScroll: true })
+      const control = target.querySelector('.bt-graph-work') ?? target
+      control.focus({ preventScroll: true })
       target.scrollIntoView?.({ block: 'center', inline: 'nearest' })
     } else if (switched) {
       const selected = frame.querySelector('[data-open-work][aria-current=true]')
@@ -130,6 +138,12 @@ function useBoardScroll(list, position, rows, mode) {
       frame.scrollLeft = position.scrollLeft
       frame.scrollTop = position.scrollTop
       if (anchor) frame.scrollTop += anchor.getBoundingClientRect().top - frame.getBoundingClientRect().top - position.anchor.offset
+      if (position.restoreWork) {
+        const origin = nodes.find(node => node.dataset.workItemId === position.restoreWork)
+        position.restoreWork = undefined
+        const control = origin?.querySelector('.bt-graph-work') ?? origin
+        control?.focus({ preventScroll: true })
+      }
     }
   }, [list, position, rows, mode])
 }
@@ -187,7 +201,13 @@ function WorkBoardSession({ items, error, execute, renderQuestion, renderDetails
   useLayoutEffect(() => {
     setRecord(null)
     if (!snapshot || !snapshot.items.some(item => item.id === pastSelection.getSnapshot())) pastSelection.set(null)
-  }, [snapshot, pastSelection])
+    if (!snapshot || !history.checkpoint) return
+    const item = snapshot.items.find(entry => entry.id === history.checkpoint.workItemId)
+    if (!item) return
+    const source = item.history.evidence.find(entry => entry.kind === 'work-checkpoint' && entry.id === history.checkpoint.id)
+    pastSelection.set(item.id)
+    setRecord({ item, source })
+  }, [snapshot, pastSelection, history.checkpoint])
   function selectHistorical(id, locate) {
     setRecord(null)
     pastSelection.set(id)
@@ -228,7 +248,9 @@ function WorkBoardSession({ items, error, execute, renderQuestion, renderDetails
       'data-workbench-ready': rows && !page.loading && !message ? 'work' : undefined },
       h(BoardControls, { position: initial, criteria, mode, page, select, switchMode: initial.mode.set, clear,
         empty: rows?.length === 0, readOnlyHistory: history.locked }),
-      h(WorkHistoryControls, { history }),
+    !history.locked && initial.previousPage ? h('button', { type: 'button', className: 'bt-soft bt-return-to-branch',
+      onClick: initial.returnFromLink }, t('Back to filtered work')) : null,
+    h(WorkHistoryControls, { history }),
       h('div', { className: 'bt-work-results', ref: list, 'aria-busy': Boolean(page.loading),
         onScroll: event => { if (rows) rememberScroll(event.currentTarget, viewPosition) } },
       message ? h('div', { role: 'alert', className: 'bt-main-error' }, message,
@@ -238,6 +260,7 @@ function WorkBoardSession({ items, error, execute, renderQuestion, renderDetails
         : h(EmptyBoard, { criteria, page, position: initial, clear, onOpenMain }) : null,
       rows?.length ? h(Results, { rows, mode, drafts, position: viewPosition, execute, renderDetails, renderQuestion,
         graph: page.graph, details: workDetails, instanceId, scopeKey, call, onOpenRole, onRevoked, history: snapshot,
+        onCheckpoint: history.enabled && !history.locked ? event => history.load({ ...event.checkpoint, workItemId: event.workItemId }) : undefined,
         selected: selection, onSelect: selectHistorical, onHistoryEvidence: showEvidence, onTimelineEvidence: timelineEvidence, record }) : null,
       historicalItem && ['graph', 'timeline'].includes(mode) ? h(WorkHistoryFacts, { item: historicalItem, snapshot,
         selected: selection, onSelect: selectHistorical, onEvidence: showEvidence, record }) : null),

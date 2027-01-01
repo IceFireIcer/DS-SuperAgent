@@ -2,9 +2,13 @@ import type { ContextObservations } from './context-observations.js'
 import type { ContextPressureInput } from './context-pressure.js'
 import { installAgentTools } from './native-tool-registry.js'
 import { renderRoleInstructions } from './instruction-history.js'
+import { foldSurface, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import { contextEndpoint, RoleContextAccess } from './role-context.js'
+import { WorkerModelRouting, type PoolRequest } from './worker-model-pool.js'
+import { abortedChunk, providerGate } from './provider-gate.js'
 import { prepareContextRecall } from './context-recall.js'
 import type { CapabilityLifecycle } from './capability-lifecycle.js'
-import type { UsageBudgets, UsageBudgetScope } from './usage-budgets.js'
+import type { UsageBudgets, UsageBudgetRequest, UsageBudgetScope } from './usage-budgets.js'
 import type { ContextCompaction, ContextCheckpointInput } from './context-compaction.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AdmittedPromptContentPart } from '@deepseek-ai/dsh-attachment'
@@ -13,13 +17,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { aborted, isDeepStrictEqual } from 'node:util'
 import type { Agent, AgentHandle, AgentOptions } from '@deepseek-ai/dsh-agent'
-import { MessageId, ReasoningEffortId, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import type { CreatedWorktree } from '@deepseek-ai/dsh-experimental-worktree'
+import { expandAssistantStream, MessageId, ReasoningEffortId, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed, SessionId, SessionLogOffset, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistenceNotFoundError, type SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-session-title'
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { CoreError, type IntakeAssessment } from './model.js'
-import { estimateContextTokens, prepareNativeContext, shouldRolloverContext, type ContextWindowPlan, type ContextWindowPolicy } from './context-window.js'
+import { estimateContextTokens, planContextWindow, prepareNativeContext, requireSpace, shouldRolloverContext, type ContextWindowPlan, type ContextWindowPolicy } from './context-window.js'
 import type { BoundContextEvidence } from './context-evidence.js'
 import type { ProductUsageCall } from './product-usage.js'
 import type { RoleModel } from './config.js'
@@ -40,18 +45,45 @@ declare module '@deepseek-ai/dsh-llm' {
 
 type PublishFork = (childId: string, inheritedThroughSeq: number,
   timing?: { preparedAt: number; checkpointAt: number; successorAt: number }) => Promise<void>
+export interface StepInput {
+  id: string
+  text: string
+}
+export interface StepReceipt {
+  turn: number
+  step: number
+  at: number
+  sessionId: string
+}
+export interface StepInputs {
+  collect(): Promise<StepInput[]>
+  validate(): Promise<void>
+  requested(receipt: StepReceipt): Promise<void>
+}
+/** A paired Worker reserves and settles each actual model attempt with its owning Host. */
+export interface NativeWorkerDispatch {
+  reserve(request: UsageBudgetRequest): Promise<void>
+  beforeModel(requestId: string): Promise<void>
+  cancel(requestId: string): Promise<void>
+  settle(requestId: string, usage: SessionTokenUsage | undefined, durationMs: number): Promise<void>
+}
 export interface NativeSessionRequest {
+  workerDispatch?: NativeWorkerDispatch
+  stepInputs?: StepInputs
   configuredCapabilities?: readonly { kind: 'skill' | 'mcp'; name: string }[]
   directionVersion?: number | undefined
   workLinks?: readonly { kind: 'checkpoint' | 'report'; id: string }[]
   usageScope?: Partial<UsageBudgetScope>
+  additionalScopes?: Partial<UsageBudgetScope>[]
   injectedSkills?: readonly string[]
   lifecycle?: CapabilityLifecycle
   checkpoint?: ContextCheckpointInput
   evidence?: BoundContextEvidence
   phase?: string
   injections?: readonly string[]
-  sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; revalidate?: () => Promise<void>; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: PublishFork; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
+  modelPool?: PoolRequest
+  onBeforeModel?: (model?: RoleModel) => Promise<void>
+  sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; revalidate?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: PublishFork; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
 export interface NativeSessionsOptions {
   contextWindowPolicy?: ContextWindowPolicy; main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number
   followMain?: { router: boolean; worker: boolean }
@@ -82,6 +114,7 @@ export interface SessionUsageSnapshot {
   buckets?: { at: number; provider: string; model: string; usage: SessionTokenUsage }[]
 }
 interface RouterTask {
+  queuedEndpoint: string
   request: NativeSessionRequest
   background: boolean
   runInContext: ReturnType<typeof AsyncLocalStorage.snapshot>
@@ -125,11 +158,25 @@ function withdrawStaleSections(session: Agent['session'], turn: number, step: nu
   }
 }
 
+// A rejected preflight can leave an empty attempt. A failed or retried stream can still have a provider charge.
+function modelCall(event: { type?: unknown; data?: { usage?: TokenUsage; stream?: unknown } }) {
+  if (event.type === 'assistant/message') return { usage: event.data?.usage }
+  if (event.type !== 'assistant/attempt') return
+  if (event.data?.usage) return { usage: event.data.usage }
+  const stream = event.data?.stream
+  if (!Array.isArray(stream) || !stream.length) return
+  let usage: TokenUsage | undefined
+  try {
+    for (const { chunk } of expandAssistantStream(stream)) if (chunk.type === 'usage') usage = chunk.usage
+  } catch { return { usage: undefined } }
+  return { usage }
+}
+
 export function sessionUsage(events: readonly unknown[]): SessionTokenUsage {
   const total = emptySessionUsage()
   for (const event of events) {
-    const entry = event as { type?: unknown; data?: { usage?: TokenUsage } }
-    if (entry.type === 'assistant/message') addSessionUsage(total, entry.data?.usage)
+    const call = modelCall(event as Parameters<typeof modelCall>[0])
+    if (call) addSessionUsage(total, call.usage)
   }
   return total
 }
@@ -164,7 +211,7 @@ export class NativeSessions {
   readonly workerRoute: { provider: string; model: string }
   readonly routerRoute: { provider: string; model: string }
   readonly mainRoute: RoleModel | undefined
-  readonly followMain: NativeSessionsOptions['followMain']
+  followMain: NativeSessionsOptions['followMain']
   private readonly routes: { main?: RoleModel; router: RoleModel; worker: RoleModel }
   private roleInstructions: Record<NativeSessionRequest['role'], Pick<RoleProfile, 'instructions' | 'skills'>> = {
     main: { instructions: '', skills: [] }, router: { instructions: '', skills: [] }, worker: { instructions: '', skills: [] },
@@ -177,7 +224,9 @@ export class NativeSessions {
   onMainRollover?: (id: SessionId) => Promise<void>
   private readonly adoptionCuts = new Map<string, number>()
   private readonly routerQueue: RouterTask[] = []
-  private readonly contextWindows = new Map<string, Promise<number | undefined>>()
+  private readonly localAccess = new RoleContextAccess()
+  private readonly workerDestinations = new WeakMap<Agent, { model: RoleModel; check(toolResults: boolean): Promise<void> }>()
+  private readonly routeVersions = { main: 0, router: 0, worker: 0 }
   private routerDraining = false
   private closed = false
   constructor(readonly context: Context, private readonly options: NativeSessionsOptions) {
@@ -201,6 +250,8 @@ export class NativeSessions {
     for (const [route, label] of [[router, 'Router'], [worker, 'Worker']] as const) {
       if (!route?.provider || !route?.model) throw new CoreError('INVALID_CONFIG', `${label} route needs provider and model.`)
     }
+    if (!isDeepStrictEqual(this.routes.router, router)) this.routeVersions.router++
+    if (!isDeepStrictEqual(this.routes.worker, worker)) this.routeVersions.worker++
     this.routes.router = { ...router }; this.routes.worker = { ...worker }
     const { reasoningEffort: _routerEffort, ...routerOptions } = this.options.router
     const { reasoningEffort: _workerEffort, ...workerOptions } = this.options.worker
@@ -214,24 +265,19 @@ export class NativeSessions {
 
   getContextWindowPolicy(): ContextWindowPolicy { return structuredClone(this.options.contextWindowPolicy ?? {}) }
 
-  resolveContextWindow(model: RoleModel): Promise<number | undefined> {
-    const key = `${model.provider}/${model.model}`
-    let pending = this.contextWindows.get(key)
-    if (!pending) {
-      pending = (async () => {
-        const llm = this.context.get('llm') as { resolveModelInfo?: (provider: string, model: string) => Promise<{ context?: { contextWindow?: number } }> } | undefined
-        if (!llm?.resolveModelInfo) return undefined
-        const resolved = await llm.resolveModelInfo(model.provider, model.model).catch(() => undefined)
-        const contextWindow = resolved?.context?.contextWindow
-        if (!Number.isSafeInteger(contextWindow) || Number(contextWindow) < 1) {
-          this.contextWindows.delete(key)
-          return undefined
-        }
-        return Number(contextWindow)
-      })()
-      this.contextWindows.set(key, pending)
+  private async modelInfo(model: RoleModel, signal?: AbortSignal) {
+    const llm = this.context.get('llm')
+    if (!llm?.resolveModelInfo) return
+    const info = await llm.resolveModelInfo(model.provider, model.model, signal).catch(() => undefined)
+    signal?.throwIfAborted()
+    if (info && (info.provider && info.provider !== model.provider || info.id && info.id !== model.model)) {
+      throw new CoreError('CONTEXT_MODEL_CHANGED', 'The model catalog returned a different destination.')
     }
-    return pending
+    return info
+  }
+
+  async resolveContextWindow(model: RoleModel): Promise<number | undefined> {
+    return tokenCount((await this.modelInfo(model))?.context?.contextWindow) || undefined
   }
 
   /** The product's own authorized root, used when no product work directory is selected. */
@@ -239,17 +285,33 @@ export class NativeSessions {
 
   setMainProfile(profile: RoleProfile) {
     if (!profile.model.provider || !profile.model.model) throw new CoreError('INVALID_CONFIG', 'Main needs an explicit model route.')
+    if (!isDeepStrictEqual(this.routes.main, profile.model)) this.routeVersions.main++
     this.routes.main = { ...profile.model }
     this.roleInstructions.main = { instructions: profile.instructions, skills: [...profile.skills] }
   }
 
-  setRoleInstructions(router: Pick<RoleProfile, 'instructions' | 'skills'>, worker: Pick<RoleProfile, 'instructions' | 'skills'>) {
+  setRoleInstructions(router: Pick<RoleProfile, 'instructions' | 'skills' | 'modelSource'>,
+    worker: Pick<RoleProfile, 'instructions' | 'skills' | 'modelSource'>) {
+    const follows = {
+      router: router.modelSource ? router.modelSource === 'main' : !!this.followMain?.router,
+      worker: worker.modelSource ? worker.modelSource === 'main' : !!this.followMain?.worker,
+    }
+    for (const role of ['router', 'worker'] as const) {
+      if (follows[role] !== !!this.followMain?.[role]) this.routeVersions[role]++
+    }
+    this.followMain = follows
     this.roleInstructions = { main: this.roleInstructions.main, router: { instructions: router.instructions, skills: [...router.skills] },
       worker: { instructions: worker.instructions, skills: [...worker.skills] } }
   }
 
   /** The live Worker for a child Session’s initiator scope. */
   agentOf(sessionId: string) { return this.agents.get(sessionId) }
+
+  childDestination(parent: Agent) {
+    const destination = this.workerDestinations.get(parent)
+    if (!destination) throw new CoreError('STALE_ASSIGNMENT', 'The Worker has no authorized model destination.')
+    return destination
+  }
 
   private async serialMain<T>(queue: Map<SessionId, Promise<unknown>>, id: SessionId, run: () => Promise<T>) {
     const previous = queue.get(id) ?? Promise.resolve()
@@ -359,6 +421,48 @@ export class NativeSessions {
   async persistedSession(sessionId: string) {
     const snapshot = await this.context.get('sessionPersistence')?.stat(SessionId(sessionId))
     return snapshot && this.sessionMetadata(snapshot)
+  }
+
+  worktreeAvailable() { return Boolean(this.context.get('worktrees')) }
+
+  // Worker subprocesses receive only their checkout. Publishing is a separate Host-approved operation.
+  async confineWorktree(root: string, argv: readonly string[], signal?: AbortSignal) {
+    const sandbox = this.context.get('sandbox')
+    const policy = this.context.get('sandboxPolicy')
+    if (!sandbox || !policy || policy.resolve().mode === 'read-only') {
+      throw new CoreError('WORKTREE_UNAVAILABLE', 'Worktree commands need an active DSH workspace sandbox. Queue writes in the original directory.')
+    }
+    return (await sandbox.confine(argv, { mode: 'workspace-write', workspaceRoot: root }, signal)).argv
+  }
+
+  // The durable creator Session owns the checkout. A same-named branch is never proof of ownership.
+  async createWorktree(sessionId: string, root: string, name: string, commit: string, restore?: CreatedWorktree) {
+    const service = this.context.get('worktrees')
+    if (!service) throw new CoreError('WORKTREE_UNAVAILABLE', 'Enable the DSH worktree service or queue writes in the original directory.')
+    const id = SessionId(sessionId)
+    const persisted = await this.context.sessionPersistence.stat(id)
+    if (persisted && (persisted.header.parentSession || persisted.header.cwd !== root)) {
+      throw new CoreError('WORKTREE_CHANGED', 'The recorded worktree owner changed. Review the retained checkout.')
+    }
+    const handle = persisted ? await this.context.agents.resume({ resumeSessionId: id })
+      : await this.context.agents.create({ sessionId: id, meta: { cwd: root } })
+    try {
+      const creation = (await handle.agent.session.readEvents()).map(pluginRecordOf)
+        .find(event => event?.type === 'plugin:worktree/created' && handle.agent.session.isOwnSeq(event.seq))
+      const owned = creation ? (await import('@deepseek-ai/dsh-experimental-worktree')).createdWorktreeSchema.parse(creation.data) : undefined
+      if (owned && (owned.repositoryRoot !== root || owned.branch !== name || owned.baseCommit !== commit)) {
+        throw new CoreError('WORKTREE_CHANGED', 'The DSH creation receipt belongs to a different checkout.')
+      }
+      if (restore) {
+        if (!owned || owned.path !== restore.path) throw new CoreError('WORKTREE_CHANGED', 'Restore needs the original DSH creation receipt.')
+        await service.restore(handle.agent, owned)
+      }
+      const result = owned ?? await service.create(handle.agent, { name, from: commit })
+      if (!await this.context.sessions.flush(handle.agent.session)) {
+        throw new CoreError('PERSISTENCE_REQUIRED', 'The worktree creation receipt is unconfirmed. Retain the directory for review.')
+      }
+      return result
+    } finally { await handle.dispose() }
   }
 
   private async sessionMetadata(snapshot: SessionPersistenceSnapshot) {
@@ -483,11 +587,27 @@ export class NativeSessions {
     }
   }
 
+  private routeFor({ role, profile }: NativeSessionRequest) {
+    if (role === 'main') return profile?.model ?? this.routes.main
+    const follows = profile ? profile.modelSource === 'main' : this.followMain?.[role]
+    if (follows && this.routes.main) {
+      const { provider, model } = this.routes.main
+      return { ...this.routes[role], provider, model }
+    }
+    return profile?.model ?? this.routes[role]
+  }
+
   run(request: NativeSessionRequest) {
-    if (request.role === 'main') return this.serialMain(this.mainTurns, SessionId(request.sessionId), () => this.execute(request))
-    if (request.role !== 'router') return this.execute(request)
+    if (request.workerDispatch && (request.role !== 'worker' || request.modelPool)) {
+      return Promise.reject(new CoreError('INVALID_INPUT', 'Node dispatch requires a fixed Worker model.'))
+    }
+    const provider = request.profile?.model.provider ?? this.routeFor(request)?.provider
+    if (!provider) return Promise.reject(new CoreError('ROLE_NOT_CONFIGURED', 'The requested role has no model route.'))
+    const queuedEndpoint = contextEndpoint(this.context, provider)
+    if (request.role === 'main') return this.serialMain(this.mainTurns, SessionId(request.sessionId), () => this.execute(request, queuedEndpoint))
+    if (request.role !== 'router') return this.execute(request, queuedEndpoint)
     return new Promise<NativeSessionResult>((resolve, reject) => {
-      this.routerQueue.push({ request, resolve, reject, background: Boolean(this.budgets?.background.current),
+      this.routerQueue.push({ request, queuedEndpoint, resolve, reject, background: Boolean(this.budgets?.background.current),
         runInContext: AsyncLocalStorage.snapshot() })
       void this.drainRouterQueue()
     })
@@ -506,7 +626,9 @@ export class NativeSessions {
           await new Promise<void>(resolve => setImmediate(resolve))
           while (this.routerQueue[0]?.request.coalesce) {
             const next = this.routerQueue[0]
-            if (next.background || next.request.sessionId !== first.sessionId || next.request.routerScope !== first.routerScope) break
+            if (next.background || next.queuedEndpoint !== firstTask.queuedEndpoint || next.request.sessionId !== first.sessionId || next.request.routerScope !== first.routerScope) break
+            if (!isDeepStrictEqual(next.request.profile, first.profile) || next.request.usageScope?.lane !== first.usageScope?.lane
+              || next.request.usageScope?.purpose !== first.usageScope?.purpose) break
             const requests = [...batch.map(task => task.request), next.request]
             const toolCount = requests.reduce((count, task) => count + task.tools.length, 0)
             const byteCount = Buffer.byteLength(JSON.stringify(requests.map(task => ({ text: task.text, tools: task.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) }))))
@@ -520,6 +642,7 @@ export class NativeSessions {
         const request = batch.length === 1 && !first.coalesce ? first : {
           ...first,
           coalesce: false,
+          additionalScopes: batch.slice(1).map(task => task.request.usageScope ?? {}),
           text: batch.length === 1 ? first.text : `Process these queued Router notifications together. Handle each item using its matching tools.\n${batch.map((task, index) => `Notification ${index + 1}:\n${task.request.text}`).join('\n')}`,
           tools: batch.flatMap((task, index) => task.request.tools.map(tool => ({ ...tool, ...(batch.length === 1 ? {} : { name: (toolNameCounts.get(tool.name) ?? 0) > 1 ? `${tool.name}_${index + 1}` : tool.name, description: `${tool.description} Handle notification ${index + 1} only.` }),
             execute: async (args: Record<string, string>, signal: AbortSignal) => { const result = await tool.execute(args, signal); handled[index] = true; return result } }))),
@@ -528,7 +651,7 @@ export class NativeSessions {
           onDelivered: async () => { for (const task of batch) await task.request.onDelivered?.() },
         }
         try {
-          const result = await firstTask.runInContext(() => this.execute(request))
+          const result = await firstTask.runInContext(() => this.execute(request, firstTask.queuedEndpoint))
           for (let index = 0; index < batch.length; index++) {
             const task = batch[index]
             if (!task) continue
@@ -573,7 +696,44 @@ export class NativeSessions {
     return tokens
   }
 
-  private async execute(request: NativeSessionRequest) {
+  private async execute(request: NativeSessionRequest, queuedEndpoint: string): Promise<NativeSessionResult> {
+    if (!request.modelPool || !request.profile || request.role !== 'worker') return this.executePrepared(request, queuedEndpoint)
+    const { profile, modelPool } = request
+    let current = request
+    let firstSeq: number | undefined
+    let steps = 0
+    for (;;) {
+      request.signal?.throwIfAborted()
+      const history = await this.readSessionEvents(request.sessionId) ?? []
+      const routing = new WorkerModelRouting(this.context, current, modelPool, this.compaction?.roleAccess ?? this.localAccess,
+        this.budgets, queuedEndpoint, history)
+      const model = await routing.select()
+      const result = await this.executePrepared({ ...current, profile: { ...profile, model, modelSource: 'custom' } }, queuedEndpoint, routing)
+      firstSeq ??= result.turnStartSeq
+      steps += result.stepCount
+      if (!routing.failed || result.forkedSessionId) {
+        return { ...result, stepCount: steps, ...(firstSeq === undefined ? {} : { turnStartSeq: firstSeq }) }
+      }
+      if (request.stepBudget && steps >= request.stepBudget) throw new CoreError('STEP_BUDGET', 'The Session step budget was exhausted.')
+      // The original input and tool receipts are already in the persisted session. Resume from them once.
+      const { content: _content, messageId: _messageId, onMessagePersisted: _receipt, onDelivered: _delivered, ...continuation } = request
+      current = { ...continuation, requireExisting: true, text: 'Continue from the previous request. Check prior tool results and receipts before acting. Never repeat completed operations.',
+        ...(request.stepBudget ? { stepBudget: request.stepBudget - steps } : {}) }
+    }
+  }
+
+  private async executePrepared(request: NativeSessionRequest, queuedEndpoint: string, routing?: WorkerModelRouting): Promise<NativeSessionResult> {
+    // A queued turn has not acquired any model or tool authority yet.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { return await this.executeTurn(request, queuedEndpoint, routing) }
+      catch (error) {
+        if (!(error instanceof CoreError) || error.code !== 'CONTEXT_PREPARATION_CHANGED') throw error
+      }
+    }
+    throw new CoreError('CONTEXT_MODEL_CHANGED', 'The model changed repeatedly during preparation. Retry on a stable route.')
+  }
+
+  private async executeTurn(request: NativeSessionRequest, queuedEndpoint: string, routing?: WorkerModelRouting) {
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The native Session adapter is closed.')
     if (!this.context.get('sessionPersistence')) throw new CoreError('PERSISTENCE_REQUIRED', 'A native Session persistence provider is required before execution.')
     if (request.stepBudget !== undefined && (!Number.isInteger(request.stepBudget) || request.stepBudget < 1 || request.stepBudget > 100)) {
@@ -583,9 +743,28 @@ export class NativeSessions {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > MAX_TURN_TIMEOUT_MS) {
       throw new CoreError('INVALID_INPUT', `A Session turn timeout must be between 100 and ${MAX_TURN_TIMEOUT_MS} ms.`)
     }
-    const configured = structuredClone(request.profile ?? { model: this.routes[request.role], ...this.roleInstructions[request.role] })
-    const route = configured.model
+    const { role, profile } = request
+    const configured = structuredClone(profile ?? { model: this.routes[role], ...this.roleInstructions[role] })
+    const follows = profile?.modelSource === 'main' || !profile && role !== 'main' && this.followMain?.[role]
+    const currentRoute = () => this.routeFor(request)
+    const route = currentRoute()
     if (!route) throw new CoreError('ROLE_NOT_CONFIGURED', 'The requested role has no model route.')
+    const endpoint = contextEndpoint(this.context, route.provider)
+    const version = this.routeVersions[role]
+    const mainVersion = this.routeVersions.main
+    let active = true
+    let started = false
+    let dispatched = false
+    const assertCurrent = () => {
+      const current = currentRoute()
+      const sameEndpoint = current && current.provider === route.provider && contextEndpoint(this.context, route.provider) === endpoint
+      const changed = follows && mainVersion !== this.routeVersions.main || (!profile || follows) && version !== this.routeVersions[role]
+      // An admitted Worker owns its revision until idle, within its original data boundary.
+      if (!active || !sameEndpoint || changed && !(dispatched && role === 'worker')) {
+        throw new CoreError(active && !started ? 'CONTEXT_PREPARATION_CHANGED' : 'CONTEXT_MODEL_CHANGED',
+          'The destination changed. Resume with the current model and permissions.')
+      }
+    }
     let steps = 0
     let stepBudgetExceeded = false
     const baseOptions = this.options[request.role]
@@ -610,8 +789,33 @@ export class NativeSessions {
       : 'You are the Worker. Read the original request. Use report_ready only after completing it and supplying verification evidence. Ordinary text or becoming idle does not complete work.')
       + (renderedInstructions.trim() ? `\n\nConfigured role instructions:\n${renderedInstructions}` : '')
       + (skills.length ? `\n\nConfigured skills: ${skills.join(', ')}. Use only tools already authorized for this role.` : '')
-    const windowTokens = await this.resolveContextWindow(route)
-    const history = windowTokens && persisted ? await this.readSessionEvents(request.sessionId) ?? [] : []
+    const info = await this.modelInfo(route, request.signal)
+    const windowTokens = tokenCount(info?.context?.contextWindow)
+    const outputCap = Math.min(tokenCount(info?.defaultMaxTokens) || Infinity, agentOptions.maxTokens ?? Infinity)
+    const history = persisted ? await this.readSessionEvents(request.sessionId) ?? [] : []
+    const prior = history.findLast(event => event.type === 'request/context')?.data
+    const access = (this.compaction?.roleAccess ?? this.localAccess).bind(request, history, route.provider, endpoint, queuedEndpoint, persisted?.header.parentSession)
+    const verify = async (dispatch = false) => {
+      assertCurrent()
+      const endpointChanged = await access.verify(dispatch)
+      assertCurrent()
+      return endpointChanged
+    }
+    const endpointChanged = await verify()
+    const switched = !!prior && (prior.provider !== route.provider || prior.model !== route.model || endpointChanged === true)
+    const visible = new Set(foldSurface(history).nodes)
+    const surface = history.filter(event => visible.has(event.seq))
+    const attachments = surface.flatMap(event => event.type === 'user/message' ? [...event.data.content]
+      : event.type === 'tool/result' ? [...event.data.message.content] : []).filter(block => block.type === 'image' || block.type === 'file')
+    const needsImage = request.content?.some(block => block.type === 'image') || attachments.some(block => block.type === 'image')
+    if (info?.inputModalities && !info.inputModalities.includes('text')) {
+      throw new CoreError('CONTEXT_TEXT_REQUIRED', 'Select a model that accepts the required text instructions.')
+    }
+    if (needsImage && (switched || info?.inputModalities) && !info?.inputModalities?.includes('image')) {
+      throw new CoreError('CONTEXT_IMAGE_REQUIRED', 'Select an image-capable model to resume with the required image evidence.')
+    }
+    const rebuild = switched && !!windowTokens && !!this.compaction && !attachments.length
+      && surface.some(event => event.type === 'tool/result' || event.type === 'developer/message')
     const evidence = request.evidence
     const pressureTrace: ContextPressureInput | undefined = windowTokens && this.observations && evidence
       ? { policy: this.getContextWindowPolicy(), history } : undefined
@@ -621,17 +825,31 @@ export class NativeSessions {
         trace: { ...pressureTrace, failure: { ...failure, attemptId: randomUUID() } } })
         .catch(() => { /* Keep the original preflight error if diagnostics are unavailable. */ })
     }
-    const checkpoint: ContextCheckpointInput = { events: history,
+    const checkpoint: ContextCheckpointInput = {
+      ...request.checkpoint, events: history, destination: endpoint, rebuild,
       ...(request.signal ? { signal: request.signal } : {}),
-      ...(evidence ? { isCurrent: tx => evidence.current(tx), allowForward: true,
-        canForward: async tx => await evidence.current(tx),
-        process: history.flatMap(event => event.type === 'assistant/message' ? event.data.message.content
-          .flatMap(part => part.type === 'text' ? [part.text] : []) : []).slice(-32) } : {}),
-      ...request.checkpoint }
+      isCurrent: async tx => {
+        assertCurrent()
+        return (!evidence || await evidence.current(tx) === true)
+          && (!request.checkpoint?.isCurrent || await request.checkpoint.isCurrent(tx) === true)
+      },
+      allowForward: !!evidence && request.checkpoint?.allowForward !== false,
+      canForward: async (tx, target) => {
+        assertCurrent()
+        if (request.checkpoint?.canForward && !await request.checkpoint.canForward(tx, target)) return false
+        return access.canSummarize(tx, contextEndpoint(this.context, target.provider))
+      },
+      process: request.checkpoint?.process ?? surface.flatMap(event => event.type === 'assistant/message' ? event.data.message.content
+        .flatMap(part => part.type === 'text' ? [part.text] : []) : []).slice(-32),
+    }
+    const usedTokens = switched ? surface.reduce((total, event) => total + estimateContextTokens(JSON.stringify(event.data)), 0)
+      : this.historyTokens(history)
     const prepared = windowTokens ? await prepareNativeContext({ role: request.role, windowTokens,
       sessionId: request.sessionId, text: request.text, tools: request.tools, system,
-      usedTokens: this.historyTokens(history), pressureTrace,
-      ...(this.compaction && evidence ? { compaction: this.compaction, checkpoint } : {}),
+      usedTokens, pressureTrace,
+      ...(Number.isFinite(outputCap) ? { outputCap } : {}),
+      ...(request.content ? { nextInputTokens: Math.max(0, estimateContextTokens(JSON.stringify(request.content)) - estimateContextTokens(request.text)) } : {}),
+      ...(this.compaction && (evidence || rebuild) ? { compaction: this.compaction, checkpoint } : {}),
       ...(request.phase ? { phase: request.phase } : {}),
       ...(request.evidence ? { evidence: request.evidence } : {}),
       ...(request.injections ? { injections: request.injections } : {}),
@@ -644,9 +862,15 @@ export class NativeSessions {
       }
       throw error
     }) : undefined
+    if (prepared?.applyCompaction) {
+      if (attachments.length) throw new CoreError('CONTEXT_ATTACHMENT_REQUIRED', 'Use a larger window to preserve the original attachments.')
+      access.kinds.add('summary')
+      await verify()
+    }
     if (pressureTrace && request.content) delete pressureTrace.omittedInjections
     const messageId = request.messageId ?? randomUUID()
     const budgets = this.budgets
+    const capacity = providerGate(this.context)
     let pending: { id: string; started: number; offset: number } | undefined
     let admissionError: unknown
     let transientTokens = 0
@@ -658,23 +882,49 @@ export class NativeSessions {
       if (!pending) return
       const { id, started, offset } = pending
       const usage = sessionUsage(events.slice(offset))
-      await budgets!.settle(id, usage.reportedCalls ? usage : undefined, Math.max(0, Date.now() - started))
+      // A rejected stream can carry an empty usage envelope. Keep its reservation estimate
+      // until a provider reports consumption, rather than treating a failed request as free.
+      const emptyFailure = routing?.failed && !usage.totalTokens && !usage.inputTokens && !usage.outputTokens
+        && !usage.cacheReadTokens && !usage.cacheWriteTokens
+      await budgets!.settle(id, usage.reportedCalls && !emptyFailure ? usage : undefined, Math.max(0, Date.now() - started))
       pending = undefined
     }
     const sharedMain = request.role === 'main' && Boolean(persisted)
+    const failAdmission = (agent: Agent, error: unknown): never => {
+      admissionError ??= error
+      agent.cancel({ kind: 'hook', reason: 'The request no longer has permission to run.' })
+      throw error
+    }
     const creation = {
       sessionId: SessionId(request.sessionId), agentOptions: { ...agentOptions, ...modelSelection,
-        ...(prepared ? { maxTokens: Math.min(agentOptions.maxTokens ?? Infinity, prepared.plan.outputTokens) } : {}) },
+        ...(prepared ? { maxTokens: prepared.plan.outputTokens } : Number.isFinite(outputCap) ? { maxTokens: outputCap } : {}) },
       ...(cwd ? { meta: { cwd } } : {}),
       setup: (async (scoped, agent) => {
+        if (role === 'worker') {
+          // A child may still be active after the parent turn is idle. Retain that turn's source and endpoint.
+          this.workerDestinations.set(agent, { model: { ...route }, check: async toolResults => {
+            if (toolResults) access.kinds.add('tool-results')
+            await access.verify()
+            if (contextEndpoint(this.context, route.provider) !== endpoint) {
+              throw new CoreError('CONTEXT_MODEL_CHANGED', 'The delegated model destination changed.')
+            }
+          } })
+        }
         await request.lifecycle?.beforeStep(prepared?.currentPlan())
         const entries = (prepared?.tools ?? request.tools).map(tool => ({
           definition: defineTool({
             name: tool.name, description: tool.description, parameters: tool.parameters,
             output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
             execute: async (args, execution) => {
-              await request.revalidate?.()
+              try {
+                await request.revalidate?.()
+                await verify()
+              } catch (error) { return failAdmission(agent, error) }
               const value = await tool.execute(args, execution.signal, agent)
+              try {
+                await request.revalidate?.()
+                await verify()
+              } catch (error) { return failAdmission(agent, error) }
               request.lifecycle?.used(tool.name)
               return value
             },
@@ -705,13 +955,125 @@ export class NativeSessions {
           if (extra) assembly.sections.push({ name: 'superagent-evidence', order: 1, text: extra, interpolate: false })
           return next()
         })
-        scoped.on('agent/request', async ({ turn, step }, next) => {
-          try { await request.revalidate?.() }
-          catch (error) {
-            admissionError = error
-            agent.cancel({ kind: 'hook', reason: 'The request no longer has permission to run.' })
-            throw error
+        let stepBatch: { turn: number; step: number; messages: StepInput[] } | undefined
+        let additionalTokens = 0
+        const inputs = request.stepInputs
+        if (inputs) scoped.on('agent/pre-step', async ({ turn, step, signal }, next) => {
+          const decision = await next()
+          if (decision.kind !== 'enter' || signal.aborted) return decision
+          const messages = await inputs.collect()
+          stepBatch = { turn, step, messages }
+          if (!messages.length) return decision
+          const additional: UserMessage[] = messages.map(({ id, text }) => ({ id: MessageId(id), role: 'user',
+            source: { kind: 'user' }, content: [{ type: 'text', text }] }))
+          additionalTokens += estimateContextTokens(JSON.stringify(additional))
+          return { ...decision, messages: [...decision.messages, ...additional] }
+        })
+        if (switched) scoped.on('agent/pre-step', async ({ step }, next) => {
+          const decision = await next()
+          return step === 1 && decision.kind === 'enter' ? { ...decision, startsRequestSeries: true } : decision
+        })
+        scoped.on('llm/stream', async function* (options, next) {
+          if (options.sessionId !== request.sessionId) return yield* next()
+          using slot = await capacity.admit(options, options.purpose ? undefined : request)
+          if (!slot || options.signal?.aborted) {
+            if (pending && !routing && !request.workerDispatch && !options.purpose) {
+              await budgets!.cancel(pending.id)
+              pending = undefined
+            }
+            yield abortedChunk('Request aborted while waiting for provider capacity')
+            return
           }
+          if (options.purpose) return yield* slot.stream(next)
+          const dispatch = request.workerDispatch
+          const attempt = dispatch ? randomUUID() : undefined
+          try {
+            if (options.provider !== route.provider || options.model !== route.model) {
+              throw new CoreError('CONTEXT_MODEL_CHANGED', 'The prepared model does not match the authorized destination.')
+            }
+            if (options.messages.some(message => message.role === 'tool')) access.kinds.add('tool-results')
+            if (options.tools?.length) access.kinds.add('tools')
+            if (windowTokens) {
+              const input = JSON.stringify([options.messages, options.tools, options.toolHistory])
+              requireSpace(planContextWindow({ role, windowTokens, nextInputTokens: estimateContextTokens(input),
+                ...(options.maxTokens ? { nextOutputTokens: options.maxTokens, outputCap: options.maxTokens } : {}) }))
+            }
+            await request.revalidate?.()
+            await verify(true)
+            if (inputs) {
+              await inputs.validate()
+              for (const entry of stepBatch?.messages ?? []) {
+                if (!options.messages.some(row => row.role === 'user' && row.id === entry.id
+                  && row.content.some(block => block.type === 'text' && block.text === entry.text))) {
+                  throw new CoreError('STALE_INPUT', 'The prepared request lost a direction change.')
+                }
+              }
+            }
+            if (routing) {
+              const events = agent.session.snapshotEvents()
+              await settle(events)
+              const id = await routing.start({ inputTokens: estimateContextTokens(JSON.stringify([
+                options.system, options.messages, options.tools, options.toolHistory,
+              ])), outputTokens: options.maxTokens ?? creation.agentOptions.maxTokens ?? 4096,
+              durationMs: timeoutMs, messageId, afterSeq: Number(events.at(-1)?.seq ?? -1) })
+              try {
+                await request.revalidate?.()
+                await verify(true)
+                await inputs?.validate()
+                request.signal?.throwIfAborted()
+                assertCurrent()
+              } catch (error) {
+                await routing.cancelBeforeDispatch(id)
+                throw error
+              }
+              if (id) pending = { id, started: Date.now(), offset: events.length }
+            }
+            if (dispatch && attempt) {
+              await dispatch.reserve({ ...request.usageScope, lane: request.usageScope?.lane ?? 'foreground',
+                purpose: 'execution', role: 'worker', sessionId: request.sessionId, messageId, requestId: attempt,
+                provider: route.provider, model: route.model, afterSeq: Number(agent.session.snapshotEvents().at(-1)?.seq ?? -1),
+                inputTokens: estimateContextTokens(JSON.stringify([options.system, options.messages, options.tools, options.toolHistory])),
+                outputTokens: options.maxTokens ?? creation.agentOptions.maxTokens ?? 4096, durationMs: timeoutMs })
+              try {
+                await dispatch.beforeModel(attempt)
+                await request.revalidate?.()
+                await verify(true)
+                request.signal?.throwIfAborted()
+              } catch (error) {
+                await dispatch.cancel(attempt)
+                throw error
+              }
+            }
+            dispatched = true
+          } catch (error) { return failAdmission(agent, error) }
+          const startedAt = Date.now()
+          let reported: TokenUsage | undefined
+          try {
+            const stream = slot.stream(next)
+            for await (const chunk of routing ? routing.observe(stream) : stream) {
+              if (chunk.type === 'usage') reported = chunk.usage
+              try { assertCurrent() } catch (error) { return failAdmission(agent, error) }
+              // Pre-step admission and persistence are not evidence of a model response. Retries share the batch.
+              if (inputs && stepBatch && !(chunk.type === 'finish' && chunk.reason.kind === 'error')) {
+                const { turn, step } = stepBatch
+                try { await inputs.requested({ turn, step, sessionId: request.sessionId, at: Date.now() }) }
+                catch (error) { return failAdmission(agent, error) }
+                stepBatch = undefined
+              }
+              yield chunk
+            }
+          } finally {
+            if (dispatch && attempt) {
+              const usage = emptySessionUsage()
+              addSessionUsage(usage, reported)
+              try { await dispatch.settle(attempt, reported ? usage : undefined, Math.max(0, Date.now() - startedAt)) }
+              catch (error) { failAdmission(agent, error) }
+            }
+          }
+        })
+        scoped.on('agent/request', async ({ turn, step }, next) => {
+          try { await request.revalidate?.(); assertCurrent() }
+          catch (error) { return failAdmission(agent, error) }
           steps++
           if (request.stepBudget !== undefined && steps > request.stepBudget) {
             stepBudgetExceeded = true
@@ -719,7 +1081,7 @@ export class NativeSessions {
             throw new CoreError('STEP_BUDGET', 'The Session step budget was exhausted.')
           }
           withdrawStaleSections(agent.session, turn, step, system, extra)
-          if (budgets) {
+          if (budgets && !routing && !request.workerDispatch) {
             const events = agent.session.snapshotEvents()
             await settle(events)
             const plan = prepared?.currentPlan()
@@ -729,8 +1091,8 @@ export class NativeSessions {
               const id = await budgets.reserve({ lane: 'foreground',
                 purpose: request.role === 'main' ? 'conversation' : request.role === 'router' ? 'planning' : 'execution',
                 ...request.usageScope, role: request.role, sessionId: request.sessionId, messageId, requestId: randomUUID(),
-                afterSeq: Number(events.at(-1)?.seq ?? -1), provider: route.provider, model: route.model, inputTokens: inputTokens + transientTokens,
-                outputTokens: creation.agentOptions.maxTokens ?? 4096, durationMs: timeoutMs })
+                afterSeq: Number(events.at(-1)?.seq ?? -1), provider: route.provider, model: route.model, inputTokens: inputTokens + transientTokens + additionalTokens,
+                outputTokens: creation.agentOptions.maxTokens ?? 4096, durationMs: timeoutMs }, request.additionalScopes)
               if (id) pending = { id, started: Date.now(), offset: events.length }
             } catch (error) {
               admissionError = error
@@ -739,7 +1101,7 @@ export class NativeSessions {
             }
           }
           const config = await next()
-          if (!sharedMain) return config
+          if (!persisted) return config
           // DSH can inherit output controls from the last logged request. Apply this turn's reservation.
           const { maxTokens: _previous, ...selection } = config
           const maxTokens = creation.agentOptions.maxTokens
@@ -806,7 +1168,9 @@ export class NativeSessions {
     }
     try {
       request.signal?.throwIfAborted()
-      await request.onBeforeModel?.()
+      await verify()
+      await request.onBeforeModel?.(route)
+      assertCurrent()
       if (prepared?.applyCompaction) {
         try {
           compacted = await prepared.applyCompaction(handle.agent)
@@ -819,8 +1183,11 @@ export class NativeSessions {
           throw error
         }
       }
+      assertCurrent()
       if (persisted) handle.agent.model.select(modelSelection)
+      started = true
       await request.onDelivered?.()
+      assertCurrent()
       handle.agent.followup({ id: MessageId(messageId), role: 'user', content: request.content ?? [{ type: 'text', text: prepared?.text ?? request.text }], source: request.source ?? { kind: 'user' } })
       await handle.agent.whenIdle()
       await settle(handle.agent.session.snapshotEvents())
@@ -830,6 +1197,7 @@ export class NativeSessions {
         }
         throw admissionError
       }
+      assertCurrent()
       if (timedOut) {
         throw new CoreError('TURN_TIMEOUT', `The ${request.role} turn exceeded its ${timeoutMs} ms budget.`)
       }
@@ -899,6 +1267,7 @@ export class NativeSessions {
       })
       throw error
     } finally {
+      active = false
       off(); clearTimeout(timer); request.signal?.removeEventListener('abort', abort)
       try { await settle(handle.agent.session.snapshotEvents()) }
       finally {
@@ -1007,14 +1376,15 @@ export class NativeSessions {
             route = { provider: model.provider.slice(0, 120), model: model.model.slice(0, 160) }
           }
         }
-        if (event.type !== 'assistant/message') continue
-        addSessionUsage(total, event.data?.usage)
-        if (options.hourly && event.data?.usage && typeof event.time === 'number'
+        const call = modelCall(event)
+        if (!call) continue
+        addSessionUsage(total, call.usage)
+        if (options.hourly && call.usage && typeof event.time === 'number'
           && Number.isFinite(event.time) && event.time > 0 && event.time <= 253402300799999) {
           const at = Math.floor(event.time / 3_600_000) * 3_600_000
           const key = JSON.stringify([at, route.provider, route.model])
           const bucket = hourly.get(key) ?? { at, ...route, usage: emptySessionUsage() }
-          addSessionUsage(bucket.usage, event.data.usage)
+          addSessionUsage(bucket.usage, call.usage)
           hourly.set(key, bucket)
         }
         if (!Number.isSafeInteger(event.seq)) continue
@@ -1022,10 +1392,10 @@ export class NativeSessions {
         while (starts[start] && starts[start]!.startSeq <= sequence) active.add(starts[start++]!.id)
         while (ends[end] && ends[end]!.endSeq < sequence) active.delete(ends[end++]!.id)
         const rangeId = active.size === 1 ? active.values().next().value : undefined
-        if (rangeId) addSessionUsage(rangeTotals.get(rangeId)!, event.data?.usage)
+        if (rangeId) addSessionUsage(rangeTotals.get(rangeId)!, call.usage)
         if (options.calls) {
           const usage = emptySessionUsage()
-          addSessionUsage(usage, event.data?.usage)
+          addSessionUsage(usage, call.usage)
           const at = event.time
           calls.push({ seq: sequence, ...route, usage,
             ...(typeof at === 'number' && Number.isFinite(at) && at > 0 && at <= 253402300799999 ? { at } : {}),

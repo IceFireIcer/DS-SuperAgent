@@ -109,6 +109,7 @@ test('an explicit preview survives a ready handoff without holding a slot or wak
   assert.equal(conversation.lifecycle, 'open')
   assert.equal(conversation.messages.some(message => message.purpose === 'result'), false)
   assert.equal(conversation.assignments[0].state, 'ended')
+  assert.equal(conversation.reports[0].toolFacts.find(fact => fact.tool === 'run_command')?.outcome, 'success')
   assert.deepEqual((await engine.listSlots()).holding, [])
   const previews = await engine.listPreviews(ticketId)
   assert.equal(previews.length, 1)
@@ -120,6 +121,7 @@ test('an explicit preview survives a ready handoff without holding a slot or wak
   assert.equal(preview.environmentId, 'project-0')
   assert.equal(preview.holdsSlot, false)
   assert.equal(conversation.previews[0].id, preview.id)
+  assert.ok(conversation.resources.some(resource => resource.jobId === preview.jobId && resource.state === 'writing'))
   await until(async () => (await engine.listJobs(ticketId)).find(job => job.command === 'build')?.state === 'cancelled', 'ordinary job cancellation')
   const jobs = await engine.listJobs(ticketId)
   assert.equal(jobs.find(job => job.id === preview.jobId).state, 'running')
@@ -252,11 +254,12 @@ test('an unconfirmed preview cleanup stays pending confirmation and does not pre
   // A real restart loses every handle; the old preview record must not be reported as running by the new Host.
   await engine.effects.stop()
   await engine.shutdown()
-  const sameHost = await engine.getPreview(ticketId, preview.id)
-  assert.equal(sameHost.state, 'unknown')
-  assert.equal(sameHost.pendingConfirmation, true)
   const reopened = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] },
     {}, sessions, environments)
+  await reopened.acquireHost()
+  const sameHost = await reopened.getPreview(ticketId, preview.id)
+  assert.equal(sameHost.state, 'unknown')
+  assert.equal(sameHost.pendingConfirmation, true)
   const stale = await reopened.getPreview(ticketId, preview.id)
   assert.equal(stale.state, 'unknown')
   assert.equal(stale.pendingConfirmation, true)
@@ -323,11 +326,27 @@ test('a person resolving a lost preview does not forge a stop owned by another H
   const ticketId = await accept('room', 'room-1', 'Lost preview.')
   await until(async () => (await engine.conversation(ticketId)).status === 'ready', 'the ready handoff')
   const [preview] = await engine.listPreviews(ticketId)
+  // Preserve an unknown range when the original Host records the stop, then check who owns its confirmation.
+  const originalStopRanges = engine.jobs.stopRanges
+  const originalConfirmCancel = engine.jobs.confirmCancel
+  engine.jobs.stopRanges = async () => []
+  engine.jobs.confirmCancel = async (...args) => {
+    const confirmed = await originalConfirmCancel(...args)
+    return { ...confirmed, terminated: false, state: 'unknown' }
+  }
+  try {
+    const stopping = await engine.stopTicket({ commandId: 'old-host-stop', ticketId, reason: 'The old Host disappeared.' })
+    assert.equal(stopping.status, 'stopping')
+    assert.equal(stopping.stop?.cancellationConfirmedAt, undefined)
+  } finally {
+    engine.jobs.stopRanges = originalStopRanges
+    engine.jobs.confirmCancel = originalConfirmCancel
+  }
   await engine.effects.stop()
   await engine.shutdown()
-  await engine.stopTicket({ commandId: 'old-host-stop', ticketId, reason: 'The old Host disappeared.' })
   const reopened = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] },
     {}, sessions, environments)
+  await reopened.acquireHost()
   const recovered = await reopened.conversation(ticketId)
   assert.equal(recovered.status, 'stopped')
   assert.equal(recovered.stop?.cancellationConfirmedAt, undefined)

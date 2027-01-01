@@ -1,4 +1,4 @@
-import type { Attention } from './attention.js'
+import { requiresLocalReview, type Attention } from './attention.js'
 import { redactObservationText } from './context-observations.js'
 import type { Deliveries } from './deliveries.js'
 import type { Assignment, ReadyReport, SetupState, StatusReport, StopState } from './execution.js'
@@ -120,6 +120,8 @@ function currentQuestion(itemId: string, ticket: Work['ticket'], assignment: Ass
   actorId: string, sourceInstanceId: string, writable: boolean) {
   const { id, sequence, status, assignmentId, sessionId, directionVersion, question, options, freeText, reason, evidence, impact, view } = attention
   const projected: MainWorkControl['attention'] = { id, version: sequence, status, assignmentId, sessionId, question, options,
+    ...(requiresLocalReview(attention) ? { localOnly: true } : {}),
+    ...(attention.connectorRequest ? { connectorRequest: structuredClone(attention.connectorRequest) } : {}),
     freeText: freeText ?? true, ...(directionVersion !== undefined ? { directionVersion } : {}), ...(reason ? { reason } : {}),
     ...(evidence ? { evidence } : {}), ...(impact ? { impact } : {}), ...(view ? { view } : {}) }
   const canAnswer = writable && (attention.destination.sourceInstanceId !== sourceInstanceId || attention.destination.actorId === actorId)

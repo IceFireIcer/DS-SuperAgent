@@ -10,6 +10,7 @@ const work = (id, state = 'running', status = 'running') => ({ id, state, status
   goal: `Verify ${id}`, directionVersion: 3, mainId: 'other-main', conversationId: 'other', conversationTitle: 'Builds',
   projectId: 'desktop', projectName: 'Desktop', source: 'main', deviceId: 'lab', createdAt: 1 })
 const page = items => ({ total: items.length, start: 0, items, anchor: 'same-page', filters: {
+  workspaces: [['east', 'Builds'], ['west', 'Builds']],
   projects: [['desktop', 'Desktop']], conversations: [['other', 'Builds']], sources: ['main'], devices: [['lab', 'remote']],
 } })
 
@@ -96,13 +97,15 @@ test('filter, page, insert notice and empty actions request the proper scope and
   await click('Board')
   assert.equal(document.querySelectorAll('.bt-work-group').length, 1)
   await click('Filters')
+  await change('Workspace filter', 'east')
+  assert.match(document.querySelector('[aria-label^="Workspace filter:"]').textContent, /Builds.*east/u)
   await change('Source', 'main')
   await change('Device', 'lab')
   await change('Project', 'desktop')
   await change('Conversation', 'other')
   await click('Next page')
   assert.deepEqual(calls.at(-1), { instanceId: 'personal', conversationId: 'here', scope: 'all', sort: 'recent', limit: 25,
-    source: 'main', deviceId: 'lab', projectId: 'desktop', originConversationId: 'other', after: 'next' })
+    source: 'main', deviceId: 'lab', workspaceId: 'east', projectId: 'desktop', originConversationId: 'other', after: 'next' })
   assert.match(document.querySelector('.bt-board-footer').textContent, /2–2 of 2 work items/u)
   assert.equal(document.querySelector('article').dataset.workItemId, 'B')
   await click('Show 1 new work item')
@@ -115,6 +118,7 @@ test('filter, page, insert notice and empty actions request the proper scope and
   assert.equal(calls.at(-1).scope, 'all')
   assert.equal(calls.at(-1).status, undefined)
   assert.equal(calls.at(-1).deviceId, undefined)
+  assert.equal(calls.at(-1).workspaceId, undefined)
   assert.equal(document.activeElement, document.querySelector('.bt-work-filter'))
 })
 

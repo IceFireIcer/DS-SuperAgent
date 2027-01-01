@@ -12,6 +12,7 @@ import type { CompressionSkipReason } from './context-pressure.js'
 import { estimateContextTokens, type ContextWindowPlan } from './context-window.js'
 import type { Assignment, ReadyReport } from './execution.js'
 import { CoreError, identifier, type Work } from './model.js'
+import { RoleContextAccess } from './role-context.js'
 import { sanitizeSecrets } from './sanitize.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { MainWorkItem } from './work-delegation.js'
@@ -32,6 +33,9 @@ export type ContextFacts = {
 
 export interface ContextCheckpointInput {
   events?: readonly SessionEvent[]
+  /** Destination for the reconstructed context, distinct from the summary provider. */
+  destination?: string
+  rebuild?: boolean
   generation?: string | number
   directionVersion?: number
   ticketId?: string
@@ -205,8 +209,12 @@ function sameSurface(active: readonly SessionSeq[], expected: readonly SessionSe
 }
 
 export class ContextCompaction {
+  readonly roleAccess: RoleContextAccess
+
   constructor(private readonly storage: Storage, private readonly instanceId: string,
-    private readonly auxiliary?: Pick<AuxiliaryModels, 'send' | 'authorize'>) {}
+    private readonly auxiliary?: Pick<AuxiliaryModels, 'send' | 'authorize'>) {
+    this.roleAccess = new RoleContextAccess(storage, instanceId)
+  }
 
   private async current(tx: AsyncTx, input: Preparation) {
     input.signal?.throwIfAborted()
@@ -276,7 +284,8 @@ export class ContextCompaction {
     const directionVersion = input.directionVersion ?? 0
     if (!Number.isSafeInteger(directionVersion) || directionVersion < 0) throw new CoreError('INVALID_INPUT', 'Choose a valid work direction version.')
     const notes = processNotes(input, history.facts)
-    const id = digest({ key, throughSeq, directionVersion, ...history, notes, forward: input.allowForward === true })
+    const id = digest({ key, throughSeq, directionVersion, ...history, notes, forward: input.allowForward === true,
+      ...(input.destination ? { destination: input.destination } : {}) })
     const checkpoint: ContextCheckpoint = { ...scope, ...history, id, throughSeq, directionVersion, instanceId: this.instanceId,
       createdAt: Date.now(), summaryStatus: 'local' }
     // Commit the deterministic checkpoint before doing optional, fallible work outside the transaction.
@@ -322,12 +331,12 @@ export class ContextCompaction {
     const cost = (text: string) => estimateContextTokens(JSON.stringify(message(text)))
     const includeSummary = !!record.summary && cost(annotated) <= available && cost(annotated) < input.plan.usedTokens
     const tokens = cost(includeSummary ? annotated : local)
-    const requested = input.plan.compact || input.plan.exhausted
+    const requested = input.rebuild || input.plan.compact || input.plan.exhausted
     let skipReason: CompressionSkipReason | undefined
     if (requested) {
       if (!range) skipReason = 'unsettled'
       else if (tokens > available) skipReason = 'does-not-fit'
-      else if (tokens >= input.plan.usedTokens) skipReason = 'no-reduction'
+      else if (!input.rebuild && tokens >= input.plan.usedTokens) skipReason = 'no-reduction'
     }
     const compact = requested && !skipReason
 

@@ -62,7 +62,7 @@ function harness({ platform = 'win32', trayFails = false, busy = false, ready = 
     },
     platform,
     messages: () => ({
-      tooltip: 'DS SuperAgent', open: 'Open', quit: 'Quit', notice: 'The app goes on.', noticeConfirm: 'OK',
+      tooltip: 'DS SuperAgent', open: 'Open', replay: 'Replay startup animation', quit: 'Quit', notice: 'The app goes on.', noticeConfirm: 'OK',
       running: 'Running in the background', suspended: 'Paused while this computer sleeps',
       starting: 'Starting the Host…', stopped: 'Host not running', failed: 'Host could not start',
       fallback: 'The system tray is not available, so the app cannot stay in the background. Do you want to end it?', cancel: 'Cancel',
@@ -79,6 +79,7 @@ function harness({ platform = 'win32', trayFails = false, busy = false, ready = 
       return window
     },
     reveal: (target) => { calls.reveal += 1; target.show(); target.focus() },
+    replay: () => { calls.replayed = window.isVisible() && !window.isMinimized() },
     quit: () => { calls.quit += 1 },
     status: () => status,
     onSuspend: () => { calls.suspend += 1 },
@@ -116,6 +117,18 @@ function harness({ platform = 'win32', trayFails = false, busy = false, ready = 
 }
 
 describe('the window and the tray', () => {
+  test('tray replay restores a hidden workspace before starting the film', t => {
+    const app = harness()
+    t.after(app.cleanup)
+    app.window().hide()
+    const replay = () => app.menus.at(-1).find(entry => entry.label === 'Replay startup animation')
+    assert.equal(replay().enabled, true)
+    replay().click()
+    assert.equal(app.calls.replayed, true)
+    app.shell.suspend()
+    assert.equal(replay().enabled, false)
+  })
+
   test('a normal close hides the window; the app goes on', (t) => {
     const app = harness()
     t.after(app.cleanup)

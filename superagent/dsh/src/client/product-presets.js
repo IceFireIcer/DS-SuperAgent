@@ -8,6 +8,7 @@ import { MenuSelect } from './menu-select.js'
 import { ROLE_IDS, roleName } from './roles.js'
 import { ROLE_SETTINGS_CSS, RoleChangeReview, sameProfile } from './role-settings.js'
 import { resolveRoleModels } from '../../../src/role-models.ts'
+import { RunPresetSettings, RUN_PRESET_CSS } from './run-presets.js'
 
 const roleOptions = ROLE_IDS.map(value => ({ value, label: roleName(value) }))
 const legacyFields = ['name', 'model', 'effort', 'instructions', 'skills', 'color', 'avatar']
@@ -368,6 +369,8 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
 
   if (revoked) return h(InlineNotice, { tone: 'danger' }, t('Role presets require the local authorized product settings.'))
   return h('section', { className: 'bt-ps-content bt-product-presets', 'aria-label': t('Role presets') },
+    Array.isArray(roleSettings?.runPresets) ? h(RunPresetSettings, { binding, call, roleSettings, rolesDirty,
+      onApplied, onReload, onRevoked: () => setRevoked(true) }) : null,
     h(Card, { title: t('Role presets') },
       h('div', { className: 'bt-set-row bt-product-preset-actions' },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy) || items === null || Boolean(listError) || Boolean(mode || review),
@@ -477,6 +480,7 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
 
 export const PRODUCT_PRESET_CSS = `
 ${ROLE_SETTINGS_CSS}
+${RUN_PRESET_CSS}
 .bt-product-presets .bt-set-row{min-width:0;overflow-wrap:anywhere}
 .bt-product-preset-actions,.bt-product-preset-target,.bt-product-preset-appearance{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
 .bt-product-preset-target label{display:flex;align-items:center;gap:8px;white-space:nowrap;max-width:100%}

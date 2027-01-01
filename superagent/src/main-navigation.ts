@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ClientIdentity } from './client-access.js'
 import type { MainBinding } from './main-conversation.js'
 import { CoreError, identifier } from './model.js'
+import type { PhoneSettings } from './product-phone.js'
 import type { AsyncTx } from './storage.js'
 
 export interface MainConversationIndex {
@@ -103,6 +104,17 @@ export async function recordMainActivity(tx: AsyncTx, binding: MainBinding, repl
   if (!index || index.mainId !== binding.mainId) return
   await tx.replace('main-conversation', binding.conversationId, { ...index, updatedAt: Date.now(),
     ...(replySequence === undefined ? {} : { lastReplySequence: replySequence }) })
+}
+
+// Paired phones have a dedicated Main grant, separate from client navigation credentials.
+export async function phoneMainScope(tx: AsyncTx, clientId: string, write: boolean,
+  expected?: { identityKey: string; pairedAt: number }) {
+  const link = await tx.get<PhoneSettings>('phone-link-settings', 'link')
+  const phone = link?.on && link.phones.find(device => 'phone:' + device.deviceId === clientId)
+  if (!phone || write && !phone.command || expected && (phone.identityKey !== expected.identityKey || phone.pairedAt !== expected.pairedAt)) {
+    throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The phone is no longer authorized for this operation.')
+  }
+  return digest([tx.instanceId, clientId, phone.identityKey, phone.pairedAt])
 }
 
 export async function navigationScope(tx: AsyncTx, actorId: string, clientId?: string, write = false) {

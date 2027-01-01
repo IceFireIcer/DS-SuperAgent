@@ -222,6 +222,22 @@ function explainDenial(auth: OperationAuthorization) {
 export class OperationPolicy {
   constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly now: () => number = Date.now) {}
 
+  onPendingApproval?: () => void
+
+  async pendingApprovalIn(tx: AsyncTx, id: string) {
+    if (tx.instanceId !== this.instanceId) return
+    const pending = await tx.get<OperationApproval>(kind, 'approval:' + id)
+    if (pending?.status !== 'pending' || pending.id !== id) return
+    const auth = await evaluate(tx, pending, await records<OperationPolicyRule>(tx, 'policy:'))
+    if (auth.decision === 'confirm' && auth.approval?.id === id) return { pending, rules: auth.rules }
+  }
+
+  async decideOnceIn(tx: AsyncTx, pending: OperationApproval, approved: boolean) {
+    if (tx.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The approval belongs to another Instance.')
+    return this.decide(tx, { approvalId: pending.id, fingerprint: pending.fingerprint,
+      policyRevision: pending.policyRevision, approved, reusable: false })
+  }
+
   async authorizeIn(tx: AsyncTx, input: OperationRequest) {
     if (tx.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This policy belongs to another Instance.')
     const identity = operationIdentity(operationRequestOf(input))
@@ -247,6 +263,12 @@ export class OperationPolicy {
     const record = newApproval(auth, this.now())
     if (auth.decision === 'deny') record.status = 'blocked'
     await storeApproval(tx, record)
+    const { ticketId, generation } = record.request
+    if (record.status === 'pending' && ticketId && generation) {
+      const ticket = await tx.get<{ triggerId: string }>('ticket', ticketId)
+      const trigger = ticket && await tx.get<import('./model.js').Work['trigger']>('trigger', ticket.triggerId)
+      if (trigger?.deliveryOrigin?.source.kind === 'im') await tx.insert(kind, 'im-send:' + record.id, record.id)
+    }
   }
 
   async canInspectIn(tx: AsyncTx, record: OperationReceipt, auth: OperationAuthorization) {
@@ -465,6 +487,7 @@ export class OperationPolicy {
     })
     if (reservation.state === 'blocked') {
       if (reservation.auth.decision === 'deny') throw new CoreError('OPERATION_NOT_AUTHORIZED', explainDenial(reservation.auth))
+      if (request.ticketId && request.generation) this.onPendingApproval?.()
       throw new CoreError('OPERATION_APPROVAL_REQUIRED', 'Review this request in Operation policies, then retry the same operation.')
     }
     if (reservation.state === 'native') return perform(request)

@@ -2,13 +2,13 @@ import { t } from './i18n.js'
 import { activityAccessError } from './return-summary.js'
 import { createSource } from './sources.js'
 
-const defaults = { scope: 'conversation', sort: 'recent', filter: '', query: '', projectId: '', originConversationId: '',
+const defaults = { scope: 'conversation', sort: 'recent', filter: '', query: '', workspaceId: '', projectId: '', originConversationId: '',
   source: '', deviceId: '', after: '' }
 
 function requestFor({ instanceId, conversationId }, criteria, focusItem) {
-  const { scope, filter, query, sort, projectId, originConversationId, source, deviceId, after } = criteria
+  const { scope, filter, query, sort, workspaceId, projectId, originConversationId, source, deviceId, after } = criteria
   return { instanceId, conversationId, scope, sort, limit: 25, ...(filter ? { status: filter } : {}),
-    ...(query.trim() ? { query: query.trim() } : {}), ...(projectId ? { projectId } : {}),
+    ...(query.trim() ? { query: query.trim() } : {}), ...(workspaceId ? { workspaceId } : {}), ...(projectId ? { projectId } : {}),
     ...(originConversationId ? { originConversationId } : {}), ...(source ? { source } : {}), ...(deviceId ? { deviceId } : {}),
     ...(focusItem ? { focusItem } : after ? { after } : {}) }
 }
@@ -54,6 +54,7 @@ export function createBoardPosition() {
   let owner
   let flight
   let focusItem
+  let previousPage
   let settingAnchor = false
 
   async function load(context, request, payload) {
@@ -106,6 +107,22 @@ export function createBoardPosition() {
   }
 
   const position = { criteria, drafts, requests, page, history, refresh, scrollTop: 0, scrollLeft: 0, mode: createSource('list'),
+    get previousPage() { return previousPage },
+    locateUpstream(id, from) {
+      previousPage = { criteria: criteria.getSnapshot(), from, anchor: position.anchor, scrollTop: position.scrollTop,
+        scrollLeft: position.scrollLeft }
+      focusItem = id
+      criteria.set({ ...defaults, scope: 'all' })
+    },
+    returnFromLink() {
+      if (!previousPage) return
+      const saved = previousPage
+      previousPage = undefined
+      Object.assign(position, { anchor: saved.anchor, scrollTop: saved.scrollTop, scrollLeft: saved.scrollLeft })
+      focusItem = undefined
+      position.restoreWork = saved.from
+      criteria.set({ ...saved.criteria })
+    },
     get filter() { return criteria.getSnapshot().filter },
     set filter(filter) { position.change({ filter }) },
     get sort() { return criteria.getSnapshot().sort },
@@ -128,6 +145,8 @@ export function createBoardPosition() {
       return true
     },
     change(change) {
+      previousPage = undefined
+      position.restoreWork = undefined
       position.scrollLeft = position.scrollTop = 0
       position.anchor = null
       criteria.set(current => ({ ...current, after: '', ...change }))
@@ -136,6 +155,7 @@ export function createBoardPosition() {
     reset() {
       flight?.abort()
       flight = owner = focusItem = undefined
+      previousPage = position.restoreWork = undefined
       position.scrollLeft = position.scrollTop = 0
       position.anchor = null
       requests.clear()

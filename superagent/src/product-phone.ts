@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { toDataURL } from 'qrcode'
 import type { ClientIdentity } from './client-access.js'
+import { phoneMainScope } from './main-navigation.js'
 import { CoreError, identifier } from './model.js'
 import { DeviceRegistry, HostLink, deviceIdFor, generateKeyPair, pairingUri, randomToken,
   type PairedDevice, type DeviceIdentity, type HandshakeHello } from './phone-link/src/index.js'
@@ -12,7 +13,7 @@ import type { AsyncTx, Storage } from './storage.js'
 
 const reads = new Set(['open', 'history', 'work-board'])
 type PhoneDevice = PairedDevice & { command: boolean }
-interface PhoneSettings { on: boolean; server: string; identityRef?: string; phones: PhoneDevice[] }
+export interface PhoneSettings { on: boolean; server: string; identityRef?: string; phones: PhoneDevice[] }
 type PhoneIdentity = DeviceIdentity & { accessToken: string }
 
 export const phoneFields: Record<string, readonly string[]> = {
@@ -133,13 +134,10 @@ export class ProductPhone {
     await this.storage.transaction(this.instanceId, async () => {})
     signal.throwIfAborted()
     if (!this.state.on || !this.state.phones.includes(device)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The phone was revoked.')
+    const clientId = 'phone:' + id
     const authorizeMainAccess = async (tx: AsyncTx) => {
       signal.throwIfAborted()
-      const current = await tx.get<PhoneSettings>('phone-link-settings', 'link')
-      if (!current?.on || !current.phones.some(phone => phone.deviceId === id && phone.identityKey === device.identityKey
-        && phone.pairedAt === device.pairedAt && (endpoint === 'history' || phone.command))) {
-        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The phone is no longer authorized for this operation.')
-      }
+      await phoneMainScope(tx, clientId, endpoint === 'send', device)
       signal.throwIfAborted()
     }
     try {
@@ -148,7 +146,7 @@ export class ProductPhone {
         || !Number.isInteger(request.limit) || request.limit < 1 || request.limit > 24)) {
         throw new CoreError('INVALID_INPUT', 'Phone pages are limited to 24 items.')
       }
-      const result = await this.call(endpoint, request, { id: `phone:${id}`, label: device.name,
+      const result = await this.call(endpoint, request, { id: clientId, label: device.name,
         grants: [{ instanceId: this.instanceId, capabilities: device.command ? ['read', 'command'] : ['read'] }], createdAt: device.pairedAt },
       endpoint === 'send' || endpoint === 'history' ? authorizeMainAccess : undefined)
       signal.throwIfAborted()

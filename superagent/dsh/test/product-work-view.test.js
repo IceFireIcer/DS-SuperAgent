@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { mountProduct } from './helpers/mount-product.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const requireHarness = createRequire(join(plugin, 'dev/harness/package.json'))
@@ -66,6 +67,10 @@ test('Main work cards keep an answerable view separate from a read-only result v
       receipt: { status: 'accepted', ticketId: 'ticket-result' }, status: 'success',
       outcome: { status: 'success', summary: 'Edited the document.', evidence: 'Checked the package.', nextStep: 'Review.',
         artifacts: [{ path: 'edited.docx', bytes: 20, sha256: 'a'.repeat(64) }], view: resultView },
+    }, {
+      brief: { id: 'brief-planned', workItemId: 'planned', planned: true, goal: 'Prepare the next work item.',
+        constraints: '', acceptanceCriteria: '', target: 'local-only' },
+      receipt: { status: 'routing', workBriefId: 'brief-planned', workItemId: 'planned', nextStep: 'Waiting for Router.' }, status: 'routing',
     }] }
     const fetch = async (_url, options) => {
       const { endpoint, payload } = JSON.parse(options.body)
@@ -111,6 +116,8 @@ test('Main work cards keep an answerable view separate from a read-only result v
     await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); root.render(React.createElement(surface)) })
     assert.match(dom.window.document.body.textContent, /Choose a note layout/u)
     assert.match(dom.window.document.body.textContent, /Chosen layout/u)
+    const waitingFacts = dom.window.document.querySelector('[data-work-item-id="item-view"] .bt-brief-facts')
+    assert.match(waitingFacts?.textContent ?? '', /Waiting reasonView: Choose a note layout/u)
     const readOnly = dom.window.document.querySelector('[data-main-question="attention-read-only"]')
     await React.act(async () => readOnly.querySelector('.bt-question-header').click())
     assert.match(readOnly.textContent, /only an authorized user can answer/u)
@@ -145,6 +152,11 @@ test('Main work cards keep an answerable view separate from a read-only result v
       'Work complete')
     await React.act(async () => findButton('Main').click())
     assert.equal(dom.window.document.querySelector('[data-ticket-id="ticket-view"] [role=status]')?.textContent, 'Report received')
+    const plannedFacts = dom.window.document.querySelector('[data-work-item-id="planned"] .bt-brief-facts')
+    assert.match(plannedFacts?.textContent ?? '', /PlanPlanned/u)
+    const settledFacts = dom.window.document.querySelector('[data-work-item-id="item-view"] .bt-brief-facts')
+    assert.match(settledFacts?.textContent ?? '', /AssignmentGeneration ended/u)
+    assert.match(settledFacts?.textContent ?? '', /VerificationEvidence recorded/u)
     const settled = [...dom.window.document.querySelectorAll('.bt-main-work-view .dv-view-seg button')]
       .find(button => button.textContent.includes('Detailed'))
     assert.equal(settled?.disabled, true, 'an answered structured choice is read-only in Main as well')
@@ -158,6 +170,144 @@ test('Main work cards keep an answerable view separate from a read-only result v
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: previous.navigator })
     dom.window.close()
   }
+})
+
+test('one Main card keeps planning, dispatch, review and delivery independent for A and B', async context => {
+  const message = { id: 'request', role: 'user', sequence: 1, text: 'Check A and B.', status: 'completed' }
+  const origin = { instanceId: 'fixture', mainId: 'main', conversationId: 'main' }
+  const work = (id, position) => ({ brief: { id: 'brief', workItemId: id, mainMessageId: message.id, position,
+    goal: 'Check ' + id, planned: true, constraints: 'Read only', acceptanceCriteria: 'Verify ' + id },
+  receipt: { status: 'routing', workBriefId: 'brief', workItemId: id }, status: 'routing' })
+  const a = work('A', 0)
+  const b = work('B', 1)
+  a.planConflict = { id: 'conflict-id', plannedFingerprint: 'original', attemptedFingerprint: 'replacement' }
+  b.receipt.ticketId = 'ticket-B'
+  const legacy = { brief: { id: 'old', workItemId: 'old', planned: false, goal: 'Old note.' },
+    receipt: { status: 'accepted', ticketId: 'legacy-ticket' }, status: 'pending' }
+  const history = { ...origin, mainSessionId: 'main-fixture', generation: 1, health: { state: 'ready' },
+    messages: [message], works: [b, a, legacy] }
+  const delayed = Promise.withResolvers()
+  function detail(payload) {
+    const row = payload.workItemId === 'A' ? a : b
+    const { assignment, ticketVersion: directionVersion } = row.control
+    const result = { ...payload, goal: row.brief.goal, briefGoal: message.text, directionVersion, assignment,
+      status: row.status, nextStep: 'Review.', messageId: message.id, messageSequence: message.sequence }
+    if (!payload.resultReview) return result
+    const reportId = row.progress.report.id
+    const summary = { directionVersion, generation: assignment.generation, reportId,
+      verification: row === b ? 'passed' : 'failed', restricted: false }
+    return { ...result, resultReview: { summary } }
+  }
+  const { document, window, act, click, key, requests, responses, findButton } = await mountProduct(context, { responses: {
+    history: () => history,
+    'work-detail': payload => payload.resultReview && payload.workItemId === 'B' && b.control.ticketVersion === 1
+      ? delayed.promise : detail(payload),
+  } })
+  const refresh = () => act(async () => { document.dispatchEvent(new window.Event('visibilitychange')) })
+  const frame = () => act(async () => { await new Promise(resolve => window.requestAnimationFrame(resolve)) })
+  const row = id => document.querySelector('.bt-brief-item[data-work-item-id="' + id + '"]')
+  const facts = id => row(id).querySelector('.bt-brief-facts').textContent
+  const phase = id => row(id).querySelector('[data-phase]').dataset.phase
+  const card = row('A').closest('[data-work-brief-id]')
+  assert.equal(card.closest('[data-main-message-id]').dataset.mainMessageId, 'request')
+  assert.deepEqual([...card.querySelectorAll('.bt-brief-item')].map(item => item.dataset.workItemId), ['A', 'B'])
+  assert.equal(phase('A'), 'planned')
+  assert.equal(phase('B'), 'routing')
+  assert.match(facts('A'), /PlanPlanned/u)
+  assert.match(facts('A'), /No assignment recorded/u)
+  assert.match(card.textContent, /Conflicting request. The original plan was kept/u)
+  assert.deepEqual(JSON.parse(card.querySelector('footer pre').textContent).conflict, a.planConflict)
+  assert.equal(phase('old'), 'unconfirmed')
+  assert.match(row('old').textContent, /lacks execution and delivery details/u)
+  assert.equal(row('old').textContent.includes('View in Worker'), false)
+  for (const item of [a, b]) {
+    const { workItemId } = item.brief
+    const ticketId = 'ticket-' + workItemId
+    item.receipt = { ...item.receipt, status: 'accepted', ticketId }
+    item.status = 'pending'
+    item.control = { workItemId, ticketId, ticketVersion: 1, permissions: {} }
+    item.progress = { running: false, verification: 'missing', deliveries: [] }
+  }
+  a.status = 'blocked'
+  a.progress.reason = 'environment-waiting'
+  a.executionSelection = { status: 'waiting', ticketId: 'ticket-A', reason: 'Device A offline' }
+  b.control.assignment = { id: 'assign-B', generation: 'generation-B', sessionId: 'worker-B', state: 'pending', environment: { id: 'device-B' } }
+  await refresh()
+  assert.equal(phase('A'), 'environment-waiting')
+  assert.match(facts('A'), /Waiting reasonDevice A offline/u)
+  assert.equal(phase('B'), 'assigned')
+  assert.match(facts('B'), /AssignmentAssigned · device-B/u)
+  assert.equal(facts('B').includes('offline'), false)
+  a.status = 'waiting'
+  a.control.assignment = { id: 'assign-A', generation: 'generation-A', sessionId: 'worker-A', state: 'ended' }
+  a.control.attention = { id: 'question-A', version: 1, status: 'waiting', assignmentId: 'assign-A', sessionId: 'worker-A',
+    reason: 'Approval required', question: 'Approve A?', options: ['Yes'], freeText: true }
+  a.progress.reason = 'waiting-human'
+  delete a.executionSelection
+  function report(item, reportId, deliveries) {
+    item.control.assignment.state = 'ended'
+    item.status = 'success'
+    item.reviewTarget = origin
+    item.progress = { running: false, reason: 'ready-report', verification: 'evidence',
+      report: { id: reportId, assignmentId: item.control.assignment.id, directionVersion: item.control.ticketVersion },
+      deliveries: deliveries.map((state, sequence) => ({ id: reportId + sequence, sequence, state })) }
+  }
+  report(b, 'old-report', ['pending', 'unknown', 'dropped'])
+  await refresh()
+  assert.equal(phase('A'), 'waiting')
+  assert.match(facts('A'), /Waiting reasonApproval required/u)
+  assert.match(facts('A'), /No delivery receipt/u)
+  assert.match(facts('B'), /Delivery pending · Delivery needs reconciliation · Delivery dropped/u)
+  const reviews = () => requests.filter(request => request.endpoint === 'work-detail' && request.payload.resultReview)
+  assert.equal(reviews().length, 0)
+  await click(row('B').querySelector('summary'))
+  await frame()
+  assert.deepEqual(reviews()[0].payload, { ...origin, workBriefId: 'brief', workItemId: 'B', ticketId: 'ticket-B', resultReview: true })
+  const stale = detail(reviews()[0].payload)
+  stale.resultReview.summary.verification = 'failed'
+  b.control.ticketVersion++
+  await refresh()
+  assert.match(facts('B'), /Evidence out of date/u)
+  assert.equal(facts('B').includes('Delivery pending'), false)
+  report(b, 'report-B', ['sent'])
+  await refresh()
+  await act(async () => delayed.resolve(stale))
+  assert.equal(row('B').querySelector('[data-result-report]').dataset.resultReport, 'report-B')
+  assert.match(facts('B'), /VerificationPassed/u)
+  assert.match(facts('B'), /Delivery sent/u)
+  assert.equal(phase('A'), 'waiting')
+  a.control.attention.status = 'answered'
+  report(a, 'report-A', ['sent'])
+  await refresh()
+  await click(row('A').querySelector('summary'))
+  await frame()
+  assert.match(facts('A'), /VerificationFailed/u)
+  assert.match(facts('A'), /Delivery sent/u)
+  assert.match(facts('B'), /VerificationPassed/u)
+  const trigger = row('A').querySelector('[data-open-work]')
+  await click(trigger)
+  assert.equal(document.querySelector('[data-work-detail]').dataset.workDetail, 'A')
+  await key(findButton('Close details'), 'Escape')
+  await frame()
+  assert.equal(document.activeElement, trigger)
+  assert.equal(row('A').open, true)
+  assert.equal(row('B').open, true)
+
+  responses['work-detail'] = payload => {
+    const result = detail(payload)
+    result.resultReview.summary.restricted = true
+    return result
+  }
+  report(a, 'restricted-A', ['sent'])
+  await refresh()
+  assert.match(facts('A'), /Verification restricted/u)
+  assert.equal(row('A').querySelector('[data-result-status]'), null)
+  responses['work-detail'] = payload => ({ ...detail(payload), workItemId: 'B' })
+  report(a, 'unmatched-A', ['sent'])
+  await refresh()
+  assert.match(facts('A'), /Verification needed/u)
+  assert.equal(row('A').querySelector('[data-result-status]'), null)
+  assert.match(facts('B'), /VerificationPassed/u)
 })
 
 test('structured choice values keep their original type through the product menu', async () => {

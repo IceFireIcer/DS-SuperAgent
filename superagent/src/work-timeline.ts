@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Attention } from './attention.js'
 import { activeConversations } from './conversation-organization.js'
+import { redactObservationText } from './context-observations.js'
 import type { DeliveryView } from './deliveries.js'
 import type { EnvironmentHandoffView } from './environment-handoff.js'
 import type { Assignment, ReadyReport, SessionRollover } from './execution.js'
@@ -10,11 +11,13 @@ import type { JobRecord } from './jobs.js'
 import { mainPrefix, messageKey, type MainBinding, type MainMessage, type MainSessionRollover } from './main-conversation.js'
 import { navigationScope } from './main-navigation.js'
 import { CoreError, identifier, triggerDeliveryTarget, type RecordKind } from './model.js'
+import { readResultMeasurements } from './result-review.js'
 import type { ExecutionSlot } from './slots.js'
 import type { AsyncTx } from './storage.js'
 import type { readWorkBoard } from './work-board.js'
 import { boardFacts, boardTicket } from './work-board-facts.js'
 import { readWorkCheckpoints } from './work-checkpoints.js'
+import type { PlanRevision } from './work-dependencies.js'
 import { mainResultReply, type MainWorkBrief, type MainWorkFollowUp, type MainWorkItem, type MainWorkSplit,
   type MainWorkUpdate, type WorkRouterHandoff, type WorkRouterSessionState } from './work-delegation.js'
 import { observationId } from './work-observations.js'
@@ -43,12 +46,14 @@ type Role = 'main' | 'router' | 'worker'
 type Facts = Awaited<ReturnType<typeof boardFacts>>
 type Interval = 'main-turn' | 'routing' | 'update' | 'assignment' | 'execution' | 'queue' | 'input' | 'device' | 'dependency' | 'external'
 type Point = 'delegation' | 'accepted' | 'rejected' | 'direction' | 'compression' | 'handoff' | 'migration' | 'validation'
-  | 'report' | 'delivery-queued' | 'delivered' | 'delivery-unknown' | 'delivery-failed'
+  | 'report' | 'failure' | 'plan-revision' | 'delivery-queued' | 'delivered' | 'delivery-unknown' | 'delivery-failed'
 export interface Evidence {
   generation?: number | string | undefined
   assignmentId?: string
   directionVersion?: number | undefined
   historical?: boolean
+  checkpoint?: { id: string; at: number; revision: number; invalidatedBy?: string }
+  decision?: { revision?: number; previousRevision?: number; action?: string; reason?: string }
   outcome?: 'passed' | 'failed' | 'unknown' | 'cancelled'
 }
 type Event = Evidence & { id: string; workItemId: string; role: Role; evidenceId: string; observationId?: string } & (
@@ -149,6 +154,7 @@ interface MainCommand {
 
 class Timeline {
   readonly events = new Map<string, Event>()
+  readonly reports = new Map<string, Evidence['checkpoint']>()
   partial = false
   private readonly contexts = new Map<string, ContextTurn[]>()
 
@@ -393,15 +399,36 @@ async function directionAndValidation(tx: AsyncTx, timeline: Timeline, item: Tic
     main.point('direction', note.id, note.createdAt, { directionVersion: note.directionVersion, historical: note.directionVersion !== facts.directionVersion })
   }
   if (options.clientId !== undefined) return
-  const page = await readWorkCheckpoints(tx, ticketId, { limit: 100 })
-  if (page.cursor) timeline.partial = true
-  for (const checkpoint of page.items) {
+  const checkpoints = []
+  let cursor
+  do {
+    const page = await readWorkCheckpoints(tx, ticketId, { limit: 100, ...(cursor ? { cursor } : {}) })
+    checkpoints.push(...page.items)
+    cursor = page.cursor
+  } while (cursor && checkpoints.length < 1000)
+  if (cursor) timeline.partial = true
+  const measurements = await readResultMeasurements(tx, { instanceId: tx.instanceId, ...item }, checkpoints, {
+    remote: false, canReadTicket: options.canReadTicket,
+  })
+  for (const checkpoint of checkpoints) {
     if (checkpoint.workItemId && checkpoint.workItemId !== workItemId || checkpoint.workBriefId && checkpoint.workBriefId !== brief.id) continue
     const { id, directionVersion, recovery, validationJobId, assignmentId } = checkpoint
     const assignment = assignmentId ? assignments.get(assignmentId) : undefined
     if (assignmentId && (!assignment || assignment.generation !== checkpoint.generation)) continue
     const evidence: Evidence = assignment ? reference(assignment, facts, directionVersion) : { directionVersion }
     evidence.historical ||= checkpoint.invalidated || directionVersion !== facts.directionVersion
+    if (Number.isSafeInteger(checkpoint.revision) && time(checkpoint.createdAt) !== null) {
+      evidence.checkpoint = { id, at: checkpoint.createdAt, revision: checkpoint.revision,
+        ...(checkpoint.invalidatedBy ? { invalidatedBy: checkpoint.invalidatedBy } : {}) }
+      if (checkpoint.stage === 'failure') {
+        worker.point('failure', id, checkpoint.createdAt, { ...evidence,
+          decision: checkpoint.reason ? { reason: redactObservationText(checkpoint.reason).slice(0, 512) } : {} })
+      } else if (checkpoint.stage === 'completed' && assignment) {
+        for (const reportId of checkpoint.evidence ?? []) {
+          timeline.reports.set(digest([ticketId, assignment.id, assignment.generation, directionVersion, reportId]), evidence.checkpoint)
+        }
+      }
+    }
     if (checkpoint.stage === 'direction' && !directions.has(directionVersion)) {
       main.point('direction', id, checkpoint.createdAt, evidence)
       directions.add(directionVersion)
@@ -409,15 +436,45 @@ async function directionAndValidation(tx: AsyncTx, timeline: Timeline, item: Tic
     if (recovery?.action === 'wait' && recovery.ticketId === ticketId && recovery.checkpointId === id
       && ['dependency-pending', 'dependency-unverified'].includes(recovery.reason)) {
       // The checkpoint predates recovery. Its creation time is not a wait boundary.
-      worker.interval('dependency', id, undefined, undefined, checkpoint === page.items[0] && ['assigned', 'blocked', 'pending'].includes(facts.status), evidence)
+      worker.interval('dependency', id, undefined, undefined, checkpoint === checkpoints[0] && ['assigned', 'blocked', 'pending'].includes(facts.status), evidence)
     }
-    if (!validationJobId) continue
+    if (!validationJobId) {
+      const outcome = measurements.get(id)
+      if (outcome && assignment) worker.point('validation', id + ':measurement', checkpoint.createdAt, { ...evidence, outcome })
+      continue
+    }
     const job = jobs.get(validationJobId)
     if (job && (job.assignmentId !== assignmentId || job.generation !== checkpoint.generation)) continue
     const outcome = job?.state === 'exited' && time(job.finishedAt) !== null && typeof job.exitCode === 'number'
       ? job.exitCode === 0 ? 'passed' : 'failed' : job?.state === 'cancelled' ? 'cancelled' : 'unknown'
     worker.point('validation', validationJobId, job?.finishedAt, { ...evidence, outcome })
   }
+  const split = await tx.get<MainWorkSplit>('work-split', brief.id)
+  let expected = split?.revision ?? 1
+  let id = expected > 1 ? await tx.get<string>('work-plan-revision', 'current:' + brief.id) : undefined
+  for (let count = 0; id && expected > 1 && count < 1000; count++) {
+    const row: PlanRevision | undefined = await tx.get<PlanRevision>('work-plan-revision', id)
+    if (!row || row.id !== id || row.workBriefId !== brief.id || row.mainId !== brief.mainId
+      || row.revision !== expected || row.previousRevision !== expected - 1) break
+    const change = row.impact.find(value => value.ticketId === ticketId && value.workItemId === workItemId)
+    if (change) {
+      const point = checkpoints.findLast(value => value.stage === 'plan' && value.planRevision === row.revision
+        && value.directionVersion === change.directionVersion && value.workItemId === workItemId && value.workBriefId === brief.id
+        && (!change.generation || value.generation === change.generation))
+      const reason = change.reason || row.reason
+      timeline.lane(item, 'router').point('plan-revision', row.id, row.createdAt, {
+        historical: row.revision !== split?.revision || change.directionVersion !== facts.directionVersion,
+        generation: change.generation, directionVersion: change.directionVersion,
+        decision: { revision: row.revision, previousRevision: row.previousRevision, action: change.action,
+          ...(reason ? { reason: redactObservationText(reason).slice(0, 512) } : {}) },
+        ...(point ? { checkpoint: { id: point.id, revision: point.revision, at: point.createdAt,
+          ...(point.invalidatedBy ? { invalidatedBy: point.invalidatedBy } : {}) } } : {}),
+      })
+    }
+    id = row.previousId
+    expected = row.previousRevision
+  }
+  if (expected > 1) timeline.partial = true
 }
 
 async function receiptTime(tx: AsyncTx, delivery: DeliveryView) {
@@ -453,7 +510,8 @@ async function resultEvents(tx: AsyncTx, timeline: Timeline, item: TicketAddress
     const ref = reference(assignment, facts, report.directionVersion)
     ref.historical ||= report.id !== facts.reportId
     evidence.set(report.id, ref)
-    worker.point('report', report.id, report.createdAt, ref)
+    const checkpoint = timeline.reports.get(digest([ticketId, assignment.id, assignment.generation, report.directionVersion, report.id]))
+    worker.point('report', report.id, report.createdAt, checkpoint ? { ...ref, checkpoint } : ref)
   }
   if (facts.reportId && evidence.has(facts.reportId) && await mainResultReply(tx, ticketId, facts.reportId, true)) {
     const update = await tx.get<MainWorkUpdate>('work-update-head', item.workItemId)

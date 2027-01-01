@@ -26,6 +26,7 @@ import { defaultAssetPageBytes, environmentAssetGaps, environmentFingerprint, Fi
 export type LocalPermission = PathGrantOperation
 export interface LocalCommand { argv: string[]; timeoutMs: number; backgroundTimeoutMs?: number }
 export type LocalEnvironmentConfig = EnvironmentConfig
+type ConfineCommand = (argv: readonly string[], signal?: AbortSignal) => Promise<string[]>
 export interface Artifact { path: string; bytes: number; sha256: string; reference?: EnvironmentAssetReference }
 export interface LocalToolFact { tool: string; outcome: 'success' | 'failed'; output: Record<string, unknown> }
 export interface LocalJobOutput { text: string; lossy: boolean }
@@ -68,7 +69,7 @@ class BoundLocalJob implements LocalJob {
       const stdout = handle.collected.stdout!.readFrom(0)
       const stderr = handle.collected.stderr!.readFrom(0)
       await this.retainSpills(stdout, stderr)
-      return { exitCode: outcome.exitCode, cancelled: deadline.aborted, truncated: stdout.lossy || stderr.lossy, settled }
+      return { exitCode: outcome.exitCode, cancelled: deadline.aborted && settled, truncated: stdout.lossy || stderr.lossy, settled }
     })()
     // Job state is read through its caller's own await; an unobserved rejection must not crash the Host.
     void this.done.catch(() => {})
@@ -124,7 +125,7 @@ class BoundLocalTerminalJob implements LocalJob {
       await output.catch(() => { this.lossy = true; this.spillLost = true })
       const settled = await this.quiet()
       if (!this.spillLost && bytes) await this.retain(jobId, Buffer.concat(chunks)).catch(() => { this.spillLost = true })
-      return { exitCode, cancelled: this.cancelled || deadline.aborted, truncated: this.lossy, settled,
+      return { exitCode, cancelled: settled && (this.cancelled || deadline.aborted), truncated: this.lossy, settled,
         ...(exitCode === null || !settled ? { outcome: 'unknown' as const, reason: 'The terminal exit could not be confirmed.' } : {}) }
     })()
     void this.done.catch(() => {})
@@ -222,7 +223,7 @@ export class LocalEnvironment implements ExecutionEnvironment {
   private closed = false
   private rootIdentity: string | undefined
   private assets: FileAssetStore | undefined
-  private constructor(private readonly context: Context, config: LocalEnvironmentConfig) {
+  private constructor(private readonly context: Context, config: LocalEnvironmentConfig, readonly confine?: ConfineCommand) {
     this.config = structuredClone(config)
     Object.freeze(this.config.allowedActorIds)
     Object.freeze(this.config.permissions)
@@ -231,7 +232,7 @@ export class LocalEnvironment implements ExecutionEnvironment {
     Object.freeze(this.config)
   }
 
-  static async open(config: LocalEnvironmentConfig): Promise<LocalEnvironment> {
+  static async open(config: LocalEnvironmentConfig, confine?: ConfineCommand): Promise<LocalEnvironment> {
     config = structuredClone(config)
     identifier(config.id, 'environmentId')
     identifier(config.instanceId, 'instanceId')
@@ -265,7 +266,7 @@ export class LocalEnvironment implements ExecutionEnvironment {
         context.skills.registerProvider(control => new FileSystemSkillProvider(context, control,
           { includeDefaultRoots: false, customSkillDirs: [config.skillsPath!], watch: false }))
       }
-      const environment = new LocalEnvironment(context, config)
+      const environment = new LocalEnvironment(context, config, confine)
       if (config.assetsPath) environment.assets = await FileAssetStore.open(config.assetsPath, assetNamespace(config.instanceId, config.id))
       return environment
     } catch { await context.fiber.dispose(); throw new CoreError('LOCAL_PROVIDER_UNAVAILABLE', 'The public local DSH providers could not be mounted.') }
@@ -288,6 +289,14 @@ export class LocalEnvironment implements ExecutionEnvironment {
     const identity = `${observed.dev}:${observed.ino}:${observed.birthtimeNs}`
     if (this.rootIdentity !== undefined && this.rootIdentity !== identity) throw new CoreError('ENVIRONMENT_CHANGED', 'The physical working directory changed; configure a new Environment instead of retrying this binding.')
     this.rootIdentity = identity
+  }
+
+  async inspectArtifact(identity: { instanceId: string; actorId: string }, path: string, signal?: AbortSignal) {
+    this.authorize(identity)
+    await this.verifyRoot(signal)
+    const root = await this.context.fs.resolve(this.config.root)
+    // Checking a predecessor must never repeat its setup command or inherit extra path grants.
+    return new BoundLocalEnvironment(this, this.context, root, identity, []).artifact(path, signal)
   }
 
   async prepare(identity: { instanceId: string; actorId: string }, signal?: AbortSignal,
@@ -645,6 +654,12 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
     return this.context.fs.processPath(target)
   }
 
+  async resolveWriteTarget(path: string, operation: 'write' | 'command', signal?: AbortSignal) {
+    this.permission(operation)
+    if (operation === 'command') return this.commandWorkdir(path, signal)
+    return this.context.fs.processPath(await this.target(path, signal, 'write'))
+  }
+
   async command(name: string, signal?: AbortSignal, path?: string) {
     this.permission('command')
     const configured = Object.hasOwn(this.owner.config.commands, name) ? this.owner.config.commands[name] : undefined
@@ -676,7 +691,9 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
     const combined = signal ? AbortSignal.any([signal, deadline]) : deadline
     const executable = await this.context.subprocess.resolveExecutable(argv[0]!, {}, combined)
     const collect = this.owner.store ? { maxBytes: 8192, spill: { maxBytes: maxSpillBytes } } : { maxBytes: 8192 }
-    const handle = this.context.subprocess.spawn({ argv: [executable, ...argv.slice(1)], cwd, stdio: { stdin: 'ignore', stdout: collect, stderr: collect }, graceMs: 250, signal: combined })
+    const command = [executable, ...argv.slice(1)]
+    const handle = this.context.subprocess.spawn({ argv: this.owner.confine ? await this.owner.confine(command, combined) : command,
+      cwd, stdio: { stdin: 'ignore', stdout: collect, stderr: collect }, graceMs: 250, signal: combined })
     const operationKey = randomUUID()
     try {
       const outcome = await handle.done
@@ -689,7 +706,8 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
         ...(spills ? { spills } : {}) }
     } catch (error) {
       handle.terminate()
-      await handle.waitForExit(AbortSignal.timeout(2000)).catch(() => false)
+      const quiet = await handle.waitForExit(AbortSignal.timeout(2000)).catch(() => false)
+      if (!quiet) throw new CoreError('COMMAND_UNKNOWN', 'The local process range did not confirm exit; no retry is authorized.')
       if (error instanceof CoreError) throw error
       throw new CoreError('COMMAND_FAILED', 'The local command could not complete; provider diagnostics are withheld to protect credentials.')
     }
@@ -719,7 +737,8 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
     const timer = setTimeout(() => controller.abort(), 3600000)
     timer.unref()
     try {
-      const handle = await this.context.subprocess.spawnTerminal({ argv, cwd, rows: 24, cols: 100,
+      const handle = await this.context.subprocess.spawnTerminal({ argv: this.owner.confine ? await this.owner.confine(argv, controller.signal) : argv,
+        cwd, rows: 24, cols: 100,
         terminalType: 'xterm-256color', graceMs: 250, signal: controller.signal })
       const job = new BoundLocalTerminalJob(handle, controller.signal, text => this.sanitize(text), jobId,
         (id, data) => this.owner.store?.storeSpillBytes(id, 'stdout', data).then(() => undefined) ?? Promise.resolve())
@@ -736,7 +755,8 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
       const cwd = await this.commandWorkdir(path, controller.signal)
       const executable = await this.context.subprocess.resolveExecutable(argv[0]!, {}, controller.signal)
       const collect = this.owner.store ? { maxBytes: 8192, spill: { maxBytes: maxSpillBytes } } : { maxBytes: 8192 }
-      const handle = this.context.subprocess.spawn({ argv: [executable, ...argv.slice(1)], cwd,
+      const command = [executable, ...argv.slice(1)]
+      const handle = this.context.subprocess.spawn({ argv: this.owner.confine ? await this.owner.confine(command, controller.signal) : command, cwd,
         stdio: { stdin: 'ignore', stdout: collect, stderr: collect }, graceMs: 250, signal: controller.signal })
       const job = new BoundLocalJob(handle, controller.signal, text => this.sanitize(text), jobId,
         (key, stream, path) => this.retainStream(key, stream, path))

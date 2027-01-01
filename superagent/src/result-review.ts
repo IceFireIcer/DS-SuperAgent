@@ -281,7 +281,7 @@ function fileAssertion(text: string) {
   if (office) return { kind: 'office' as const, path: office[1]!, expected: 0 }
 }
 
-function measuredFile(file: Artifact, run: Assignment) {
+export function measuredFile(file: Artifact, run: Assignment) {
   const { reference, path, bytes, sha256 } = file
   const world = run.environment
   if (!world || reference?.kind !== 'artifact' || reference.environmentId !== world.id || reference.environmentKind !== world.kind
@@ -467,6 +467,29 @@ async function measurementsFor(tx: AsyncTx, target: Resolved, checkpoint: Checkp
     links.push({ ...check, criterionId })
   }
   return links
+}
+
+export async function readResultMeasurements(tx: AsyncTx, address: ResultReviewAddress, checkpoints: readonly WorkCheckpoint[],
+  access: CheckAccess) {
+  const outcomes = new Map<string, 'passed' | 'failed' | 'unknown'>()
+  if (access.remote !== false) return outcomes
+  const candidates = checkpoints.filter(row => row.stage === 'completed' && !row.validationJobId && row.environmentVersion
+    && row.ticketId === address.ticketId && row.instanceId === tx.instanceId && Array.isArray(row.evidence)
+    && row.workBriefId === address.workBriefId && (row.workItemId ?? row.workBriefId) === address.workItemId)
+  if (!candidates.length) return outcomes
+  const target = await resolve(tx, address, access)
+  if (!target) return outcomes
+  for (const checkpoint of candidates) {
+    if (checkpoint.directionVersion < 1 || checkpoint.directionVersion > target.identity.directionVersion) continue
+    const tests: ResultCheck[] = []
+    const links = await measurementsFor(tx, target, { ...checkpoint, invalidated: Boolean(checkpoint.invalidatedBy) }, tests)
+    if (!links) outcomes.set(checkpoint.id, 'unknown')
+    else if (links.length || tests.length) {
+      const failed = [...links, ...tests].some(row => row.status === 'failed')
+      outcomes.set(checkpoint.id, failed ? 'failed' : 'passed')
+    }
+  }
+  return outcomes
 }
 
 async function verification(tx: AsyncTx, target: Resolved, checkpoint: Checkpoint, jobId: string) {

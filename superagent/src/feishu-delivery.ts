@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { CoreError } from './model.js'
 import type { DeliveryChannel, DeliveryContext, DeliveryDestination, DeliveryResult, DeliveryView } from './deliveries.js'
 import { FeishuApiError } from './feishu-api.js'
+import { localReviewNotice } from './attention.js'
 
 export interface FeishuReplyTransport {
   replyMessage(request: { messageId: string; text: string; uuid: string; signal: AbortSignal }): Promise<{ messageId: string }>
@@ -71,6 +72,7 @@ export class FeishuDeliveryChannel implements DeliveryChannel {
     const messageId = nativeMessageId(delivery.destination.eventId)
     if (!messageId) return { type: 'permanent', reason: 'DESTINATION_UNSUPPORTED: the target is not a Feishu message.' }
     const answerHint = 'purpose' in delivery && delivery.purpose === 'attention' && delivery.basis.kind === 'waiting-attention'
+      && delivery.text !== localReviewNotice
       ? `\n\nReply with Q-${feishuQuestionCode(delivery.basis.attentionId)}: followed by your answer.` : ''
     const text = this.imText(delivery.text, this.maxTextChars - answerHint.length, !('purpose' in delivery)) + answerHint
     if (Buffer.byteLength(JSON.stringify({ text })) > 150 * 1024) {

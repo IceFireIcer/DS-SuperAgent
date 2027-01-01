@@ -13,7 +13,7 @@ import type { MainWorkBrief, MainWorkOutcome, WorkRouterSessionState } from './w
 
 const mutation = ['instanceId', 'commandId', 'id', 'expectedRevision']
 const address = ['instanceId', 'conversationId', 'workspaceId', 'projectId', 'after']
-const filters = ['scope', 'kind', 'workItemId', 'query', 'limit']
+const filters = ['scope', 'kind', 'source', 'workItemId', 'query', 'limit']
 export const projectIndexFields = {
   'project-index-save': [...mutation, 'conversationId', 'scope', 'kind', 'text', 'workItemId', 'expiresAt'],
   'project-index-share': [...mutation, 'projectIds'],
@@ -28,6 +28,7 @@ type MainReader = { role: 'main'; sessionId: string; conversationId?: string; ge
 type WorkerReader = { role: 'worker'; ticketId: string; assignmentId: string; sessionId: string; generation?: string }
 type RouterReader = { role: 'router'; routerSessionId: string; sessionId: string; generation: number; workBriefId: string }
 export type ProjectReader = MainReader | WorkerReader | RouterReader
+export type MemoryFactReader = ProjectReader | { role: 'external'; scopes: ProjectIndexScope[] }
 export type ProjectIndexScope = { kind: 'global' } | { kind: 'workspace'; workspaceId: string } | { kind: 'project'; projectId: string }
 type FactKind = 'fact' | 'decision' | 'occupancy' | 'outcome'
 type WorkLink = { workBriefId: string; workItemId?: string; ticketId: string }
@@ -204,6 +205,25 @@ async function ownerAccess(tx: AsyncTx, input: Payload) {
   return accessIn(tx, ['owner', main.mainId, main.mainSessionId], true, input.workspaceId, input.projectId, undefined, true)
 }
 
+export interface ExternalMemoryScope {
+  conversationId: string
+  workspaceId?: string
+  projectId?: string
+  workItemId?: string
+}
+
+export async function externalMemoryScopeIn(tx: AsyncTx, scope: ExternalMemoryScope) {
+  const { conversationId, workspaceId, projectId, workItemId } = scope
+  const main = await memoryMainIn(tx, conversationId)
+  if ((workspaceId === undefined) !== (projectId === undefined)) throw denied()
+  if (workItemId !== undefined) {
+    const { brief } = await memoryWorkIn(tx, workItemId)
+    if (brief.mainId !== main.mainId || brief.workspace?.workspaceId !== workspaceId || brief.workspace?.projectId !== projectId) throw denied()
+  }
+  const access = await accessIn(tx, [main.mainId, main.mainSessionId, main.generation ?? 0], true, workspaceId, projectId)
+  return { mainId: main.mainId, version: access.version, scopes: access.scopes }
+}
+
 async function scopeOf(tx: AsyncTx, value: unknown): Promise<ProjectIndexScope> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CoreError('INVALID_INPUT', 'Choose a memory scope.')
   const scope = value as Payload
@@ -360,7 +380,10 @@ function metadata(fact: Fact, access: Access, shared: boolean) {
 
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase()
 async function queryIn(tx: AsyncTx, access: Access, input: Payload, now: number, recall?: RecallScore) {
-  const { after, query = '', limit = 5, workItemId, scope } = input
+  const { after, query = '', limit = 5, workItemId, scope, source } = input
+  if (source !== undefined && source !== 'main' && source !== 'work') {
+    throw new CoreError('INVALID_INPUT', 'Choose main or work as the source.')
+  }
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 20
     || typeof query !== 'string' || Buffer.byteLength(query) > 256
     || scope !== undefined && scope !== 'global' && scope !== 'workspace' && scope !== 'project') {
@@ -384,6 +407,7 @@ async function queryIn(tx: AsyncTx, access: Access, input: Payload, now: number,
         if (++scanned > 1000) throw new CoreError('MEMORY_BUDGET', 'Search exceeded the project index budget.')
         const fact = await tx.get<Fact>('project-index', row.value.id)
         if (!fact || row.id !== prefix + fact.id || fact.revision !== row.value.revision || kind && kind !== fact.kind
+          || source && fact.source.kind !== source
           || workItemId && (fact.source.kind !== 'work' || fact.source.workItemId !== workItemId)) continue
         const visible = visibility(fact, access)
         if (!visible) continue
@@ -404,6 +428,7 @@ async function queryIn(tx: AsyncTx, access: Access, input: Payload, now: number,
   }
   results.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
   const version = digest([access.version, phrase, scope ?? null, kind ?? null, workItemId ?? null,
+    ...(source ? [source] : []),
     results.map(item => [item.id, item.revision])])
   const offset = contextOffset(after, version, results.length)
   const end = offset + limit
@@ -449,7 +474,7 @@ export async function memoryFactIn(tx: AsyncTx, reader: ProjectReader, id: strin
   return { ref, kind: item.kind, text: item.text, evidence: item.evidence?.evidence }
 }
 
-export async function memoryFactScopeIn(tx: AsyncTx, ref: MemoryFactReference, reader?: ProjectReader) {
+export async function memoryFactScopeIn(tx: AsyncTx, ref: MemoryFactReference, reader?: MemoryFactReader) {
   try {
     await scopeOf(tx, ref.scope)
     if (ref.scope.kind === 'project' && ref.workspaceId) {
@@ -457,7 +482,9 @@ export async function memoryFactScopeIn(tx: AsyncTx, ref: MemoryFactReference, r
       if (!workspace.projectIds?.includes(ref.scope.projectId)) return false
     }
     if (!reader) return true
-    const access = await roleAccess(tx, reader)
+    const access = reader.role === 'external' ? reader : await roleAccess(tx, reader)
+    if (reader.role === 'external' && ref.workspaceId && !reader.scopes.some(scope =>
+      scope.kind === 'workspace' && scope.workspaceId === ref.workspaceId)) return false
     return access.scopes.some(scope => prefixOf(scope) === prefixOf(ref.scope))
   } catch (error) {
     if (error instanceof CoreError && ['MEMORY_DENIED', 'NOT_FOUND'].includes(error.code)) return false
@@ -465,7 +492,7 @@ export async function memoryFactScopeIn(tx: AsyncTx, ref: MemoryFactReference, r
   }
 }
 
-export async function memoryFactCurrentIn(tx: AsyncTx, ref: MemoryFactReference, now: number, reader?: ProjectReader) {
+export async function memoryFactCurrentIn(tx: AsyncTx, ref: MemoryFactReference, now: number, reader?: MemoryFactReader) {
   const fact = await tx.get<Fact>('project-index', ref.id)
   if (!fact || fact.id !== ref.id || fact.revision !== ref.revision || digest(fact.scope) !== digest(ref.scope)) return false
   return await memoryFactScopeIn(tx, ref, reader) && !!await currentWork(tx, fact, now)
@@ -501,8 +528,8 @@ export class ProjectIndex {
 
   tools(reader: ProjectReader): NativeTool[] {
     return [
-      { name: 'query_project_index', description: 'Find published facts in your current scope. Filter scope by global, workspace or project and kind by fact, decision, occupancy or outcome. Use the returned cursor as after.',
-        parameters: { query: { type: 'string' }, scope: { type: 'string' }, kind: { type: 'string' },
+      { name: 'query_project_index', description: 'Find published facts in your current scope. Filter scope by global, workspace or project and kind by fact, decision, occupancy or outcome. Omit query to browse by source (main or work) or scope. Use the returned cursor as after.',
+        parameters: { query: { type: 'string' }, scope: { type: 'string' }, kind: { type: 'string' }, source: { type: 'string' },
           workItemId: { type: 'string' }, limit: { type: 'number' }, after: { type: 'string' } },
         execute: async (args, signal) => { signal.throwIfAborted(); return JSON.stringify(await this.query(reader, args)) } },
       bindRecall({ name: 'read_project_index', description: 'Read a published fact and its authorized work evidence. Use the page cursor as after. Work references confer no execution rights.',
@@ -511,6 +538,7 @@ export class ProjectIndex {
       reader, score => this.storage.transaction(this.instanceId, async tx => {
         const page = await queryIn(tx, await roleAccess(tx, reader), { limit: 8 }, this.now(), score)
         return page.items.map(item => ({ id: item.id, scope: item.scope.kind, revision: item.revision,
+          fact: { id: item.id, revision: item.revision },
           snippet: item.summary, score: item.score }))
       })),
     ]
