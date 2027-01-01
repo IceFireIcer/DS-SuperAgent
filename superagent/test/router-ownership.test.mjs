@@ -474,8 +474,9 @@ test('restart continues a persisted planning turn without repeating its initial 
   assert.ok(planEffect)
   await first.engine.effects.drain()
   assert.equal((await first.engine.effects.receipt(planEffect.id, planEffect.generation)).state, 'pending')
+  const initialInstruction = 'Decide the work items for this versioned Main WorkBrief.'
   const interruptedPlan = (await routerEvents(first.engine, routerSessionId)).find(event =>
-    event.data.content.some(block => block.type === 'text' && block.text.includes('Decide the independent work items')))
+    event.data.content.some(block => block.type === 'text' && block.text.includes(initialInstruction)))
   assert.ok(interruptedPlan)
 
   const second = await first.restart()
@@ -488,7 +489,7 @@ test('restart continues a persisted planning turn without repeating its initial 
   assert.notEqual(planEvents[1].data.id, interruptedPlan.data.id)
   const continuation = planEvents[1].data.content.find(block => block.type === 'text').text
   assert.match(continuation, /previous Router turn has no durable plan receipt/u)
-  assert.equal(continuation.includes('Decide the independent work items'), false)
+  assert.equal(continuation.includes(initialInstruction), false)
   assert.equal((await second.engine.listTickets()).items.length, 1)
 })
 

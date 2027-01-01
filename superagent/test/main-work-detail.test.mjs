@@ -100,8 +100,12 @@ test('the Engine reads the current item, direction, assignment and original proj
   for (const { kind, id, value } of writes) {
     if (kind === 'host-lease') continue
     assert.equal(kind, 'background')
-    assert.ok(['job-history', 'subagent-history'].some(name => id === JSON.stringify([name, target.ticketId])))
-    assert.deepEqual(value, { ticketId: target.ticketId, ids: [] })
+    if (id === JSON.stringify(['subagent-history', target.ticketId])) {
+      assert.deepEqual(value, { ticketId: target.ticketId, ids: [], activeCount: 0 })
+    } else {
+      assert.equal(id, JSON.stringify(['job-history', target.ticketId]))
+      assert.deepEqual(value, { ticketId: target.ticketId, ids: [] })
+    }
   }
 })
 
