@@ -161,6 +161,7 @@ export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
   const [view, setView] = useState(null)
+  const [editing, setEditing] = useState(false)
   const [error, setError] = useState(null)
   const signInPlaces = useRef({})
   const rootRef = useRef(null)
@@ -193,7 +194,8 @@ export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
     setCategory(next)
   }
   const run = (task, onDone) => Promise.resolve(task).then((value) => { setError(null); onDone?.(value) }, failure => setError(failure?.message ?? String(failure)))
-  const apps = catalog.map(app => app.id === 'mail' ? { ...app, name: t('Mailbox'), category: 'work' } : app)
+  const apps = catalog.map(app => app.id === 'mail' ? { ...app, name: t('Mailbox'), category: 'work' }
+    : app.id === 'amap' ? { ...app, name: t('Amap') } : app)
   const connected = apps.filter(app => app.state !== 'off' || app.pending)
   const open = (id, initialError = null) => enterView({ app: id, ...(typeof initialError === 'string' && initialError !== '' ? { initialError } : {}) })
   const back = () => {
@@ -204,8 +206,16 @@ export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
   const banner = error ? h('div', { className: 'bt-connector-error bt-connector-banner', role: 'alert' }, hostText(error)) : null
 
   const shown = view?.app ? apps.find(app => app.id === view.app) : null
+  if (shown?.custom && editing && !readOnly) {
+    const cancel = () => { setEditing(false); setError(null) }
+    return h(Subview, { title: shown.name, onBack: cancel, rootRef }, banner,
+      h('div', { className: 'bt-set-card bt-connectors-card' }, h(AddMenu, { actions, run, existing: shown,
+        initialKind: shown.environmentId ? 'command' : 'url', onCancel: cancel })))
+  }
   if (shown) {
     return h(Subview, { title: shown.name, onBack: back, rootRef },
+      shown.custom && !readOnly && !shown.loginId ? h('button', { type: 'button', className: 'bt-soft',
+        onClick: () => setEditing(true) }, t('Edit server')) : null,
       detail(shown, h('div', { className: 'bt-set-card bt-connectors-card bt-app-detail' },
         h(ConnectorRow, { connector: shown, actions, readOnly, initialError: view.initialError ?? null }))),
       shown.about && shown.state !== 'off' ? h('p', { className: 'bt-app-about' }, t(shown.about)) : null)

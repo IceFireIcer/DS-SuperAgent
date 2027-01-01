@@ -20,7 +20,7 @@ test('mail tools and approval cards follow the active product grant and the orig
   t.after(() => connectors.close())
   const call = (endpoint, body) => connectors.dispatch(endpoint, { instanceId, scope: { role: 'main' }, ...body })
   const second = await call('mailbox-account', { action: 'save', commandId: 'add', expectedRevision: 0,
-    account: { email: 'second@icloud.com' }, password: randomUUID() })
+    account: { email: randomUUID() + '@icloud.com' }, password: randomUUID() })
   assert.equal(second.outgoing.security, 'starttls')
   assert.equal(second.outgoing.port, 587)
   await call('mailbox-account', { action: 'disable', accountId: second.id, expectedRevision: second.revision, commandId: 'disable' })

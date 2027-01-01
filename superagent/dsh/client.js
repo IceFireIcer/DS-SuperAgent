@@ -2700,6 +2700,8 @@ var zh_tw_default = {
 
 // src/client/connector-settings-zh.js
 var CONNECTOR_ZH = {
+  "Enter credentials again. Saving clears previous grants.": "请重新输入凭据，保存后将清除原有授权。",
+  "Replace key": "更换密钥",
   "Install Grok CLI": "安装 Grok CLI",
   "Downloading Grok CLI…": "正在下载 Grok CLI…",
   "Downloading Grok CLI… {percent}%": "正在下载 Grok CLI… {percent}%",
@@ -3042,6 +3044,8 @@ var CONNECTOR_ZH = {
   "Loading connection settings…": "正在加载连接设置…"
 };
 var CONNECTOR_ZH_TW = {
+  "Enter credentials again. Saving clears previous grants.": "請重新輸入憑證，儲存後將清除原有授權。",
+  "Replace key": "更換金鑰",
   "Install Grok CLI": "安裝 Grok CLI",
   "Downloading Grok CLI…": "正在下載 Grok CLI…",
   "Downloading Grok CLI… {percent}%": "正在下載 Grok CLI… {percent}%",
@@ -24526,7 +24530,16 @@ function ConnectorRow({ connector, actions: actions6, readOnly = false, initialE
   else if (isDualSetup) actionsNode = on ? button6(t("Disconnect"), () => void run2(actions6.connectorDisconnect(connector.id))) : null;
   else if (connector.state === "needs-sign-in") actionsNode = [button6(t("Sign in again"), signIn), button6(t("Disconnect"), () => void run2(actions6.connectorDisconnect(connector.id)))];
   else if (connector.state === "error") actionsNode = [button6(t("Try again"), connector.auth?.kind === "cli" ? signIn : () => void run2(actions6.connectorRetry(connector.id))), button6(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions6.connectorDisconnect(connector.id)))];
-  else if (on) actionsNode = button6(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions6.connectorDisconnect(connector.id)));
+  else if (on) actionsNode = [
+    connector.auth.kind === "key" ? (0, import_react40.createElement)("button", {
+      key: "key",
+      type: "button",
+      className: "bt-connector-link",
+      disabled: locked,
+      onClick: () => setForm("token")
+    }, t("Replace key")) : null,
+    button6(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions6.connectorDisconnect(connector.id)))
+  ];
   else {
     actionsNode = [
       connector.auth?.kind === "oauth" && connector.auth.token === true && connector.auth.client?.id ? (0, import_react40.createElement)("button", { key: "token", type: "button", className: "bt-connector-link", disabled: locked, onClick: () => {
@@ -24576,14 +24589,14 @@ function ConnectorRow({ connector, actions: actions6, readOnly = false, initialE
     error ? (0, import_react40.createElement)("div", { className: "bt-connector-error", role: "alert" }, hostText(error)) : null
   );
 }
-function AddMenu({ actions: actions6, run: run2, initialKind = null, onCancel = null, readOnly = false }) {
+function AddMenu({ actions: actions6, run: run2, initialKind = null, onCancel = null, readOnly = false, existing }) {
   const [kind, setKind] = (0, import_react40.useState)(initialKind);
-  const [name2, setName] = (0, import_react40.useState)("");
-  const [url, setUrl] = (0, import_react40.useState)("");
-  const [oauth, setOauth] = (0, import_react40.useState)(false);
+  const [name2, setName] = (0, import_react40.useState)(existing?.name ?? "");
+  const [url, setUrl] = (0, import_react40.useState)(existing?.url ?? "");
+  const [oauth, setOauth] = (0, import_react40.useState)(existing?.auth.kind === "oauth");
   const [command, setCommand] = (0, import_react40.useState)("");
   const [args, setArgs] = (0, import_react40.useState)("");
-  const [environmentId, setEnvironment] = (0, import_react40.useState)("");
+  const [environmentId, setEnvironment] = (0, import_react40.useState)(existing?.environmentId ?? "");
   const [directories, setDirectories] = (0, import_react40.useState)([]);
   const [variables, setVariables] = (0, import_react40.useState)("");
   const [header, setHeader] = (0, import_react40.useState)("");
@@ -24638,9 +24651,10 @@ function AddMenu({ actions: actions6, run: run2, initialKind = null, onCancel = 
     } catch {
       throw new Error(t("Check the JSON format."));
     }
-    if (kind === "command") return actions6.connectorAdd({ name: name2.trim(), command: command.trim(), args: argv, env: values, environmentId });
+    const save = (settings) => existing ? actions6.connectorEdit(existing.id, settings) : actions6.connectorAdd(settings);
+    if (kind === "command") return save({ name: name2.trim(), command: command.trim(), args: argv, env: values, environmentId });
     if (header.trim()) values = { ...values, [header.trim()]: prefix3 + credential };
-    return actions6.connectorAdd({ name: name2.trim(), url: url.trim(), oauth, headers: values });
+    return save({ name: name2.trim(), url: url.trim(), oauth, headers: values });
   };
   return (0, import_react40.createElement)(
     "div",
@@ -24662,7 +24676,7 @@ function AddMenu({ actions: actions6, run: run2, initialKind = null, onCancel = 
     kind === null ? null : (0, import_react40.createElement)(
       "div",
       { className: "bt-connector-form" },
-      (0, import_react40.createElement)(
+      existing ? (0, import_react40.createElement)("p", { className: "bt-connector-wait" }, t("Enter credentials again. Saving clears previous grants.")) : (0, import_react40.createElement)(
         Segmented,
         { label: t("Kind of server"), value: kind },
         [["url", t("Address")], ["command", t("Command")], ["import", t("Import from other apps")]].map(([id, label2]) => (0, import_react40.createElement)("button", { key: id, type: "button", "aria-pressed": kind === id, disabled: readOnly, onClick: () => {
@@ -24742,7 +24756,7 @@ function AddMenu({ actions: actions6, run: run2, initialKind = null, onCancel = 
               void run2(submit(), reset).finally(() => setBusy(false));
             }
           },
-          kind === "import" ? t("Import {count}", { count: picked.length }) : t("Add")
+          kind === "import" ? t("Import {count}", { count: picked.length }) : t(existing ? "Update and clear access" : "Add")
         )
       )
     )
@@ -44043,6 +44057,7 @@ function ConnectorsPage({ catalog: catalog2, actions: actions6, readOnly, detail
   const [query, setQuery] = (0, import_react100.useState)("");
   const [category, setCategory] = (0, import_react100.useState)("");
   const [view, setView] = (0, import_react100.useState)(null);
+  const [editing, setEditing] = (0, import_react100.useState)(false);
   const [error, setError] = (0, import_react100.useState)(null);
   const signInPlaces = (0, import_react100.useRef)({});
   const rootRef = (0, import_react100.useRef)(null);
@@ -44074,7 +44089,7 @@ function ConnectorsPage({ catalog: catalog2, actions: actions6, readOnly, detail
     setError(null);
     onDone?.(value);
   }, (failure) => setError(failure?.message ?? String(failure)));
-  const apps = catalog2.map((app) => app.id === "mail" ? { ...app, name: t("Mailbox"), category: "work" } : app);
+  const apps = catalog2.map((app) => app.id === "mail" ? { ...app, name: t("Mailbox"), category: "work" } : app.id === "amap" ? { ...app, name: t("Amap") } : app);
   const connected = apps.filter((app) => app.state !== "off" || app.pending);
   const open = (id, initialError = null) => enterView({ app: id, ...typeof initialError === "string" && initialError !== "" ? { initialError } : {} });
   const back = () => {
@@ -44084,10 +44099,33 @@ function ConnectorsPage({ catalog: catalog2, actions: actions6, readOnly, detail
   };
   const banner = error ? (0, import_react100.createElement)("div", { className: "bt-connector-error bt-connector-banner", role: "alert" }, hostText(error)) : null;
   const shown = view?.app ? apps.find((app) => app.id === view.app) : null;
+  if (shown?.custom && editing && !readOnly) {
+    const cancel = () => {
+      setEditing(false);
+      setError(null);
+    };
+    return (0, import_react100.createElement)(
+      Subview,
+      { title: shown.name, onBack: cancel, rootRef },
+      banner,
+      (0, import_react100.createElement)("div", { className: "bt-set-card bt-connectors-card" }, (0, import_react100.createElement)(AddMenu, {
+        actions: actions6,
+        run: run2,
+        existing: shown,
+        initialKind: shown.environmentId ? "command" : "url",
+        onCancel: cancel
+      }))
+    );
+  }
   if (shown) {
     return (0, import_react100.createElement)(
       Subview,
       { title: shown.name, onBack: back, rootRef },
+      shown.custom && !readOnly && !shown.loginId ? (0, import_react100.createElement)("button", {
+        type: "button",
+        className: "bt-soft",
+        onClick: () => setEditing(true)
+      }, t("Edit server")) : null,
       detail(shown, (0, import_react100.createElement)(
         "div",
         { className: "bt-set-card bt-connectors-card bt-app-detail" },
@@ -44403,7 +44441,11 @@ function ServiceAccess({ item, actions: actions6, readOnly, call: call2 }) {
       const parent = grants2.find((grant) => grant.workspaceId === workspaceId && !grant.sourceId && !grant.workItemId && !grant.environmentId);
       const value = selected ? (selected.ask ? "ask-" : "") + selected.access : "";
       const change2 = (next) => {
-        const retained = grants2.filter((grant) => grant !== selected && (grant.workspaceId !== workspaceId || sourceId && grant.sourceId !== sourceId || next && (!grant.workItemId || grant.sourceId !== sourceId)));
+        const retained = grants2.filter((grant) => {
+          if (grant.workspaceId !== workspaceId || sourceId && grant.sourceId !== sourceId) return true;
+          if (!next || grant === selected || grant.workItemId) return false;
+          return true;
+        });
         if (next) retained.push({ workspaceId, ...sourceId && { sourceId }, access: next.endsWith("write") ? "write" : "read", ask: next.startsWith("ask-") });
         void save(retained);
       };
@@ -44487,6 +44529,7 @@ function ServiceCatalog({ catalog: catalog2, call: call2, readOnly, reload, open
     connectorImportScan: () => invoke("scan"),
     connectorImport: (items) => invoke("import", void 0, { items }),
     connectorAdd: (settings) => invoke("add", void 0, { settings }),
+    connectorEdit: (id, settings) => invoke("edit", id, { settings }),
     connectorGrant: (id, grants2) => invoke("grant", id, { grants: grants2 }),
     workspaces: (signal) => call2("workspace-list", {}, signal)
   };

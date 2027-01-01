@@ -480,7 +480,11 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
   else if (isDualSetup) actionsNode = on ? button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id))) : null
   else if (connector.state === 'needs-sign-in') actionsNode = [button(t('Sign in again'), signIn), button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
   else if (connector.state === 'error') actionsNode = [button(t('Try again'), connector.auth?.kind === 'cli' ? signIn : () => void run(actions.connectorRetry(connector.id))), button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
-  else if (on) actionsNode = button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))
+  else if (on) actionsNode = [
+    connector.auth.kind === 'key' ? h('button', { key: 'key', type: 'button', className: 'bt-connector-link', disabled: locked,
+      onClick: () => setForm('token') }, t('Replace key')) : null,
+    button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id))),
+  ]
   else {
     actionsNode = [
       connector.auth?.kind === 'oauth' && connector.auth.token === true && connector.auth.client?.id
@@ -509,14 +513,14 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
 
 
 // Your own MCP servers: an address, a command, or ones found in other apps.
-export function AddMenu({ actions, run, initialKind = null, onCancel = null, readOnly = false }) {
+export function AddMenu({ actions, run, initialKind = null, onCancel = null, readOnly = false, existing }) {
   const [kind, setKind] = useState(initialKind)
-  const [name, setName] = useState('')
-  const [url, setUrl] = useState('')
-  const [oauth, setOauth] = useState(false)
+  const [name, setName] = useState(existing?.name ?? '')
+  const [url, setUrl] = useState(existing?.url ?? '')
+  const [oauth, setOauth] = useState(existing?.auth.kind === 'oauth')
   const [command, setCommand] = useState('')
   const [args, setArgs] = useState('')
-  const [environmentId, setEnvironment] = useState('')
+  const [environmentId, setEnvironment] = useState(existing?.environmentId ?? '')
   const [directories, setDirectories] = useState([])
   const [variables, setVariables] = useState('')
   const [header, setHeader] = useState('')
@@ -569,9 +573,10 @@ export function AddMenu({ actions, run, initialKind = null, onCancel = null, rea
       if (variables.trim()) values = JSON.parse(variables)
       if (kind === 'command' && args.trim()) argv = JSON.parse(args)
     } catch { throw new Error(t('Check the JSON format.')) }
-    if (kind === 'command') return actions.connectorAdd({ name: name.trim(), command: command.trim(), args: argv, env: values, environmentId })
+    const save = settings => existing ? actions.connectorEdit(existing.id, settings) : actions.connectorAdd(settings)
+    if (kind === 'command') return save({ name: name.trim(), command: command.trim(), args: argv, env: values, environmentId })
     if (header.trim()) values = { ...values, [header.trim()]: prefix + credential }
-    return actions.connectorAdd({ name: name.trim(), url: url.trim(), oauth, headers: values })
+    return save({ name: name.trim(), url: url.trim(), oauth, headers: values })
   }
   return h('div', { ref: row, className: 'bt-connector', 'data-state': 'off' },
     h('div', { className: 'bt-connector-head' },
@@ -581,7 +586,8 @@ export function AddMenu({ actions, run, initialKind = null, onCancel = null, rea
         h('span', { className: 'bt-connector-status' }, t('An address, a command, or one from Claude Desktop, Cursor, or VS Code'))),
       kind === null ? h('span', { className: 'bt-connector-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) choose('url') } }, t('Add'))) : null),
     kind === null ? null : h('div', { className: 'bt-connector-form' },
-      h(Segmented, { label: t('Kind of server'), value: kind },
+      existing ? h('p', { className: 'bt-connector-wait' }, t('Enter credentials again. Saving clears previous grants.'))
+        : h(Segmented, { label: t('Kind of server'), value: kind },
         [['url', t('Address')], ['command', t('Command')], ['import', t('Import from other apps')]].map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': kind === id, disabled: readOnly, onClick: () => { if (!readOnly) choose(id) } }, label))),
       kind === 'import'
         ? (found === null ? h('span', { className: 'bt-set-hint' }, t('Scanning…'))
@@ -617,7 +623,7 @@ export function AddMenu({ actions, run, initialKind = null, onCancel = null, rea
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: reset }, t('Cancel')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly || !ready || local && !environmentId,
           onClick: () => { setBusy(true); void run(submit(), reset).finally(() => setBusy(false)) } },
-        kind === 'import' ? t('Import {count}', { count: picked.length }) : t('Add')))))
+        kind === 'import' ? t('Import {count}', { count: picked.length }) : t(existing ? 'Update and clear access' : 'Add')))))
 }
 
 export const CONNECTOR_CSS = `

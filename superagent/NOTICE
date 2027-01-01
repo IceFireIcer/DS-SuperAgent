@@ -47,7 +47,8 @@ Apache License, Version 2.0 (see LICENSE)
   - ds-bot/src/client/ settings, providers-page.js, model-editor.js, icons,
     retry-editor.js, chatgpt-settings.js, xai-plan-settings.js, im-page.js,
     connectors-page.js, connectors.js, connector-marks.js, ui/deep-view.js,
-    open-window.js, translations and styles, plus ds-bot/src/shared/lru.js.
+    ui/deep-view-blocks.js, open-window.js, translations and styles, plus
+    ds-bot/src/shared/lru.js.
 
 Simple Icons (https://simpleicons.org)
 CC0 1.0 Universal, the Simple Icons contributors

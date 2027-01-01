@@ -29,10 +29,11 @@ interface Request extends Fields {
   replyTo?: string
   askedAt: number
 }
-interface Rule { id: string; account: string; scope: string; revision: number; allowedRecipients: string[]; direct: boolean }
+export interface Rule { id: string; account: string; scope: string; revision: number; allowedRecipients: string[]; direct: boolean }
 interface State { pending: Request[]; rules: Rule[] }
 const kind = 'product-connectors-state'
 const key = 'mail-work'
+const approvalLifetime = 5 * 60_000
 const hash = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex')
 const invalid = () => new CoreError('INVALID_INPUT', 'Check the message, addresses and attachments.')
 const stale = () => new CoreError('MAILBOX_MESSAGE_STALE', 'This mail request is no longer current.')
@@ -73,7 +74,7 @@ function updateRule(state: State, request: Request, mode: unknown) {
 }
 
 function validate(tool: MailTool, args: Record<string, unknown>, account: MailboxAccount) {
-  const uid = args.uid ?? args.reply_to
+  const uid = tool === 'mail_send' ? args.reply_to : args.uid
   if (uid !== undefined || tool === 'mail_read' || tool === 'mail_update') {
     const pattern = account.auth === 'google' ? /^[a-zA-Z0-9_-]{1,128}$/u : /^\d{1,20}:[1-9]\d{0,9}$/u
     if (typeof uid !== 'string' || !pattern.test(uid)) throw invalid()
@@ -215,12 +216,13 @@ export class WorkerMail {
       })
       if (!replyTo || !/^<[^<>\s]+@[^<>\s]+>$/u.test(replyTo)) throw stale()
     }
-    const id = 'mail-' + hash([work, account.id, account.revision, fieldsToSend, names, replyTo ?? null])
+    const id = 'mail-' + hash([work, account.id, account.revision, fieldsToSend, files.map(describe), replyTo ?? null])
     const result = await this.transaction(async tx => {
       await this.check(tx, work, account.id, account.revision, true)
       const prior = await tx.get<{ status: string }>('product-mailbox-reply', id)
       if (prior) return prior.status
       const state = await read(tx)
+      state.pending = state.pending.filter(item => item.askedAt + approvalLifetime > Date.now())
       if (state.pending.some(item => item.id === id)) return 'pending'
       if (state.pending.length >= 20) throw new CoreError('MAILBOX_LIMIT', 'Finish another mail request first.')
       const scope = await this.services.scopeIn(tx, work)
@@ -233,14 +235,17 @@ export class WorkerMail {
     if (result === 'direct') return (await this.answer(id, 'auto', undefined, undefined, signal)).status
     if (result !== 'pending') return result
     if (this.waiting.has(id)) return 'A copy of this message is waiting for confirmation in Main.'
-    const active = AbortSignal.any([signal, this.shutdown.signal, AbortSignal.timeout(5 * 60_000)])
+    const active = AbortSignal.any([signal, this.shutdown.signal, AbortSignal.timeout(approvalLifetime)])
     return new Promise<string>(resolve => {
       const finish = (status: string) => {
         this.waiting.delete(id)
         active.removeEventListener('abort', stop)
         resolve(status)
       }
-      const stop = () => finish('Delivery has not been confirmed. Check Main before retrying.')
+      const stop = () => {
+        finish('Delivery has not been confirmed. Check Sent mail before retrying.')
+        if (!this.shutdown.signal.aborted) void this.answer(id, 'discard', undefined, undefined).catch(() => {})
+      }
       this.waiting.set(id, finish)
       active.addEventListener('abort', stop, { once: true })
       if (active.aborted) stop()
@@ -254,7 +259,7 @@ export class WorkerMail {
       const state = await read(tx)
       const items = []
       for (const row of state.pending) {
-        if (!workIds.has(row.work.workItemId)) continue
+        if (row.askedAt + approvalLifetime <= Date.now() || !workIds.has(row.work.workItemId)) continue
         try { await this.check(tx, row.work, row.account, row.revision, true) }
         catch { continue }
         const { id, from, to, cc, bcc, subject, body, attachmentDetails } = row
@@ -275,6 +280,7 @@ export class WorkerMail {
         await save(tx, state)
         return null
       }
+      if (request.askedAt + approvalLifetime <= Date.now()) throw stale()
       const account = await this.check(tx, request.work, request.account, request.revision, true)
       if (choice === 'auto' && !direct(findRule(state, request), request)) throw denied()
       return { request, account, ruleVersion: hash(findRule(state, request) ?? null) }
@@ -287,6 +293,7 @@ export class WorkerMail {
     const edited = choice === 'auto' ? request : strictFields(value, ['from', 'subject', 'to', 'cc', 'bcc', 'body', 'attachments'])
     if (edited.from !== request.from || choice !== 'auto' && !['no-draft', 'allow-recipient', 'require-approval'].includes(String(mode))) throw invalid()
     const snapshot = { ...request, ...fields(edited as Record<string, unknown>), attachments: namesOf(edited.attachments) }
+    if (snapshot.attachments.some(name => !request.attachments.includes(name))) throw stale()
     const attachments = await resolveAttachments(snapshot.attachments.length ? this.directory(request.work, 'read') : undefined,
       snapshot.attachments, signal).catch(() => { throw invalid() })
     for (const attachment of attachments) {
@@ -301,7 +308,8 @@ export class WorkerMail {
         await this.transaction(async tx => {
           await this.check(tx, request.work, request.account, request.revision, true)
           const state = await read(tx)
-          if (!state.pending.some(row => row.id === id) || await tx.get('product-mailbox-reply', id)) throw stale()
+          if (!state.pending.some(row => row.id === id && row.askedAt === request.askedAt && row.askedAt + approvalLifetime > Date.now())
+            || await tx.get('product-mailbox-reply', id)) throw stale()
           if (choice === 'auto' && !direct(findRule(state, snapshot), snapshot)) throw denied()
           signal.throwIfAborted()
           state.pending = state.pending.filter(row => row.id !== id)

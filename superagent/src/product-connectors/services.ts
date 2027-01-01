@@ -19,7 +19,7 @@ import { inputId, revision, strictFields, textValue } from './protocol.js'
 
 type Access = 'read' | 'write'
 interface Scope { workspaceId: string; sourceId?: string; environmentId: string }
-interface Grant { workspaceId: string; sourceId?: string; environmentId?: string; workItemId?: string; access: Access; ask?: boolean }
+export interface Grant { workspaceId: string; sourceId?: string; environmentId?: string; workItemId?: string; access: Access; ask?: boolean }
 interface Service {
   id: string
   revision: number
@@ -215,6 +215,7 @@ export class ConnectorServices {
           ...(state === 'error' && { error: 'Check the server address and credentials.' }),
           ...(row.custom && { custom: true }), ...this.logins.view(id, remote),
           ...(remote ? {} : { account: row.account, grants: row.grants, readOnly: row.readOnly ?? false,
+            ...(row.custom?.url && { url: row.custom.url }),
             ...(row.custom?.environmentId && { environmentId: row.custom.environmentId }) }) }
       }))
     })
@@ -435,12 +436,14 @@ export class ConnectorServices {
     }
   }
 
-  private async add(settings: Record<string, unknown>, commandId: string, fingerprint: string) {
+  private async saveCustom(settings: Record<string, unknown>, commandId: string, fingerprint: string, previous?: Service) {
     const name = textValue(settings.name, 'the connector name', 96)
     if (credentialLike(name)) throw invalid()
     const rows = await this.read(allIn)
-    if (entries(rows).some(entry => entry.name.toLowerCase() === name.toLowerCase())) throw new CoreError('INVALID_INPUT', 'Choose a different connector name.')
-    const id = customId(name, new Set(rows.map(row => row.id)))
+    if (entries(rows).some(entry => entry.id !== previous?.id && entry.name.toLowerCase() === name.toLowerCase())) {
+      throw new CoreError('INVALID_INPUT', 'Choose a different connector name.')
+    }
+    const id = previous?.id ?? customId(name, new Set(rows.map(row => row.id)))
     let custom: NonNullable<Service['custom']>
     let secrets: Secrets
     if (typeof settings.url === 'string') {
@@ -463,9 +466,11 @@ export class ConnectorServices {
       custom = { name, environmentId }
       secrets = { command, args, env: keyValues(settings.env, false) }
     }
-    const row: Service = { ...empty(id), custom }
+    // Edits never carry credentials or grants from the old endpoint to a new target.
+    const row: Service = { ...empty(id), revision: previous?.revision ?? 0, custom, readOnly: previous?.readOnly ?? false }
     const entry = entries([row]).find(candidate => candidate.id === id)!
     if (!this.vault && (Object.keys(secrets).length || custom.oauth)) throw unavailable()
+    if (previous) await this.logins.forget(id)
     const next = custom.oauth ? row : await this.probe(entry, row, secrets)
     await this.save(next, commandId, fingerprint, secrets)
   }
@@ -496,7 +501,7 @@ export class ConnectorServices {
       if (await this.read(tx => tx.get('connector-service-command', key))) continue
       if (!match || this.preview.get(previewId) !== digest([source, match.settings])) { skipped.push(name); continue }
       try {
-        await this.add({ ...match.settings, ...(match.kind === 'Command' && { environmentId }) }, key, digest(item))
+        await this.saveCustom({ ...match.settings, ...(match.kind === 'Command' && { environmentId }) }, key, digest(item))
         this.preview.delete(previewId)
       } catch { skipped.push(name) }
     }
@@ -517,7 +522,7 @@ export class ConnectorServices {
       'environmentId', 'clientId', 'clientSecret', 'input', 'readOnly', 'repositoryAccess'])
     if (action === 'import') return this.importSelected(payload.items, commandId)
     if (action === 'add') {
-      await this.add(settings, commandId, fingerprint)
+      await this.saveCustom(settings, commandId, fingerprint)
       return { saved: true }
     }
     const id = inputId(payload.id, 'id')
@@ -528,9 +533,12 @@ export class ConnectorServices {
     if (revision(payload.expectedRevision) !== row.revision) throw changed()
     if (action === 'grant') {
       const grants = grantsOf(payload.grants)
+      if (grants.some(grant => grant.workItemId && !row.grants.some(existing => digest(existing) === digest(grant)))) throw denied()
       await this.save({ ...row, grants }, commandId, fingerprint)
     } else if (this.native.has(id) || id === 'mail' || id === 'x') throw invalid()
-    else if (action === 'set') {
+    else if (action === 'edit' && row.custom) {
+      await this.saveCustom(settings, commandId, fingerprint, row)
+    } else if (action === 'set') {
       if (typeof settings.readOnly !== 'boolean') throw invalid()
       await this.save({ ...row, readOnly: settings.readOnly }, commandId, fingerprint)
     } else if (action === 'disconnect') {

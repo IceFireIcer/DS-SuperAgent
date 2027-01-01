@@ -53,8 +53,11 @@ function ServiceAccess({ item, actions, readOnly, call }) {
       const parent = grants.find(grant => grant.workspaceId === workspaceId && !grant.sourceId && !grant.workItemId && !grant.environmentId)
       const value = selected ? (selected.ask ? 'ask-' : '') + selected.access : ''
       const change = next => {
-        const retained = grants.filter(grant => grant !== selected && (grant.workspaceId !== workspaceId ||
-          sourceId && grant.sourceId !== sourceId || next && (!grant.workItemId || grant.sourceId !== sourceId)))
+        const retained = grants.filter(grant => {
+          if (grant.workspaceId !== workspaceId || sourceId && grant.sourceId !== sourceId) return true
+          if (!next || grant === selected || grant.workItemId) return false
+          return true
+        })
         if (next) retained.push({ workspaceId, ...(sourceId && { sourceId }), access: next.endsWith('write') ? 'write' : 'read', ask: next.startsWith('ask-') })
         void save(retained)
       }
@@ -109,6 +112,7 @@ export function ServiceCatalog({ catalog, call, readOnly, reload, openMail }) {
     connectorImportScan: () => invoke('scan'),
     connectorImport: items => invoke('import', undefined, { items }),
     connectorAdd: settings => invoke('add', undefined, { settings }),
+    connectorEdit: (id, settings) => invoke('edit', id, { settings }),
     connectorGrant: (id, grants) => invoke('grant', id, { grants }),
     workspaces: signal => call('workspace-list', {}, signal),
   }

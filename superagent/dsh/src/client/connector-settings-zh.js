@@ -1,4 +1,6 @@
 export const CONNECTOR_ZH = {
+  'Enter credentials again. Saving clears previous grants.': '请重新输入凭据，保存后将清除原有授权。',
+  'Replace key': '更换密钥',
   'Install Grok CLI': '安装 Grok CLI',
   'Downloading Grok CLI…': '正在下载 Grok CLI…',
   'Downloading Grok CLI… {percent}%': '正在下载 Grok CLI… {percent}%',
@@ -277,6 +279,8 @@ export const CONNECTOR_ZH = {
 }
 
 export const CONNECTOR_ZH_TW = {
+  'Enter credentials again. Saving clears previous grants.': '請重新輸入憑證，儲存後將清除原有授權。',
+  'Replace key': '更換金鑰',
   'Install Grok CLI': '安裝 Grok CLI',
   'Downloading Grok CLI…': '正在下載 Grok CLI…',
   'Downloading Grok CLI… {percent}%': '正在下載 Grok CLI… {percent}%',
