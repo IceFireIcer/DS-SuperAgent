@@ -148,7 +148,7 @@ test('product shell keeps work navigation and settings in separate slots with sh
 
     const footer = document.querySelector('.bt-product-footer')
     assert.ok(!nav.contains(footer))
-    assert.deepEqual([...footer.querySelectorAll('button')].map(item => item.getAttribute('aria-label')), ['Settings', 'Connectors'])
+    assert.deepEqual([...footer.querySelectorAll('button')].map(item => item.getAttribute('aria-label')), ['Settings', 'Connectors', 'IM', 'Providers'])
     assert.deepEqual([...nav.querySelectorAll('.bt-sidebar-tools button')].map(item => item.getAttribute('aria-label') ?? item.textContent),
       ['Work directory', 'New conversation', 'Search'])
     const sidebarNew = nav.querySelector('.bt-sidebar-new')
@@ -203,7 +203,7 @@ test('product shell keeps work navigation and settings in separate slots with sh
     await show(false)
     assert.equal(nav.querySelector('[role=separator]'), null)
     assert.equal(document.querySelector('.bt-sidebar-roles').scrollTop, 0)
-    for (const [label, page] of [['Settings', 'overview'], ['Connectors', 'connectors']]) {
+    for (const [label, page] of [['Settings', 'overview'], ['Connectors', 'connectors'], ['IM', 'im'], ['Providers', 'providers']]) {
       const target = button(label)
       assert.ok(target.title.includes(label))
       await act(async () => target.click())
@@ -223,7 +223,7 @@ test('product shell keeps work navigation and settings in separate slots with sh
     assert.equal(account.getAttribute('aria-expanded'), 'true')
     const menu = document.getElementById(account.getAttribute('aria-controls'))
     const menuItems = [...menu.querySelectorAll('[role=menuitem]')]
-    assert.deepEqual(menuItems.map(item => item.textContent), ['Usage', 'Models and API keys', 'Connectors', 'Automation tasks', 'Settings'])
+    assert.deepEqual(menuItems.map(item => item.textContent), ['Usage', 'Models and API keys', 'Connectors', 'IM', 'Automation tasks', 'Settings'])
     assert.equal(document.activeElement, menuItems[0])
     await act(async () => key(menuItems[0], 'ArrowDown'))
     assert.equal(document.activeElement, menuItems[1])
@@ -231,7 +231,7 @@ test('product shell keeps work navigation and settings in separate slots with sh
     assert.equal(account.getAttribute('aria-expanded'), 'false')
     assert.equal(document.activeElement, account)
     await act(async () => account.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
-    await act(async () => document.getElementById(account.getAttribute('aria-controls')).querySelectorAll('[role=menuitem]')[3].click())
+    await act(async () => document.getElementById(account.getAttribute('aria-controls')).querySelectorAll('[role=menuitem]')[4].click())
     assert.deepEqual(opened.at(-1), { page: 'scheduled-tasks', trigger: account })
     await act(async () => button('Connectors').click())
     assert.deepEqual(opened.at(-1), { page: 'connectors', trigger: button('Connectors') })

@@ -14,7 +14,9 @@ function assertFocused(document, expected) {
 }
 
 test('settings shortcuts select their destination and return focus to their launcher', async context => {
-  const { act, click, document, findButton, key } = await mountProduct(context, { remotes })
+  const { act, click, document, fill, findButton, key } = await mountProduct(context, { remotes,
+    responses: { 'im-accounts': () => ({ accounts: [] }) } })
+  await fill(document.querySelector('#main-message'), 'Draft before opening settings')
   const openAndClose = async (open, launcher, group, id) => {
     await click(open)
     const dialog = document.querySelector('.bt-superagent-settings')
@@ -33,13 +35,19 @@ test('settings shortcuts select their destination and return focus to their laun
     assert.ok(document.querySelector('.bt-superagent-settings') === null)
     const restored = launcher.isConnected ? launcher : findButton(launcher.textContent)
     assertFocused(document, restored)
+    assert.equal(document.querySelector('#main-message').value, 'Draft before opening settings')
   }
   const settings = findButton('Settings')
   await openAndClose(settings, settings, 'General and account', 'overview')
-  const account = findButton('Settings', document.querySelector('.bt-product-footer'))
+  const footer = document.querySelector('.bt-product-footer')
+  const account = findButton('Settings', footer)
+  for (const [label, group, part] of [['Providers', 'Models', 'providers'], ['Connectors', 'Connect', 'connectors'], ['IM', 'Connect', 'im']]) {
+    const launcher = findButton(label, footer)
+    await openAndClose(launcher, launcher, group, part)
+  }
   for (const [label, group, part] of [
     ['Automation tasks', 'Automation and supervision', 'scheduled-tasks'], ['Usage', 'Usage and budgets', 'usage-overview'],
-    ['Models and API keys', 'Models and providers', 'providers'], ['Connectors', 'Connections and messaging', 'connectors'],
+    ['Models and API keys', 'Models', 'providers'], ['Connectors', 'Connect', 'connectors'], ['IM', 'Connect', 'im'],
   ]) {
     await key(account, 'ContextMenu')
     const menu = document.querySelector('[role=menu]')
@@ -47,7 +55,7 @@ test('settings shortcuts select their destination and return focus to their laun
   }
   await click(findButton('Set up a model'))
   const guide = findButton('Open Models settings')
-  await openAndClose(guide, guide, 'Models and providers', 'providers')
+  await openAndClose(guide, guide, 'Models', 'providers')
 })
 
 test('settings search reaches the saved folder, role model and tool approval in the product', async context => {

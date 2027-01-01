@@ -77,7 +77,7 @@ export async function startWechatLogin(transport: ImTransport, parent: AbortSign
             const token = required(status.bot_token)
             const botId = required(status.ilink_bot_id)
             const baseUrl = wechatOrigin(status.baseurl || statusOrigin)
-            return { token, botId, baseUrl }
+            return { token, botId, baseUrl, ...(status.ilink_user_id ? { owner: required(status.ilink_user_id) } : {}) }
           }
           if (state === 'expired') { challenge.state = 'expired'; return }
           if (state === 'verify_code_blocked' || state === 'binded_redirect') { challenge.state = 'failed'; return }

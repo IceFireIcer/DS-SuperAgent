@@ -123,6 +123,8 @@ test('search matches the task in either language and prioritizes exact matches o
     ['模型與 API 金鑰', 'providers'], ['模型与 API Key', 'providers'], ['自動化任務', 'scheduled-tasks'],
     ['打开角色设置', 'roles'], ['選擇模型', 'roles'], ['Choose a model', 'roles'], ['連接 Host', 'remote-clients'],
     ['配置模型', 'providers'], ['開啟模型設定', 'providers'], ['Open Models settings', 'providers'],
+    ['ChatGPT Plan', 'providers'], ['SpaceXSI', 'providers'], ['模型与供应商', 'providers'], ['连接与消息', 'connectors'],
+    ['Notion', 'connectors'], ['高德地图', 'connectors'], ['Telegram', 'im'], ['飞书 IM', 'im'], ['企业微信', 'im'],
   ]) assert.equal(searchSettings(query)[0]?.id, id, query)
   assert.deepEqual(searchSettings('  --__ '), [])
   assert.deepEqual(searchSettings('工具授权', entry => entry.id !== 'capabilities'), [])
@@ -147,7 +149,7 @@ test('a Traditional Chinese shortcut opens the translated entry and Back restore
       for (const { id, label } of SETTINGS_GROUPS) assert.equal(document.querySelector(`[data-group="${id}"]`).title, tw[label])
       await clickLabel(tw.Search, '.bt-settings-rail')
       await search(tw['Models and API keys'])
-      assert.equal(document.querySelector('[aria-selected=true]').textContent, `${tw['Models and providers']} › ${tw.Providers}`)
+      assert.equal(document.querySelector('[aria-selected=true]').textContent, `${tw['Models']} › ${tw.Providers}`)
       await keyDown(document.activeElement, 'Enter')
       assert.equal(document.activeElement.dataset.part, 'providers')
       await clickLabel(tw['Back to workbench'])
@@ -185,14 +187,14 @@ test('the workspace exposes eleven groups and restores scroll for each active se
   const dialog = document.querySelector('.bt-superagent-settings')
   assert.equal(dialog.querySelector('h2').textContent, 'General and account')
   assert.deepEqual([...dialog.querySelectorAll('.bt-settings-nav .bt-settings-item')].map(node => node.title),
-    ['General and account', 'Models and providers', 'Roles', 'Skills and tools', 'Workspaces and devices',
-      'Connections and messaging', 'Automation and supervision', 'Memory and context', 'Permissions and privacy',
+    ['General and account', 'Models', 'Roles', 'Skills and tools', 'Workspaces and devices',
+      'Connect', 'Automation and supervision', 'Memory and context', 'Permissions and privacy',
       'Usage and budgets', 'Advanced and about'])
   assert.equal(dialog.querySelector('[aria-current=page] .bt-settings-label').textContent, 'General and account')
   assert.ok(dialog.querySelector('.bt-ov-page'))
 
-  await clickNav('Models and providers')
-  assert.equal(dialog.querySelector('h2').textContent, 'Models and providers')
+  await clickNav('Models')
+  assert.equal(dialog.querySelector('h2').textContent, 'Models')
   assert.deepEqual([...dialog.querySelectorAll('.bt-anchor')].map(node => node.textContent), ['Providers', 'Auxiliary models'])
   assert.ok(dialog.querySelector('[data-section=providers]'))
   assert.equal(dialog.querySelector('[data-section=auxiliary-models]'), null)
@@ -279,7 +281,7 @@ test('search is a command palette and opens a group part directly', async () => 
     .find(item => /Connectors|连接器/u.test(item.textContent))
   assert.ok(hit, 'connector search result is present')
   await act(async () => hit.click())
-  assert.equal(dialog.querySelector('h2').textContent, 'Connections and messaging')
+  assert.equal(dialog.querySelector('h2').textContent, 'Connect')
   assert.equal(dialog.querySelector('.bt-anchor[aria-current=location]').textContent, 'Connectors')
   assert.equal(document.activeElement, dialog.querySelector('[data-part=connectors]'))
   assert.equal(document.querySelector('.bt-set-palette'), null)

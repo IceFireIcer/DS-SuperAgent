@@ -18,6 +18,7 @@ import { createMainInput, idleMainInput, mainInputError, mainInputKey, mainInput
 import { clearInputRecovery } from './main-input-recovery.js'
 import { MAIN_CELL_CSS, installMainCells } from './main-cells.js'
 import { createQuestionEdits, MainQuestion, MAIN_QUESTION_CSS, questionVersion } from './main-question.js'
+import { MailConfirmations } from './mail-settings.js'
 import { plainSpeech } from './product-speech.js'
 import { createMainVoice, MAIN_VOICE_CSS } from './main-voice.js'
 import { readProductArtifact, readProductAttachment } from './product-attachments.js'
@@ -62,8 +63,8 @@ import { ProductPhoneConnectorSettings, ProductOperationPolicySettings, ProductC
   ProductCredentialResourceSettings } from './product-connector-settings.js'
 import { CapabilitySettings, CAPABILITY_SETTINGS_CSS } from './capability-settings.js'
 import { AuxiliaryModelSettings } from './auxiliary-models.js'
-import { ConnectorSettings } from './connector-settings.js'
-import { ProductImSettings } from './im-settings.js'
+import { ConnectorSettings, CONNECTOR_SETTINGS_CSS } from './connector-settings.js'
+import { ProductImSettings, IM_CSS } from './im-settings.js'
 import { ProductComputerSettings, PRODUCT_COMPUTER_CSS } from './product-computer-settings.js'
 import { RuntimeHealth, healthIndicator, RUNTIME_HEALTH_CSS } from './runtime-health.js'
 import { DashboardReturn } from './dashboard.js'
@@ -389,6 +390,7 @@ export function applyProduct(ctx) {
     const epoch = conversationEpoch
     return h(MainQuestion, { key: JSON.stringify([epoch, control.workItemId, control.ticketId, questionVersion(control)]),
       state: { ...state, conversationId }, control, goal, expanded, edits: questionEdits, call: productCall, redact: redactObservationText,
+      openConnectors: trigger => shellActions.openSettings('connectors', { trigger }),
       onFailure: error => !stopped && epoch === conversationEpoch && clearRevokedRead(error),
       onSettled: async () => {
         if (stopped || epoch !== conversationEpoch) return
@@ -401,10 +403,14 @@ export function applyProduct(ctx) {
 
   function MainQuestions({ state }) {
     const works = state.works.filter(work => work.control?.attention)
-    if (!works.length) return null
+    const mail = state.binding && !state.connection?.connected && !state.binding.readOnly && state.works.length
+      ? h(MailConfirmations, { key: JSON.stringify([state.binding.instanceId, state.conversationId]), instanceId: state.binding.instanceId,
+        works: state.works, call: productCall, openConnectors: () => shellActions.openSettings('connectors') }) : null
+    if (!works.length) return mail
     const first = works.find(work => work.control.attention.status === 'waiting' && work.control.permissions?.canAnswer)
       ?? works.find(work => work.control.attention.status === 'waiting')
     return h('section', { className: 'bt-main-questions', 'aria-label': t('Work questions') },
+      mail,
       works.map(work => renderWorkQuestion(state, work.control, work.brief.goal,
         work === first || work.control.attention.status === 'answered' && Boolean(work.control.attention.answerView))))
   }
@@ -1520,8 +1526,7 @@ export function applyProduct(ctx) {
         chooseModel: ref => chooseMainModel(state.binding, state.modelSelection, ref),
         refreshModels: () => refreshModelSettings(state.binding), focusMain: focusMainInput,
         signIn: canSignIn() ? openSignIn : undefined,
-        openModels: event => shellActions.openSettings('models', { trigger: event.currentTarget }),
-        openCustomModels: hasNativeSettings('models') ? openCustomModels : undefined,
+        openModels: event => shellActions.openSettings('providers', { trigger: event.currentTarget }),
         openRoles: event => shellActions.openSettings('roles', { trigger: event.currentTarget, modelGuide: true }) })
     } else if (showModelSetup && state.modelSettingsError) {
       modelChoice = h('div', { className: 'bt-superagent-model-dock' },
@@ -2162,13 +2167,15 @@ export function applyProduct(ctx) {
           directories: viewState.directoryOptions.directories, defaultDirectory: viewState.directoryOptions.default }) : null),
       'remote-clients': h(Fragment, null, h(DeviceSettings, deviceProps), remote ? null : h(ClientSettings, { binding })),
       connectors: h(ConnectorSettings, { ...pageProps, key: scope, scopeKey: scope, scope: { role: 'main' } }),
-      im: h(ProductImSettings, pageProps),
+      im: h(ProductImSettings, { ...pageProps, scopeKey: scope }),
+      providers: h(ProviderSettingsPage, { key: scope, instanceId: binding.instanceId, call: productCall, readOnly: true }),
       capabilities: h(CapabilitySettings, { ...pageProps, works: viewState.boardItems,
         environments: viewState.directoryOptions?.execution?.environments }),
     }
     const sections = Object.fromEntries(Object.entries(sharedPages).map(([id, content]) =>
       [id, { render: () => content, renderReadOnly: () => content }]))
-    const useNativeModels = !remote && viewState.nativeModelsOpen && renderSlot && hasNativeSettings('models')
+    const nativeModels = !remote && renderSlot && hasNativeSettings('models')
+    const useNativeModels = nativeModels && viewState.nativeModelsOpen
     if (!remote) {
       const localPages = {
         general: directorySettings,
@@ -2191,9 +2198,13 @@ export function applyProduct(ctx) {
       }
       for (const [id, content] of Object.entries(localPages)) sections[id] = { render: () => content }
       sections.roles = { render: ({ close }) => roles(close) }
-      sections.providers = { render: props => useNativeModels
-        ? renderSlot('settings.section', { close: props.close }, { only: 'models', fallback: providers(props) })
-        : providers(props) }
+      sections.providers = { render: props => h(Fragment, null,
+        useNativeModels ? renderSlot('settings.section', { close: props.close }, { only: 'models', fallback: providers(props) }) : providers(props),
+        nativeModels ? h('button', { type: 'button', className: 'bt-soft', onClick: event => {
+          if (!useNativeModels) return openCustomModels(event)
+          view.set(current => ({ ...current, nativeModelsOpen: false }))
+          void load({ preserve: draft !== null })
+        } }, t(useNativeModels ? 'Back to providers' : 'Open DSH model settings')) : null) }
     }
     Object.assign(sections, createAutomationSections({ ...pageProps, works: viewState.works,
       onViewWork: viewWork, openHealth: shellActions.openHealth }))
@@ -2212,7 +2223,7 @@ export function applyProduct(ctx) {
       readOnly: remote,
       roleDraft: { dirty: rolesDirty, saving: () => savingRef.current, save: () => save(false), discard: discardRoleDraft }, leaveRequest: settingsLeaveRequest,
       onNavigate: (previous, settingsPage) => {
-        view.set(current => ({ ...current, settingsPage }))
+        view.set(current => ({ ...current, settingsPage, nativeModelsOpen: false }))
         if (previous === 'roles') {
           guideLanding.current = false
           guideRoles.current = false
@@ -2353,6 +2364,7 @@ export function applyProduct(ctx) {
     let content
     if (page === 'decisions') {
       content = h(DecisionCenter, { ...common, state, edits: questionEdits, redact: redactObservationText,
+        openConnectors: trigger => shellActions.openSettings('connectors', { trigger }),
         position: state.journalPosition,
         initialKind: target.kind, focusId: target.focusId, notification: target.notification,
         visit: target.visit, onShowAll: () => openCenter('decisions'),
@@ -2540,7 +2552,7 @@ export function applyProduct(ctx) {
     view.set({ ...state, signInOpen: false })
     refreshCatalog()
   }
-  const openCustomModels = event => shellActions.openSettings('models', { nativeModels: true, trigger: event.currentTarget })
+  const openCustomModels = event => shellActions.openSettings('providers', { nativeModels: true, trigger: event.currentTarget })
 
   function SignInDialog({ renderSlot }) {
     useEffect(() => {
@@ -2553,7 +2565,7 @@ export function applyProduct(ctx) {
     return renderSlot(DEEPSEEK_SIGN_IN_SLOT, {
       complete: closeSignIn,
       useApiKey: () => {
-        shellActions.openSettings('models', { trigger: signInTrigger, initialProvider: 'deepseek-official' })
+        shellActions.openSettings('providers', { trigger: signInTrigger, initialProvider: 'deepseek-official' })
         closeSignIn()
       },
     })
@@ -3192,7 +3204,7 @@ export function applyProduct(ctx) {
   })
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get('theme')))
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component))
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + NOTIFICATION_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_CELL_CSS + MAIN_CHAT_CSS + MAIN_INPUT_CSS + WORKER_PROFILE_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + ROLE_SETTINGS_CSS + CAPABILITY_SETTINGS_CSS + AUTOMATION_SETTINGS_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + COLLABORATION_OVERVIEW_CSS + RUNTIME_HEALTH_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + WORKER_OBSERVATION_CSS + ROLE_CONTEXT_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + NOTIFICATION_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + CONNECTOR_SETTINGS_CSS + IM_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_CELL_CSS + MAIN_CHAT_CSS + MAIN_INPUT_CSS + WORKER_PROFILE_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + ROLE_SETTINGS_CSS + CAPABILITY_SETTINGS_CSS + AUTOMATION_SETTINGS_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + COLLABORATION_OVERVIEW_CSS + RUNTIME_HEALTH_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + WORKER_OBSERVATION_CSS + ROLE_CONTEXT_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
   conversationSteps.push(() => installWorkDetails(ctx, workDetails))
   if (ctx.layout?.selectPanel) conversationSteps.push(
     () => register('main', SettingsPanel, { key: panelIds.settings, children: SETTINGS_CHILDREN }),

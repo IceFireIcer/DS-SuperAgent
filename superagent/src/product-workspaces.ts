@@ -351,6 +351,14 @@ export class ProductWorkspaces {
     return location
   }
 
+  async connectorDirectoryIn(tx: AsyncTx, environmentId: string) {
+    const environment = this.environment(environmentId)
+    if (tx.instanceId !== this.instanceId || environment?.kind !== 'local' || !environment.config.permissions.includes('command')) {
+      throw new CoreError('ENVIRONMENT_DENIED', 'Choose a local directory with command permission.')
+    }
+    return (await this.checkedEnvironment(tx, environmentId)).root
+  }
+
   async assertPairingIn(tx: AsyncTx, environmentId: string, expectedPairedAt: number) {
     if (tx.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This device belongs to another Instance.')
     const environment = this.environment(environmentId)
@@ -361,6 +369,14 @@ export class ProductWorkspaces {
   }
 
   async automationIn(tx: AsyncTx, target: AutomationTarget, actorId: string): Promise<WorkspaceSnapshot> {
+    return this.localTargetIn(tx, target, actorId, true)
+  }
+
+  async chatIn(tx: AsyncTx, workspaceId: string, projectId: string | undefined, actorId: string) {
+    return this.localTargetIn(tx, { workspaceId, ...(projectId && { projectId }) }, actorId, false)
+  }
+
+  private async localTargetIn(tx: AsyncTx, target: AutomationTarget, actorId: string, automation: boolean) {
     const workspace = await automationWorkspaceIn(tx, target)
     const projectId = target.projectId ?? workspace.defaultProjectId ?? (workspace.projectIds.length === 1 ? workspace.projectIds[0] : undefined)
     const project = projectId && await tx.get<Project>('workspace-registry', projectId)
@@ -369,7 +385,9 @@ export class ProductWorkspaces {
     if (!projectId || !environmentId || !local.includes(environmentId)) {
       throw new CoreError('AUTOMATION_DIRECTORY_REQUIRED', 'Choose one authorized local project directory in this workspace.')
     }
-    return this.resolveIn(tx, { workspaceId: target.workspaceId, projectId, environmentId, target: 'local-only', automationActorId: actorId })
+    if (!automation) await this.checkAutomationDirectory(environmentId, actorId)
+    return this.resolveIn(tx, { workspaceId: target.workspaceId, projectId, environmentId, target: 'local-only',
+      ...(automation && { automationActorId: actorId }) })
   }
 
   private async checkAutomationDirectory(environmentId: string, actorId: string) {

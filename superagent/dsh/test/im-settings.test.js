@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ProductImSettings } from '../src/client/im-settings.js'
-import { chooseMenu, openMenu } from './helpers/menu-select.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 test('IM settings sign in, approve a scoped pairing and manage a local WeChat QR', async () => {
   const { window } = new JSDOM('<main></main>', { url: 'https://product.invalid/' })
@@ -21,19 +21,26 @@ test('IM settings sign in, approve a scoped pairing and manage a local WeChat QR
     .map(platform => ({ platform, state: 'disconnected', configured: false, paired: false,
       fields: platform === 'wechat' ? [] : [{ name: 'token', label: 'Bot token', secret: true }] }))
   const call = async (endpoint, payload) => {
+    if (endpoint === 'workspace-list') return { workspaces: [{ id: 'design', name: 'Design', projectIds: ['p1'] }] }
+    if (endpoint === 'main-conversations') return { items: [
+      { mainId: 'design-main', title: 'Design review' }, { mainId: 'other-main', title: 'Other project' },
+    ], organization: { placements: [{ mainId: 'design-main', projectId: 'p1' }, { mainId: 'other-main', projectId: 'p2' }] } }
     assert.equal(endpoint, 'im-accounts')
     assert.equal(payload.instanceId, 'profile')
     calls.push(payload)
     if (payload.operation === 'list') return { accounts: accounts.map(account => ({ ...account })) }
-    const account = accounts.find(view => view.platform === payload.platform)
+    const account = accounts.find(view => view.platform === payload.platform && view.accountId === payload.accountId)
     if (payload.operation === 'connect') {
-      Object.assign(account, { state: 'connected', configured: true })
+      Object.assign(account, { state: 'connected', accountId: 'telegram-one', configured: true })
     } else if (payload.operation === 'pair-start') {
-      account.pairing = { expiresAt: Date.now() + 100_000 }
+      account.pairing = { expiresAt: Date.now() + 100_000, chatType: payload.chatType }
       return { code: '87654321', expiresAt: account.pairing.expiresAt }
     } else if (payload.operation === 'pair-approve') {
       account.paired = true
+      account.pairs = [{ ...account.pairing, pairId: 'approved' }]
       delete account.pairing
+    } else if (payload.operation === 'pause') {
+      Object.assign(account, { state: 'paused', paused: true })
     } else if (payload.operation === 'qr-start') {
       Object.assign(account, { qrState: 'waiting', qrExpiresAt: Date.now() + 100_000 })
       return { qrImage: 'data:image/png;base64,iVBORw0KGgo=', expiresAt: account.qrExpiresAt }
@@ -50,14 +57,13 @@ test('IM settings sign in, approve a scoped pairing and manage a local WeChat QR
     assert.ok(button, `Missing ${label}`)
     await act(async () => button.click())
   }
-  const platform = () => document.querySelector('button[aria-label^="Platform: "]')
-  const select = value => chooseMenu(platform(), value)
+  const select = id => act(async () => document.querySelector('[data-platform="' + id + '"] .bt-app-main').click())
+  const back = () => act(async () => document.querySelector('button[aria-label="Back"]').click())
   try {
     await act(async () => root.render(h(ProductImSettings, { binding: { instanceId: 'profile' }, call })))
-    const menu = await openMenu(platform())
-    assert.deepEqual([...menu.querySelectorAll('[role=menuitemradio]')].map(option => option.dataset.value), accounts.map(account => account.platform))
+    assert.deepEqual([...document.querySelectorAll('[data-platform]')].map(tile => tile.dataset.platform), accounts.map(account => account.platform))
     await select('telegram')
-    assert.equal(platform().dataset.value, 'telegram')
+    assert.match(document.querySelector('.bt-im-guide').textContent, /BotFather/u)
     const credential = document.querySelector('input[type=password]')
     credential.value = 'mock-im-value'
     await click('Connect')
@@ -65,6 +71,7 @@ test('IM settings sign in, approve a scoped pairing and manage a local WeChat QR
     assert.equal(credential.value, '')
     assert.doesNotMatch(document.body.textContent, /mock-im-value/u)
     await click('Start pairing')
+    assert.equal(calls.find(item => item.operation === 'pair-start').accountId, 'telegram-one')
     assert.equal(document.querySelector('code').textContent, 'pair 87654321')
     const telegram = accounts.find(account => account.platform === 'telegram')
     telegram.pairing = { ...telegram.pairing, senderId: '42', proposalId: 'candidate' }
@@ -73,6 +80,29 @@ test('IM settings sign in, approve a scoped pairing and manage a local WeChat QR
     await click('Approve pairing')
     assert.equal(calls.find(request => request.operation === 'pair-approve').proposalId, 'candidate')
     assert.match(document.body.textContent, /Paired/u)
+    accounts.push({ ...telegram, accountId: 'telegram-two', label: 'Second bot', pairs: [], paired: false })
+    await act(async () => refresh())
+    await back()
+    const second = [...document.querySelectorAll('.bt-im-bot')].find(node => node.textContent.includes('Second bot'))
+    await act(async () => second.click())
+    await click('Pair group')
+    assert.equal(calls.findLast(item => item.operation === 'pair-start').chatType, 'group')
+    const other = accounts.at(-1)
+    other.pairing = { ...other.pairing, proposalId: 'group-candidate', conversationId: 'team', senderId: 'author' }
+    await act(async () => refresh())
+    await click('Choose workspace and conversation')
+    await chooseMenu(document.querySelector('[aria-label^="Workspace: "]'), 'design')
+    const picker = document.querySelector('[aria-label^="Main conversation: "]')
+    await act(async () => picker.click())
+    assert.equal(document.querySelector('[data-value="other-main"]'), null)
+    await chooseMenu(picker, 'design-main')
+    await click('Approve pairing')
+    assert.deepEqual(calls.findLast(item => item.operation === 'pair-approve'), { instanceId: 'profile', operation: 'pair-approve',
+      platform: 'telegram', accountId: 'telegram-two', proposalId: 'group-candidate', workspaceId: 'design', mainId: 'design-main' })
+    await act(async () => document.querySelector('[role=switch]').click())
+    assert.equal(calls.find(item => item.operation === 'pause').accountId, 'telegram-two')
+    assert.equal(telegram.state, 'connected')
+    await back()
     await select('wechat')
     await click('Start WeChat sign-in')
     assert.equal(document.querySelector('img').alt, 'WeChat sign-in QR code')

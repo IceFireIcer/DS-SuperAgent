@@ -4,10 +4,11 @@ import { CoreError } from '../model.js'
 import type { ImTransport, NativeImMessage } from './types.js'
 
 export class ImFailure extends CoreError {
-  constructor(code: 'IM_AUTH_FAILED' | 'IM_UNAVAILABLE' | 'IM_SEND_UNKNOWN' | 'IM_SEND_REJECTED',
+  constructor(code: 'IM_AUTH_FAILED' | 'IM_UNAVAILABLE' | 'IM_SEND_UNKNOWN' | 'IM_SEND_REJECTED' | 'IM_ACCOUNT_EXISTS',
     public readonly retryAfterMs?: number) {
     super(code, {
       IM_AUTH_FAILED: 'The messaging provider rejected the login.',
+      IM_ACCOUNT_EXISTS: 'This account is already connected.',
       IM_UNAVAILABLE: 'The messaging provider is unavailable.',
       IM_SEND_UNKNOWN: 'The messaging provider did not confirm the reply.',
       IM_SEND_REJECTED: 'The messaging provider rejected the reply.',

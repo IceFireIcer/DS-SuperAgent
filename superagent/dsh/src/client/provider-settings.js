@@ -2,6 +2,8 @@
 // Main/Router/Worker roles and product Host protocol.
 import { createElement as h, Fragment, useEffect, useId, useRef, useState } from 'react'
 import { KeyIcon, MaskedInput } from './chat-secrets.js'
+import { ProviderPage, PROVIDERS_CSS, ReferenceList } from './providers-page.js'
+import { PlanSettings, PLAN_SETTINGS_CSS } from './provider-plans.js'
 import { CheckIcon, PlusIcon, TrashIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
@@ -100,15 +102,15 @@ function UsedBy({ roles }) {
 }
 
 export function ProviderSettingsPage(props) {
-  if (props.readOnly) return h(InlineNotice, null, t('Read-only'))
   return h(ProviderEditor, { ...props, key: props.instanceId })
 }
 
 function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged, initialProvider, onChooseMain, mainRef,
-  catalogGeneration, signIn }) {
+  catalogGeneration, signIn, readOnly }) {
   const [view, setView] = useState(null)
   const [open, setOpen] = useState(initialProvider ?? null)
   const [adding, setAdding] = useState(false)
+  const [route, setRoute] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [savedPendingRead, setSavedPendingRead] = useState(false)
@@ -142,9 +144,11 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged,
       }
     },
     saveProviderModels: body => request('provider-models-save', body),
-    removeProvider: provider => request('provider-remove', { provider }),
+    removeProvider: (provider, options) => request('provider-remove', { provider, ...options }),
     setProviderKey: async (provider, value) => {
-      const result = await request('provider-key', { provider, value })
+      const current = view.providers.find(item => item.id === provider)
+      const version = view.editor ? { revision: view.revision, impact: current?.impact } : {}
+      const result = await request('provider-key', { provider, value, ...version })
       if (result?.configured !== (value !== null) || result.provider && result.provider !== provider) {
         throw new Error('The provider key could not be changed.')
       }
@@ -223,13 +227,50 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged,
   const retry = h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => reload(true) }, t('Retry'))
   const readError = readFailed && h(InlineNotice, { tone: 'danger', action: retry }, t('Could not load this setting.'))
   if (view === null) return readError || h('p', { className: 'bt-set-hint', role: 'status' }, t('Loading settings…'))
+  if (readOnly) return h('div', { className: 'bt-ps-content bt-provider-settings' }, readError,
+    h(InlineNotice, null, t('Read-only')),
+    h(ProviderSection, { title: t('Model providers · {count}', { count: view.providers.length }) },
+      view.providers.length ? view.providers.map(provider => h('div', { key: provider.id, className: 'bt-set-row' },
+        h('strong', null, provider.name), h('span', { className: 'bt-set-hint' }, providerHint(provider, provider.errorCode))))
+        : h('p', { className: 'bt-ps-empty' }, t('No providers yet'))))
+  if (route && view.editor && !savedPendingRead && !readFailed) {
+    const change = async (endpoint, body) => {
+      let result
+      const success = await apply(async () => { result = await request(endpoint, body); return result })
+      if (!success) throw new Error(t('Could not save this setting.'))
+      return result
+    }
+    const pageActions = {
+      providers: () => Promise.resolve(view),
+      providerDetail: (provider, options) => request('provider-detail', { provider, ...options }),
+      providerModels: actions.providerModels,
+      testProvider: body => translated(request('provider-probe', body)),
+      cancelProbe: probeId => request('provider-cancel', { probeId }),
+      openSettings: (_page, target, selected) => { setError(''); setRoute(target ?? null); if (selected) setOpen(selected) },
+      addProvider: ({ config = {}, ...body }) => {
+        const { displayName, ...fields } = config
+        return change('provider-add', { ...body, ...fields, ...(displayName ? { name: displayName } : {}) })
+      },
+      saveProvider: async ({ patch, ...body }) => {
+        const { displayName, ...fields } = patch
+        await change('provider-update', { ...body, ...fields, ...(displayName !== undefined ? { name: displayName } : {}) })
+        return request('provider-detail', { provider: body.provider })
+      },
+      removeProvider: (provider, options) => change('provider-remove', { provider, ...options }),
+    }
+    return h('div', { className: 'bt-ps-content bt-provider-settings' },
+      h('div', { className: 'bt-ps-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+        onClick: () => { setRoute(null); setError('') } }, t('Back to providers'))),
+      error ? h(InlineNotice, { tone: 'danger' }, t(error)) : null,
+      h('fieldset', { className: 'bt-provider-controls', disabled: busy, 'aria-busy': busy }, h(ProviderPage, { route, actions: pageActions })))
+  }
   const account = view.providers.find(item => item.id === ACCOUNT)
-  const providers = view.providers.filter(item => item.id !== ACCOUNT)
+  const providers = view.providers.filter(item => ![ACCOUNT, 'openai-chatgpt', 'xai-plan'].includes(item.id))
   if (account && !readFailed) providers.unshift(account)
   const login = signIn && !readFailed && !account?.signedIn && h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
     onClick: signIn }, t('Sign in to DeepSeek'))
   const addBtn = adding ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon',
-    onClick: () => { setOpen(null); setAdding(true); setError('') } }, h(PlusIcon), t('Add a provider'))
+    onClick: () => { setOpen(null); if (view.editor) setRoute('add'); else setAdding(true); setError('') } }, h(PlusIcon), t('Add a provider'))
   return h('div', { className: 'bt-ps-content bt-provider-settings' },
     readError,
     error ? h(InlineNotice, { tone: 'danger' }, t(error)) : null,
@@ -244,6 +285,8 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged,
           providers.length
             ? providers.map(provider => h(ProviderRow, { key: provider.id, provider, actions, roles, roleRevision, apply, revision: view.revision,
               mainRef, onChooseMain, refreshCatalog: () => reload(true),
+              onEdit: provider.editable ? () => setRoute('provider:' + provider.id) : undefined,
+              onEnable: enabled => apply(() => request('provider-update', { provider: provider.id, revision: view.revision, impact: provider.impact, enabled })),
               recovery: view.recovery?.provider === provider.id && view.recovery.token ? view.recovery : null,
               open: open === provider.id, onToggle: () => {
                 if (provider.id !== ACCOUNT) setAdding(false)
@@ -254,7 +297,8 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged,
           adding ? h(AddProvider, { key: 'add', view, apply, actions, onDone: provider => {
             setAdding(false)
             if (provider) setOpen(provider)
-          } }) : null)))
+          } }) : null),
+        view.editor ? h(PlanSettings, { providers: view.providers, instanceId, call, onChanged: () => reload(true), mainRef, onChooseMain, readOnly }) : null))
 }
 
 function ModelCheck({ provider, revision, actions, users }) {
@@ -337,7 +381,7 @@ function ProviderRow(props) {
       h(ProviderDetails, { provider, users, roleRevision })))
 }
 
-function ConnectionEditor({ provider, actions, roles, users, apply, revision, recovery }) {
+function ConnectionEditor({ provider, actions, roles, users, apply, revision, recovery, onEdit, onEnable, mainRef, onChooseMain }) {
   const [removal, setRemoval] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState('')
@@ -345,7 +389,7 @@ function ConnectionEditor({ provider, actions, roles, users, apply, revision, re
   const [confirmAffected, setConfirmAffected] = useState(false)
   const key = provider.key
   const shown = provider.models.slice(0, SHOWN_MODELS)
-  const canRefresh = provider.refreshable === true
+  const canRefresh = !onEdit && provider.refreshable === true
   const refresh = () => {
     if (!canRefresh || refreshing) return
     setRefreshing(true)
@@ -400,7 +444,23 @@ function ConnectionEditor({ provider, actions, roles, users, apply, revision, re
           refreshError ? h('div', { key: 'error', className: 'bt-set-hint', 'data-error': '', role: 'alert' }, refreshError) : null,
         ])
     : null
+  const choices = selectableModels(provider)
   return h(Fragment, null,
+    onEdit && h('div', { className: 'bt-provider-actions' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onEdit }, t('Edit provider'))),
+    provider.enabled !== undefined && h('div', { className: 'bt-provider-actions' },
+      removal === 'enabled' ? h(Fragment, null,
+        h(ReferenceList, { references: provider.references }),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setRemoval(null) }, t('Cancel')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void onEnable(!provider.enabled).then(ok => { if (ok) setRemoval(null) }) }, t('Confirm')))
+        : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setRemoval('enabled') }, provider.enabled ? t('Disable provider') : t('Enable provider'))),
+    onChooseMain && choices.length > 0 && h('div', { className: 'bt-provider-models' },
+      h('span', { className: 'bt-secret-edit-label' }, t('Choose a model for Main')),
+      choices.map(model => {
+        const ref = provider.id + '/' + model.id
+        return h('button', { key: ref, type: 'button', className: 'bt-provider-model-choice',
+          title: modelLabel(model), 'aria-pressed': mainRef === ref, onClick: () => onChooseMain(ref) }, model.name || model.id)
+      })),
     recovery && h('div', { className: 'bt-secret-edit-block', role: 'status' },
       h('strong', null, t('Restore previous gateway')),
       recovery.affected.map(item => h('div', { key: item.name },
@@ -422,15 +482,17 @@ function ConnectionEditor({ provider, actions, roles, users, apply, revision, re
         ? [
           h('span', { key: 'q', className: 'bt-set-hint' }, t('Remove {name}? Roles using its models need another model.', { name: provider.name })),
           h(RoleImpact, { key: 'impact', users }),
+          h(ReferenceList, { key: 'references', references: provider.references }),
           h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setRemoval(null) }, t('Keep')),
           h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-danger',
-            onClick: () => void apply(() => actions.removeProvider(provider.id)) }, t('Remove')),
+            onClick: () => void apply(() => actions.removeProvider(provider.id, provider.impact ? { revision, impact: provider.impact } : {})) }, t('Remove')),
         ]
         : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger', onClick: () => setRemoval('provider') },
           h(TrashIcon), t('Remove provider'))) : null)
 }
 
 function providerHint(provider, problem) {
+  if (provider.enabled === false) return t('Disabled')
   if (provider.id === ACCOUNT) {
     if (provider.errorCode === 'PROVIDER_AUTH_FAILED') return t('DeepSeek sign-in expired.')
     if (provider.errorCode) return t('Could not check which models are available.')
@@ -502,6 +564,7 @@ export function KeyEditor({ provider, users, apply, actions, removal, setRemoval
         'aria-expanded': removing, onClick: () => setRemoval(removing ? null : 'key') }, t('Remove key')) : null),
     h(KeyDestination, { id: destination, provider }),
     (ready || removing) && h(RoleImpact, { users }),
+    removing && h(ReferenceList, { references: provider.references }),
     removing && h('div', { className: 'bt-provider-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setRemoval(null) }, t('Keep')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger',
@@ -637,7 +700,11 @@ function FormActions({ onCancel, onAdd, ready }) {
     h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: !ready, onClick: onAdd }, t('Add')))
 }
 
-export const PROVIDER_SETTINGS_CSS = `
+export const PROVIDER_SETTINGS_CSS = `${PROVIDERS_CSS}
+${PLAN_SETTINGS_CSS}
+.bt-pv-page .bt-la-sec-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.bt-pv-uses{overflow-wrap:anywhere;display:grid;gap:4px}
+
 .bt-provider-settings{gap:20px}
 .bt-provider-controls{min-width:0;margin:0;padding:0;border:0}
 .bt-provider-settings :is(button,input,select,summary):focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}

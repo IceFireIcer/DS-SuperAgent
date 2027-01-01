@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { registerHooks, stripTypeScriptTypes } from 'node:module'
 
 // These internal review modules have no standalone JS entries in dist.
@@ -7,7 +7,8 @@ export async function reviewSources(...names) {
   const loader = registerHooks({
     resolve(specifier, context, next) {
       if (context.parentURL?.startsWith(root) && specifier.startsWith('.') && specifier.endsWith('.js')) {
-        return next(specifier.slice(0, -3) + '.ts', context)
+        const source = specifier.slice(0, -3) + '.ts'
+        if (existsSync(new URL(source, context.parentURL))) return next(source, context)
       }
       return next(specifier, context)
     },

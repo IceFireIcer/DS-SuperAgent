@@ -369,7 +369,7 @@ class FeishuRuntimeSource extends FeishuSource {
   }
 }
 
-function imageType(bytes: Buffer): { mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; extension: string } | undefined {
+export function imageType(bytes: Buffer): { mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; extension: string } | undefined {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return { mediaType: 'image/png', extension: 'png' }
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { mediaType: 'image/jpeg', extension: 'jpg' }
   if (bytes.subarray(0, 6).toString('ascii') === 'GIF87a' || bytes.subarray(0, 6).toString('ascii') === 'GIF89a') return { mediaType: 'image/gif', extension: 'gif' }

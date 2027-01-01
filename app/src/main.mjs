@@ -1,7 +1,7 @@
 // Electron main process: one window for DS SuperAgent, served by the app's own DSH Host.
 // The window loads the Host's loopback address as DSH Web does: DSH's sign-in sends the page's
 // origin as the address the browser comes back to, and accepts only a loopback one.
-import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, session, shell as electronShell, Tray } from 'electron'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, Tray } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
@@ -19,6 +19,9 @@ import { BotViews, isBotId } from './bot-views.mjs'
 import { importFromBrowser, listSources } from './browser-sources.mjs'
 import { CookieImports, isProductBrowserImportId, ProductCookieImports } from './cookie-import.mjs'
 import { CredentialImports } from './credential-import.mjs'
+import { createChatGPTBridge } from './chatgpt-bridge.mjs'
+import { createChatGPTRelay } from './chatgpt-relay.mjs'
+import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { parseCookieFile } from './cookie-parse.mjs'
 import { userDshHome, userDshHomes } from './dsh-home.mjs'
 import { real, within } from './copy-tree.mjs'
@@ -173,6 +176,7 @@ const botViews = new BotViews({
 const cookieImports = new CookieImports()
 const productCookieImports = new ProductCookieImports()
 const credentialImports = new CredentialImports()
+let chatgpt
 const remoteProduct = new RemoteProductClient()
 const classicAgent = createDesktopClassicAgent({ window: () => mainWindow, remote: () => remoteProduct.status().connected })
 const operationsLog = createOperationsLog(join(app.getPath('userData'), 'logs', 'operations.jsonl'))
@@ -353,6 +357,12 @@ function unlockProductData() {
   hostLockPid = undefined
 }
 
+function closeChatGPT() {
+  const bridge = chatgpt
+  chatgpt = undefined
+  return bridge?.close().catch(() => note('host', 'PLAN_RELAY_CLOSE_FAILED'))
+}
+
 function stopHost({ forBackup = false, verifyReset, holdLock = forBackup || Boolean(verifyReset) } = {}) {
   stopping = true
   clearComputer(true)
@@ -365,7 +375,7 @@ function stopHost({ forBackup = false, verifyReset, holdLock = forBackup || Bool
       hostLockPid = process.pid
     } else unlockProductData()
   }
-  hostStop ??= Promise.resolve().then(() => host?.stop(verifyReset ? { purpose: 'reset' } : { forBackup })).then(checkpoint => {
+  hostStop ??= Promise.resolve().then(closeChatGPT).then(() => host?.stop(verifyReset ? { purpose: 'reset' } : { forBackup })).then(checkpoint => {
     confirmedExit()
     return checkpoint
   }, (error) => {
@@ -383,6 +393,7 @@ function stopHost({ forBackup = false, verifyReset, holdLock = forBackup || Bool
 // The Host is gone while the computer sleeps: the app hears it when it wakes, and replaces it
 // then. Outside a sleep the failure is the user's now, with a chance to try again.
 function hostFailure(error) {
+  void closeChatGPT()
   clearComputer(false)
   note('host', 'HOST_FAILED', app.getVersion())
   if (suspended) { deferredFailure = error; return }
@@ -391,8 +402,20 @@ function hostFailure(error) {
 
 // A Host that the shell listens to: the browser resource endpoint and a failure both arrive here.
 function wireHost(instance) {
+  chatgpt = createChatGPTBridge({
+    getSignIn: () => createChatGPTSignIn({
+      userData: join(profileHome(places.dataDir), 'core'),
+      safeStorage,
+      mockKeychain: process.platform === 'darwin' && app.commandLine.hasSwitch('use-mock-keychain'),
+    }),
+    getRelay: signIn => createChatGPTRelay({ signIn }),
+    openExternal: url => electronShell.openExternal(url),
+  })
   instance.onMessage(message => {
     if (instance !== host || stopping) return
+    if (chatgpt?.handle(message, response => {
+      if (instance === host && !stopping && instance.isRunning()) instance.send(response)
+    })) return
     if (message?.type === 'ds-superagent:computer-shell-cancel' && computerControlId(message.id)) {
       computerApprovals.get(message.id)?.abort()
       return

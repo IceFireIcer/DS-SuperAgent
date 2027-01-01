@@ -82,7 +82,7 @@ test('read-only connector and IM views expose only permitted summaries and scope
 
     await act(async () => root.render(h(ProductImSettings, props)))
     assert.ok(document.querySelector('main').textContent.includes('Feishu'))
-    await chooseMenu(document.querySelector('button[aria-label^="Platform: "]'), 'telegram')
+    await act(async () => [...document.querySelectorAll('.bt-im-bot')].find(item => item.textContent.includes('Telegram')).click())
     assert.equal(document.querySelector('input[type=password]'), null)
     assert.equal(document.querySelector('main').textContent.includes('private-id'), false)
     assert.equal([...document.querySelectorAll('button')].some(button => ['Reconnect', 'Start pairing', 'Disconnect'].includes(button.textContent)), false)
@@ -304,7 +304,7 @@ test('IM direct links clear the previous input, and a failed submission keeps on
     await enter(window, first, 'first-private-value')
     await act(async () => root.render(h(ProductImSettings, { ...props, platform: 'telegram' })))
     assert.equal(first.value, '')
-    assert.equal(document.querySelector('button[aria-label^="Platform: "]').dataset.value, 'telegram')
+    assert.equal(document.querySelector('.bt-app-sub-head h3').textContent, 'Telegram')
     await enter(window, field(document, 'App ID'), 'ordinary-id')
     await enter(window, field(document, 'App secret'), 'second-private-value')
     await click(document, 'Connect')

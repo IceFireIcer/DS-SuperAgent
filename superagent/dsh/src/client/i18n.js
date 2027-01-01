@@ -8,8 +8,10 @@ import fr from './locales/fr.js'
 import ja from './locales/ja.js'
 import ko from './locales/ko.js'
 import zhTW from './locales/zh-tw.js'
-import { CONNECTOR_ZH } from './connector-settings-zh.js'
-import { IM_ZH } from './im-settings-zh.js'
+import { CONNECTOR_ZH, CONNECTOR_ZH_TW } from './connector-settings-zh.js'
+import { PROVIDER_ZH } from './provider-settings-zh.js'
+import { planSettingsZh } from './provider-plans-zh.js'
+import { IM_ZH, IM_ZH_TW } from './im-settings-zh.js'
 import { workerObservationZh, workerObservationZhTW } from './worker-observation-i18n.js'
 import { routerObservationZh, routerObservationZhTw } from './router-observation-locales.js'
 import { workDirectionZh, workDirectionZhTW } from './work-direction-i18n.js'
@@ -581,6 +583,8 @@ const ZH = {
   'Background': '后台',
   'Auxiliary calls': '辅助调用',
   ...CONNECTOR_ZH,
+  ...PROVIDER_ZH,
+  ...planSettingsZh,
   ...IM_ZH,
   'Paired IM message': '已配对的 IM 消息',
   'All work': '全部工作', 'Filter work': '筛选工作', 'Waiting for delivery': '等待交付',
@@ -598,7 +602,7 @@ const ZH = {
   'The work changed. Review its current state and try again.': '该工作已发生变化，请核对当前状态后重试。',
   'Work follow-up is unavailable in this Host.': '此 Host 不支持工作跟进。',
   Roles: '角色', 'Agent presets': '智能体预设', 'Built-in plugins': '内置插件',
-  'Connections and capabilities': '连接与能力', IM: '即时通信', Phone: '手机',
+  'Connections and capabilities': '连接与能力', IM: 'IM', Phone: '手机',
   'Phone access': '手机访问', 'Relay server': '中继服务器', 'Relay not connected': '中继服务器未连接',
   'Phone app': '手机应用', 'Mobile build instructions': '手机端构建说明', 'Pair a phone': '配对手机',
   'Copy pairing link': '复制配对链接', 'Pairing link copied': '已复制配对链接', 'Could not copy the pairing link.': '无法复制配对链接。',
@@ -1096,6 +1100,34 @@ const ZH = {
   'From': '来源',
   'Preview': '预览',
   'Retry': '重试',
+  'Timeout': '超时时间',
+  'Backoff': '退避',
+  'Errors to retry': '重试的错误',
+  'First delay': '首次等待',
+  'Jitter': '抖动',
+  'Longest delay': '最长等待',
+  'Max retries': '最多重试次数',
+  'Other error code': '其他错误码',
+  'Empty response': '空回复',
+  'Invalid tool arguments': '工具参数无效',
+  'Malformed response': '回复格式错误',
+  'Quota exceeded': '额度用尽',
+  'Rate limited': '请求过快',
+  'Server error': '服务器错误',
+  'Stream closed': '流中断',
+  'Network error': '网络错误',
+  'Transient errors': '临时错误',
+  'All errors': '所有错误',
+  'The retry policy must be an object': '重试策略格式不对',
+  'Choose a retry mode': '请选择重试方式',
+  'Retries must be a whole number': '重试次数必须是整数',
+  'Keep at least one error to retry': '至少保留一种要重试的错误',
+  'The backoff must be an object': '退避设置格式不对',
+  'A delay must be a number above zero': '等待时间必须大于 0',
+  'Jitter must be between 0 and 1': '抖动必须在 0 到 1 之间',
+  'A delay must be at most 2147483647 ms': '等待时间最长 2147483647 毫秒',
+  'The first delay cannot be longer than the longest delay': '首次等待不能长于最长等待',
+  'Provider busy · {inFlight} active · {queued} queued · limit {limit}': '供应商繁忙 · {inFlight} 个请求运行中 · {queued} 个排队 · 并发上限 {limit}',
   'Load more': '加载更多',
   'Choose character': '选择形象',
   'Upload image': '上传图片',
@@ -2985,7 +3017,9 @@ const HOST_ZH = {
   'Configuration v{revision} is active for new turns.': '配置 v{revision} 已对新回合生效。',
   'The configuration changed elsewhere. Your edits are still here.': '配置已在别处更新。你的修改仍保留在这里。',
   'Your changed fields were applied over configuration v{revision}. Review and save.': '你的修改已合并到配置 v{revision}，请检查后保存。',
-  'Providers': '服务商',
+  'Providers': '供应商',
+  'Open DSH model settings': '打开 DSH 模型设置',
+  'Back to providers': '返回供应商',
   '{count} models': '{count} 个模型',
   'API key configured': 'API key 已配置',
   'API key missing': '缺少 API key',
@@ -3089,7 +3123,10 @@ Object.assign(ZH, HOST_ZH, workerObservationZh, routerObservationZh, searchBoard
   'Window changed from {before} to {after}': '窗口从 {before} 调整为 {after}',
   'Input includes cached tokens. Estimates use the output reserve when output is unknown.': '输入包含缓存的词元。输出未知时，按预留的输出量估算。',
 })
-Object.assign(zhTW, workerObservationZhTW, routerObservationZhTw, searchBoardZhTW, {
+Object.assign(zhTW, CONNECTOR_ZH_TW, IM_ZH_TW, workerObservationZhTW, routerObservationZhTw, searchBoardZhTW, {
+  IM: 'IM',
+  'Open DSH model settings': '開啟 DSH 模型設定',
+  'Back to providers': '返回供應商',
   'Context by role': '各角色上下文',
   'Language': '語言',
   'Decision and authorization notifications': '決策與授權提醒',

@@ -194,7 +194,9 @@ async function platformIn(tx: AsyncTx, options: DeliveryReviewOptions, access: A
   if (sourceInstanceId === 'product-desktop') return actorId === options.actorId ? 'local' : undefined
   if (!threadId) return
   if (sourceInstanceId === imSource) {
-    if (actorId === options.actorId && await access.chat(threadId, eventId)) return 'im'
+    const route = await tx.get<{ address: { chatType?: string; senderId: string } }>('im-main-address', eventId)
+    const recipient = route?.address?.chatType === 'group' ? route.address.senderId : options.actorId
+    if (actorId === recipient && await access.chat(threadId, eventId)) return 'im'
     return
   }
   const source = threadSource(options, tx.instanceId, sourceInstanceId, threadId)

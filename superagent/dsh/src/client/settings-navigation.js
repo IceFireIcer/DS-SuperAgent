@@ -7,7 +7,7 @@ export const SETTINGS_GROUPS = [
     { id: 'general', label: 'Default work folder' },
     { id: 'appearance', label: 'Appearance' },
   ] },
-  { id: 'models', label: 'Models and providers', icon: 'models', cluster: 'setup', pages: [
+  { id: 'models', label: 'Models', icon: 'models', cluster: 'setup', pages: [
     { id: 'providers', label: 'Providers' },
     { id: 'auxiliary-models', label: 'Auxiliary models' },
   ] },
@@ -29,7 +29,7 @@ export const SETTINGS_GROUPS = [
     { id: 'execution', label: 'Execution policy' },
     { id: 'remote-clients', label: 'Remote clients' },
   ] },
-  { id: 'connect', label: 'Connections and messaging', icon: 'connect', cluster: 'work', pages: [
+  { id: 'connect', label: 'Connect', icon: 'connect', cluster: 'work', pages: [
     { id: 'connectors', label: 'Connectors' },
     { id: 'im', label: 'IM' },
     { id: 'phone', label: 'Phone' },
@@ -71,11 +71,11 @@ export const SETTINGS_SECTIONS = pages.flatMap(page => page.tabs ?? [page])
 const entryLabels = {
   overview: ['Settings', 'Account', 'Classic Agent mode', 'Sign in to DeepSeek'],
   general: ['General'], appearance: ['Look and feel'],
-  providers: ['Models and API keys', 'Models', 'Open Models settings', 'Configure models', 'Set up a model',
+  providers: ['Models and API keys', 'Models and providers', 'Models', 'Open Models settings', 'Configure models', 'Set up a model',
     'Open settings to set up a custom model'],
   roles: ['Open role settings', 'Choose a model'], capabilities: ['Tool permissions'],
   execution: ['Remote environments'], 'remote-clients': ['Connect to Host'],
-  connectors: ['Message channels'], 'scheduled-tasks': ['Automation tasks'],
+  connectors: ['Message channels', 'Connections and messaging'], 'scheduled-tasks': ['Automation tasks'],
   status: ['Advanced settings', 'Open product status', 'Reset app and clear data'], feedback: ['Report a problem'],
 }
 
@@ -83,7 +83,9 @@ const searchTerms = {
   overview: ['home', 'login', 'sign in', 'Classic Agent', '首页', '登录', '账户', '經典模式', '登入', '帳戶', '首頁'],
   general: ['一般', '預設工作目錄', '工作資料夾', 'default folder', 'working directory', 'default directory', 'default work directory', '默认工作文件夹', '默认文件夹', '默认目录', '默认工作目录', '預設資料夾'],
   appearance: ['language', 'locale', '语言', '語言', '字型', '主題', '動畫', 'look and feel', 'theme', 'accent', 'dark mode', 'font size', 'motion', '主题', '配色', '深色模式', '字体', '动画'],
-  providers: ['金鑰', '供應商', '模型供應商', '反向代理', '開啟模型設定', '設定模型', 'API key', 'model provider', 'endpoint', 'reverse proxy', 'protocol', '密钥', '供应商', '模型供应商', '反代', '协议'],
+  providers: ['金鑰', '供應商', '模型供應商', '反向代理', '開啟模型設定', '設定模型', 'API key', 'model provider', 'endpoint', 'reverse proxy', 'protocol', '密钥', '供应商', '服务商', '模型供应商', '反代', '协议',
+    'DeepSeek', 'OpenAI', 'Anthropic', 'Gemini', 'ChatGPT Plan', 'SpaceXSI Plan', 'xAI', '套餐', 'ModelGo', 'StepFun', '阶跃星辰',
+    'MiniMax', 'Z.ai', '智谱', 'Kimi', 'Qwen', '通义千问', 'Volcengine', '火山引擎', 'BytePlus', 'SiliconFlow', '硅基流动'],
   'auxiliary-models': ['輔助模型', '摘要模型', '分類模型', 'classifier', 'classification', 'summary', 'auxiliary model', '辅助模型', '分类模型', '摘要模型'],
   roles: ['team', '角色設定', '選擇模型', '角色指令', '推理強度', '提示詞', 'agents', 'role model', 'role models', 'instructions', 'prompt', 'thinking effort', 'provider default', '智能体', '角色模型', '角色指令', '提示词', '推理强度', ...ROLE_IDS.map(roleName)],
   presets: ['角色預設', '智能體預設', 'role preset', '角色预设', '智能体预设', 'run preset', '运行预设', '執行預設',
@@ -96,8 +98,13 @@ const searchTerms = {
   workspaces: ['工作空間', '專案', '儲存庫', 'projects', 'linked folders', 'repository', 'source links', '工作空间', '项目', '仓库', '关联目录', '关联来源'],
   execution: ['remote', '遠端環境', '裝置配對', '執行目標', 'remote host', 'device', 'pairing', 'execution target', '远端', '执行目标', '设备配对'],
   'remote-clients': ['client access', '客户端授权', '遠端用戶端', '用戶端授權', '連線主機'],
-  connectors: ['訊息管道', '飛書', '信箱', '授權', 'OAuth', 'authorization', 'mailbox', 'GitHub', 'Feishu', '飞书', '授权', '邮箱'],
-  im: ['即時訊息', '即時通訊', 'messaging', 'chat', '即时消息', '即时通讯'],
+  connectors: ['訊息管道', '飛書', '信箱', '授權', 'OAuth', 'authorization', 'mailbox', 'GitHub', 'Feishu', '飞书', '授权', '邮箱',
+    'MCP', 'Amap', '高德地图', 'Gmail', 'X', 'Grok CLI', 'Slack', 'Sentry', 'Cloudflare', 'Vercel', 'Netlify', 'Postman',
+    'Notion', 'Dropbox', 'Box', 'DeepWiki', 'Context7', 'Microsoft Learn', 'Linear', 'Atlassian', 'Intercom', 'monday.com',
+    'Zapier', 'ClickUp', 'Todoist', 'Attio', 'Asana', 'HubSpot', 'Figma', 'Canva', 'Webflow', 'Wix', 'Miro', 'Supabase',
+    'Neon', 'Airtable', 'Hugging Face', 'Stripe', 'PayPal', 'Square', 'Exa', 'Claude Desktop', 'Cursor', 'VS Code'],
+  im: ['即時訊息', '即時通訊', '即時通信', 'messaging', 'chat', '即时消息', '即时通讯', '即时通信', '群聊', '群組', '私聊',
+    'Feishu', '飞书', '飛書', 'Lark', 'WeChat', '微信', 'WeCom', '企业微信', '企業微信', 'DingTalk', '钉钉', '釘釘', 'QQ', 'Telegram', 'Discord', 'Slack'],
   phone: ['call', 'pair phone', '电话', '通话', '電話', '通話'],
   calendar: ['agenda', '日程', '行事曆', '日曆'],
   'scheduled-tasks': ['定時任務', '排程', '自動化', 'schedule', 'automation', '定时', '自动化'],

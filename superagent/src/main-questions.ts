@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Attention } from './attention.js'
+import { localReviewNotice, requiresLocalReview, type Attention } from './attention.js'
 import type { ClientCapability, ClientIdentity } from './client-access.js'
 import { mainPrefix, type MainAddress, type MainBinding } from './main-conversation.js'
 import { CoreError, identifier } from './model.js'
@@ -21,6 +21,23 @@ export interface MainAnswerTarget extends MainQuestionTarget {
 
 type QuestionControl = { attention?: MainWorkControl['attention']; permissions: { canAnswer: boolean } }
 
+export function restrictLocalQuestions(controls: (QuestionControl | undefined)[]) {
+  for (const control of controls) {
+    const attention = control?.attention
+    if (!control || !attention?.localOnly) continue
+    control.permissions.canAnswer = false
+    if (attention.status === 'waiting') attention.unavailable = 'permission'
+    attention.question = localReviewNotice
+    attention.options = []
+    delete attention.connectorRequest
+    delete attention.profileReview
+    delete attention.reason
+    delete attention.impact
+    delete attention.evidence
+    delete attention.answerText
+  }
+}
+
 // Recheck the enrolled principal inside the transaction, including receipt replays.
 async function questionAccess(tx: AsyncTx, client: ClientIdentity | undefined, capability: ClientCapability) {
   if (!client) return true
@@ -40,6 +57,7 @@ function readKey(actorId: string, client: ClientIdentity | undefined, id: string
 
 export async function projectQuestionAccess(tx: AsyncTx, controls: (QuestionControl | undefined)[], actorId: string, client?: ClientIdentity) {
   const canWrite = await questionAccess(tx, client, 'read')
+  if (client) restrictLocalQuestions(controls)
   for (const control of controls) {
     const attention = control?.attention
     if (!control || !attention) continue
@@ -75,6 +93,7 @@ export async function checkQuestionIn(tx: AsyncTx, target: MainQuestionTarget, c
   if (!attention || attention.instanceId !== tx.instanceId || attention.ticketId !== target.ticketId || attention.sequence !== target.attentionVersion) {
     throw new CoreError('ATTENTION_STALE', 'This question version no longer matches the work card.')
   }
+  if (client && capability === 'command' && requiresLocalReview(attention)) throw new CoreError('SOURCE_NOT_AUTHORIZED', localReviewNotice)
   return attention
 }
 

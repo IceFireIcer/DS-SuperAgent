@@ -16,7 +16,7 @@ export function MaskedInput({ value, onChange, onEnter, label, disabled }) {
     onKeyDown: event => {
       if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
       event.preventDefault()
-      onEnter()
+      onEnter?.()
     } })
 }
 

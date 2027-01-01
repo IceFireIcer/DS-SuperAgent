@@ -1,9 +1,9 @@
 import { lookup } from 'node:dns/promises'
 import { BlockList, isIP } from 'node:net'
-import { ImapFlow } from 'imapflow'
+import type { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
-import nodemailer from 'nodemailer'
-import SMTPConnection, { type SMTPConnectionOptions } from 'nodemailer/lib/smtp-connection'
+import { connectGmail, connectImap, type MailSession } from './mail-session.js'
+import { googleSignIn } from './mail-google.js'
 import { CoreError } from '../model.js'
 import type { MailboxAccount } from './protocol.js'
 
@@ -25,6 +25,9 @@ export interface MailReply {
 }
 
 export interface MailboxTransport {
+  use?<T>(account: MailboxAccount, password: string, signal: AbortSignal, consume: (session: MailSession) => Promise<T>): Promise<T>
+  disconnect?(id: string): Promise<void>
+  close?(): Promise<void>
   read(account: MailboxAccount, password: string, signal: AbortSignal): Promise<ReceivedMail[]>
   verify(account: MailboxAccount, password: string, signal: AbortSignal): Promise<void>
   reply(account: MailboxAccount, password: string, message: MailReply, signal: AbortSignal): Promise<void>
@@ -55,106 +58,129 @@ async function mailAddress(host: string, signal: AbortSignal) {
 
 const previewBytes = 16 * 1024
 const messageLimit = 20
-async function withImap<Result>(account: MailboxAccount, password: string, signal: AbortSignal,
-  operation: (client: ImapFlow) => Promise<Result>) {
-  const address = await mailAddress(account.incoming.host, signal)
-  const client = new ImapFlow({ host: address, servername: account.incoming.host, port: account.incoming.port,
-    secure: true, tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' }, auth: { user: account.username, pass: password },
-    logger: false, disableAutoIdle: true, disableCompression: true, connectionTimeout: 8000, greetingTimeout: 8000,
-    socketTimeout: 10000, maxLiteralSize: 256 * 1024, maxLineLength: 64 * 1024 })
-  const close = () => client.close()
-  client.on('error', close)
-  signal.addEventListener('abort', close, { once: true })
+async function inbox(client: ImapFlow) {
+  const lock = await client.getMailboxLock('INBOX', { readOnly: true })
   try {
-    signal.throwIfAborted()
-    await client.connect()
-    signal.throwIfAborted()
-    return await operation(client)
+    const count = client.mailbox && client.mailbox.exists
+    if (!count) return []
+    const range = `${Math.max(1, count - messageLimit + 1)}:${count}`
+    const messages = await client.fetchAll(range, { envelope: true, internalDate: true,
+      source: { start: 0, maxLength: previewBytes } })
+    return Promise.all(messages.slice(-messageLimit).reverse().map(async message => {
+      const envelope = message.envelope
+      const parsed = message.source && message.source.length <= previewBytes
+        ? await simpleParser(message.source, { skipHtmlToText: true, skipTextToHtml: true, skipImageLinks: true }).catch(() => null)
+        : null
+      const from = envelope?.from?.length === 1 ? envelope.from[0]?.address ?? '' : ''
+      const replyTo = envelope?.replyTo?.length === 1 ? envelope.replyTo[0]?.address ?? '' : envelope?.replyTo?.length ? '' : from
+      const date = message.internalDate ? new Date(message.internalDate) : null
+      return { from, replyTo, messageId: envelope?.messageId ?? '',
+        subject: envelope?.subject ?? '',
+        receivedAt: date && Number.isFinite(date.getTime()) ? date.toISOString() : null,
+        preview: parsed?.text ?? '' }
+    }))
   } finally {
-    close()
-    signal.removeEventListener('abort', close)
+    lock.release()
   }
 }
 
-async function smtpOptions(account: MailboxAccount, signal: AbortSignal): Promise<SMTPConnectionOptions> {
-  const address = await mailAddress(account.outgoing.host, signal)
-  return { host: address, port: account.outgoing.port, servername: account.outgoing.host,
-    secure: account.outgoing.security === 'tls', requireTLS: account.outgoing.security === 'starttls',
-    tls: { servername: account.outgoing.host, rejectUnauthorized: true, minVersion: 'TLSv1.2' },
-    connectionTimeout: 8000, greetingTimeout: 8000, socketTimeout: 10000, socketCloseTimeout: 0,
-    maxResponseSize: 64 * 1024, logger: false, debug: false }
+export function mailError(error: unknown) {
+  if (error instanceof CoreError && error.code === 'MAILBOX_HOST_DENIED') return error
+  if (error instanceof Error && error.message === 'MAILBOX_IMAP_FAILED') {
+    return new CoreError('MAILBOX_IMAP_FAILED', 'IMAP failed. Check the incoming server and app password.')
+  }
+  if (error instanceof Error && error.message === 'MAILBOX_SMTP_FAILED') {
+    return new CoreError('MAILBOX_SMTP_FAILED', 'SMTP failed. Check the outgoing server and app password.')
+  }
+  return new CoreError('MAILBOX_CONNECTION_FAILED', 'Check the mail server settings and credentials.')
 }
 
-async function verifySmtp(account: MailboxAccount, password: string, signal: AbortSignal) {
-  const options = await smtpOptions(account, signal)
-  signal.throwIfAborted()
-  const connection = new SMTPConnection(options)
-  await new Promise<void>((resolve, reject) => {
-    let finished = false
-    const complete = (error?: Error | null) => {
-      if (finished) return
-      finished = true
-      signal.removeEventListener('abort', abort)
-      connection.close()
-      if (error) reject(error)
-      else resolve()
-    }
-    const abort = () => complete(new Error('SMTP verification was stopped.'))
-    connection.on('error', complete)
-    connection.once('end', () => complete(new Error('The SMTP server closed the connection.')))
-    signal.addEventListener('abort', abort, { once: true })
-    if (signal.aborted) abort()
-    else connection.connect(error => {
-      if (finished) return
-      if (error) complete(error)
-      else connection.login({ user: account.username, pass: password }, complete)
-    })
-  })
-}
+// A separate session per account and Host keeps QQ logins alive without sharing them across profiles.
+export function createMailboxTransport(google: ReturnType<typeof googleSignIn>, fetcher: typeof fetch,
+  rotate: (account: MailboxAccount, old: string, next: string) => Promise<void>): MailboxTransport {
+  const sessions = new Map<string, { revision: number; session: MailSession; controller: AbortController }>()
+  const disconnect = async (id: string) => {
+    const old = sessions.get(id)
+    if (!old) return
+    sessions.delete(id)
+    old.controller.abort()
+    await old.session.close().catch(() => {})
+  }
 
-export const publicMailboxTransport: MailboxTransport = {
-  async read(account, password, signal) {
-    return withImap(account, password, signal, async client => {
-      const lock = await client.getMailboxLock('INBOX', { readOnly: true })
-      try {
-        const count = client.mailbox && client.mailbox.exists
-        if (!count) return []
-        const range = `${Math.max(1, count - messageLimit + 1)}:${count}`
-        const messages = await client.fetchAll(range, { envelope: true, internalDate: true,
-          source: { start: 0, maxLength: previewBytes } })
-        return Promise.all(messages.slice(-messageLimit).reverse().map(async message => {
-          const envelope = message.envelope
-          const parsed = message.source && message.source.length <= previewBytes
-            ? await simpleParser(message.source, { skipHtmlToText: true, skipTextToHtml: true, skipImageLinks: true }).catch(() => null)
-            : null
-          const from = envelope?.from?.length === 1 ? envelope.from[0]?.address ?? '' : ''
-          const replyTo = envelope?.replyTo?.length === 1 ? envelope.replyTo[0]?.address ?? '' : envelope?.replyTo?.length ? '' : from
-          const date = message.internalDate ? new Date(message.internalDate) : null
-          return { from, replyTo, messageId: envelope?.messageId ?? '',
-            subject: envelope?.subject ?? '',
-            receivedAt: date && Number.isFinite(date.getTime()) ? date.toISOString() : null,
-            preview: parsed?.text ?? '' }
-        }))
-      } finally {
-        lock.release()
+  async function open(account: MailboxAccount, password: string, signal: AbortSignal, controller: AbortController) {
+    if (account.auth === 'google') {
+      let grant = JSON.parse(password) as { access: string; refresh: string }
+      const refresh = async () => {
+        const renewed = await google.refresh(grant, account.email)
+        controller.signal.throwIfAborted()
+        await rotate(account, JSON.stringify(grant), JSON.stringify(renewed))
+        grant = renewed
+        return true
       }
-    })
-  },
-  async verify(account, password, signal) {
-    await withImap(account, password, signal, async () => {})
-    await verifySmtp(account, password, signal)
-  },
-  async reply(account, password, message, signal) {
-    const options = await smtpOptions(account, signal)
-    const transport = nodemailer.createTransport({ ...options, auth: { user: account.username, pass: password },
-      forceAuth: true, disableFileAccess: true, disableUrlAccess: true })
+      return connectGmail({ address: account.email }, { token: () => grant.access, fetch: fetcher, signal: controller.signal, refresh })
+    }
+    const [incoming, outgoing] = await Promise.all([mailAddress(account.incoming.host, signal), mailAddress(account.outgoing.host, signal)])
+    signal.throwIfAborted()
+    return connectImap({ address: account.email, username: account.username,
+      imap: { host: incoming, port: account.incoming.port, servername: account.incoming.host, secure: true },
+      smtp: { host: outgoing, port: account.outgoing.port, servername: account.outgoing.host,
+        secure: account.outgoing.security === 'tls', starttls: account.outgoing.security === 'starttls' } },
+    { password, signal: controller.signal, inbox, onGone: () => {
+      if (sessions.get(account.id)?.controller === controller) sessions.delete(account.id)
+    } })
+  }
+
+  async function use<T>(account: MailboxAccount, password: string, signal: AbortSignal, consume: (session: MailSession) => Promise<T>) {
+    signal.throwIfAborted()
+    let entry = sessions.get(account.id)
+    if (entry && (entry.revision !== account.revision || !entry.session.usable)) {
+      await disconnect(account.id)
+      entry = undefined
+    }
+    const controller = entry?.controller ?? new AbortController()
+    const abort = () => controller.abort()
+    signal.addEventListener('abort', abort, { once: true })
     try {
       signal.throwIfAborted()
-      const result = await transport.sendMail({ from: account.email, to: message.to, subject: message.subject, text: message.text, signal,
-        inReplyTo: message.inReplyTo, references: message.inReplyTo, messageId: message.messageId })
-      if (result.accepted.length !== 1 || result.rejected.length !== 0) throw new Error('Mail reply was not accepted.')
-    } finally {
-      transport.close()
-    }
-  },
+      if (!entry) {
+        const session = await open(account, password, signal, controller)
+        entry = { controller, session, revision: account.revision }
+        sessions.set(account.id, entry)
+      }
+      signal.throwIfAborted()
+      if (!entry.session.usable) throw new Error('The mail connection was closed.')
+      return await consume(entry.session)
+    } catch (error) {
+      controller.abort()
+      if (sessions.get(account.id)?.controller === controller) await disconnect(account.id)
+      throw error
+    } finally { signal.removeEventListener('abort', abort) }
+  }
+
+  return {
+    use, disconnect,
+    async close() { await Promise.all(Array.from(sessions.keys(), disconnect)) },
+    async verify(account, password, signal) {
+      await use(account, password, signal, async session => { await session.verify?.() })
+    },
+    async read(account, password, signal) {
+      return use(account, password, signal, async session => {
+        if (session.inbox) return session.inbox()
+        const page = await session.search({ folder: 'INBOX', limit: messageLimit })
+        const result: ReceivedMail[] = []
+        for (const item of page.rows) {
+          const [message] = (await session.read({ uid: item.uid })).messages
+          if (!message) continue
+          const from = message.from.match(/<([^<>]+)>$/u)?.[1] ?? message.from
+          const replyTo = message.replyTo?.match(/<([^<>]+)>$/u)?.[1] || message.replyTo || from
+          result.push({ from, replyTo, messageId: message.messageId, subject: message.subject, receivedAt: item.date,
+            preview: message.text.slice(0, 500) })
+        }
+        return result
+      })
+    },
+    async reply(account, password, message, signal) {
+      await use(account, password, signal, async session => { await session.send(message) })
+    },
+  }
 }

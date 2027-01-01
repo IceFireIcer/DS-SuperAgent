@@ -29,3 +29,95 @@ computer-control adapters, and phone link code adapted from DS Bot 0.3.8
 (https://github.com/Fei2411/DS-Bot/tree/v0.3.8, commit 5e9b7da8882da3b68d8a0624342708c2150a9156).
 Copyright 2026 Fei2411 and the DS Bot contributors.
 Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+DS Bot 0.4.14 (https://github.com/Fei-Craft/DS-Bot)
+Commit 473d9381a4c32d4b1a3bec792da1d54aae2a21b5
+Copyright 2026 Fei2411 and the DS Bot contributors
+Apache License, Version 2.0 (see LICENSE)
+
+  DS SuperAgent adapts the following modules to its Host lifecycle, DSH
+  0.3.0-rc.1 public APIs, role settings, workspace grants and work history.
+
+  - ds-bot/src/host/providers.js, provider-{presets,probe,schema,gate}.js,
+    overload.js, chatgpt.js, xai-plan*.js, files.js and oauth-callback-page.js.
+  - ds-bot/src/host/connectors/ catalog, gateway, OAuth, import, mail and X
+    implementations, local-agents/{engines,discover}.js and git-config-env.js.
+  - ds-bot/src/host/im/ platform adapters, formatting, interactive cards,
+    outbound media, local-targets.js and ds-bot/src/markdown-code.js.
+  - ds-bot/src/client/ settings, providers-page.js, model-editor.js, icons,
+    retry-editor.js, chatgpt-settings.js, xai-plan-settings.js, im-page.js,
+    connectors-page.js, connectors.js, connector-marks.js, ui/deep-view.js,
+    open-window.js, translations and styles, plus ds-bot/src/shared/lru.js.
+
+Simple Icons (https://simpleicons.org)
+CC0 1.0 Universal, the Simple Icons contributors
+
+  - ds-bot/src/client/connector-marks.js keeps the single-color brand path of
+    each connector service (including X) from Simple Icons 16.36.0 (the SI table), the
+    Gmail, iCloud and QQ paths for the mailbox rows, and the Telegram, WeChat
+    and Discord paths for the IM page.
+
+Context7 (https://github.com/upstash/context7)
+MIT License, Copyright (c) Upstash
+
+  - ds-bot/src/client/connector-marks.js keeps the Context7 connector mark
+    from public/context7-icon.svg, without the brand square.
+
+dsh-im (https://github.com/xmanrui/dsh-im)
+MIT License, Copyright (c) 2026 xmanrui
+
+  - ds-bot/src/host/im/platforms/telegram.js follows the Telegram Bot API
+    mapping of dsh-im's telegram channel (long polling, getFile downloads,
+    callback queries, and its send/edit calls), and
+    ds-bot/src/host/im/format.js follows the Markdown chunking of
+    src/channels/shared/markdown-chunks.mjs and telegram-rich-message.mjs
+    there: code fences stay whole where they fit and are re-fenced when
+    they must be split.
+  - ds-bot/src/host/im/platforms/discord.js follows the gateway and REST
+    mapping of dsh-im's discord channel (src/channels/discord/discord-runtime.mjs
+    and discord-api.mjs): resume with session_id and resume_gateway_url,
+    component presses answered by a deferred update, message chunking.
+  - ds-bot/src/host/im/platforms/slack.js follows the Socket Mode handling of
+    src/channels/slack/slack-runtime.mjs and slack-api.mjs: every envelope
+    ACKed, disconnect frames reconnect, message and app_mention events, and
+    file downloads from url_private.
+  - ds-bot/src/host/im/platforms/weixin.js follows the iLink mapping of
+    src/channels/weixin/weixin-api.mjs and weixin-controller.mjs: the QR
+    login poll, getupdates with the get_updates_buf cursor, context_token
+    per user, typing tickets, and the AES image download.
+  - ds-bot/src/host/im/platforms/wecom.js follows the aibot frame mapping of
+    src/channels/wecom/wecom-runtime.mjs and wecom-cards.mjs: subscribe,
+    ping, req_id replies, proactive sends and template-card events.
+  - ds-bot/src/host/im/platforms/qq.js follows the gateway opcodes and
+    message fields of @tencent-connect/qqbot-nodejs
+    (https://github.com/tencent-connect/qqbot-nodejs, MIT): app access
+    token, hello/heartbeat/identify/resume/reconnect/invalid session,
+    C2C and group @ events, passive replies with msg_id and msg_seq.
+  - ds-bot/src/host/im/platforms/dingtalk.js follows the stream frames of
+    dingtalk-stream (https://github.com/alibaba-dingtalk/dingtalk-stream-nodejs,
+    MIT): connections/open, ACKs by messageId, system pings, sessionWebhook
+    and the robot OpenAPI fallback.
+  - ds-bot/src/host/im/platforms/feishu.js follows the long-connection
+    pbbp2 frame protocol of @larksuiteoapi/node-sdk
+    (https://github.com/larksuite/node-sdk, MIT): the protobuf frame shape,
+    ping/pong, data-frame ACKs with biz_rt, and split-payload reassembly.
+
+  The MIT License text:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.

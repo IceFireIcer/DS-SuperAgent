@@ -1,4 +1,5 @@
 import { imMainBinding } from './im-main-relay.js'
+import type { ImAddress, ImPair } from './im-accounts/types.js'
 import { CoreError, type DesktopSource } from './model.js'
 import type { ConnectorAuthorizationRequest, ProductConnectors } from './product-connectors/index.js'
 import { authorizedScheduleEvent, type ProductSchedule } from './product-schedules.js'
@@ -73,12 +74,15 @@ export function createSourceCenterAccess(host: Host, channels: SourceCenterChann
       available.push({ id, kind: receiver.kind, name })
       current.set(id, async event => {
         if (!receiver.belongsToSource(event) || grant.selfActorIds?.includes(event.authorId)
-          || event.authorKind === 'human' && !grant.allowedRequesterIds.includes(event.authorId)
+          || event.authorKind === 'human' && !grant.allowedRequesterIds.includes(receiver.kind === 'im' ? actorId : event.authorId)
           || event.authorKind !== 'human' && event.authorId === binding.actorId) return false
         receiver.authorizeThread(event.threadId)
         if (since > 0 && (await firstSourceReception(tx, event) ?? -1) < since) return false
         if (receiver.kind !== 'im') return true
-        return event.authorKind === 'human' && event.authorId === actorId && event.addressing !== 'mention'
+        const route = await tx.get<{ threadId: string; address: ImAddress }>('im-main-address', event.objectId)
+        const group = route?.address?.chatType === 'group'
+        return route?.threadId === event.threadId && event.authorKind === 'human'
+          && (group ? event.authorId === route.address.senderId : event.authorId === actorId && event.addressing !== 'mention')
           && !!await channels.authorizeIm?.(tx, event.threadId, event.objectId)
       })
     }
@@ -95,8 +99,10 @@ export function createSourceCenterAccess(host: Host, channels: SourceCenterChann
       await bind(feishu.binding, 'Feishu', since)
     }
     if (channels.authorizeIm) {
-      const accounts = await sourceCenterRows<{ removing?: boolean; accountId?: string; pair?: { pairId?: string } }>(tx, 'product-im-account')
-      if (accounts.rows.some(({ value }) => !value.removing && value.accountId && value.pair?.pairId)) await bind(imMainBinding(actorId), 'Paired IM', 0)
+      const accounts = await sourceCenterRows<{ removing?: boolean; paused?: boolean; accountId?: string; pair?: ImPair; pairs?: ImPair[] }>(tx, 'product-im-account')
+      if (accounts.rows.some(({ value }) => !value.removing && !value.paused && value.accountId && (value.pair?.pairId || value.pairs?.length))) {
+        await bind(imMainBinding(actorId), 'Paired IM', 0)
+      }
     }
     const rules = await sourceCenterRows<ProductSchedule>(tx, 'product-schedule')
     for (const { id, value: rule } of rules.rows) {

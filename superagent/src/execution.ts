@@ -7,6 +7,7 @@ import { isExecutionPaused } from './execution-pauses.js'
 import { assertWorktreeAssignmentIn } from './worktree.js'
 import { assertDependencies, dependencyInputs, dependencyState, measureDependencies, pinDependencies, verifyDependencyFiles } from './work-dependencies.js'
 import { workerMessageTools } from './worker-messages.js'
+import { connectorRequestTools } from './product-connectors/requests.js'
 import { applyWorkerProfile, selectedWorkerIn, type WorkerProfileEntry } from './worker-profiles.js'
 import { interruptedValidation, localValidationIn, recoverWorkCheckpoint, targetStatus, validationCommandVersion,
   validationKey, type LocalValidation } from './checkpoint-recovery.js'
@@ -60,6 +61,7 @@ import { readMainSessionReply } from './main-conversation.js'
 import type { MainSourceHandoff } from './main-source.js'
 import { resolveProductAttachments } from './product-attachments.js'
 import { workerMcpName, workerMcpTool, type WorkerMcpBinding } from './worker-mcp-tool.js'
+import type { ConnectorServices } from './product-connectors/services.js'
 import type { CapabilityLibrary } from './capability-library.js'
 import { WorkerMcpCalls, mcpBlockIn, mcpCallPageIn } from './worker-mcp-calls.js'
 import { commitWorkerHandoff, pendingWorkerHandoff, prepareWorkerHandoff, recordWorkerProgress, workerHandoffPrompt } from './worker-handoff.js'
@@ -353,6 +355,7 @@ export class Execution {
 
   private operations: OperationPolicy | undefined
   private capabilities: CapabilityLibrary | undefined
+  private connectorServices?: ConnectorServices
   private browser: BrowserResources | undefined
   private computer: ProductComputer | undefined
   private readonly remoteChecks = new Map<string, Promise<void>>()
@@ -499,7 +502,7 @@ export class Execution {
         const evidence = `job ${record.id} on device ${record.remote.deviceId} (incarnation ${record.remote.deviceIncarnation}) is ${record.state}: ${reason}`
         const question = `The device could not confirm the outcome of ${evidence}. It may still be running or may have changed files after the daemon restarted. Keep this Ticket waiting until you decide whether to keep it unknown, recheck the device, or stop it.`
         const attention = await this.attentions.ask(transaction, { ticketId: record.ticketId, assignmentId: assignment.id,
-          sessionId: assignment.sessionId, question, options: ['Keep it unknown', 'Recheck the device', 'Stop the job'], freeText: false })
+          sessionId: assignment.sessionId, question, options: ['Keep it unknown', 'Recheck the device', 'Stop the job'], freeText: false, localOnly: true })
         await this.jobs!.noteRecoveryQuestion(transaction, { ticketId: record.ticketId, jobId: record.id,
           attentionId: attention.id, evidence: evidence.slice(0, 2048) })
       })
@@ -511,6 +514,10 @@ export class Execution {
   }
 
   /** Called once by the trusted Host before processing work; never exposed as an Agent tool. */
+  configureConnectorServices(services: ConnectorServices) {
+    this.connectorServices = services
+  }
+
   configureWorkerMcp(binding: WorkerMcpBinding) {
     if (this.workerMcp) throw new CoreError('INVALID_CONFIG', 'The approved MCP tool is already configured.')
     workerMcpName(binding.config)
@@ -2261,7 +2268,7 @@ export class Execution {
         }
       }
     }
-    const workScope = (bindings.length || library?.available.length || this.browser || this.computer) && bound && environment?.kind === 'local' && assignment.environment ? async (): Promise<BrowserWork> => {
+    const workScope = (bindings.length || library?.available.length || this.connectorServices || this.browser || this.computer) && bound && environment?.kind === 'local' && assignment.environment ? async (): Promise<BrowserWork> => {
       if (reported || askedAttention) throw new CoreError('REPORT_SEALED', 'Tools are sealed after the report or a human question.')
       if (controller.signal.aborted) throw new CoreError('TICKET_BLOCKED', 'The Worker turn was stopped.')
       return this.storage.transaction(this.instanceId, async tx => {
@@ -2301,8 +2308,14 @@ export class Execution {
       } }
     }) : []
     const childLifecycle = library?.lifecycle.child()
-    const discoverMcp = (record: boolean) => library && workScope ? workerMcpDiscoveryTools(library.available, workScope, this.mcpCalls, {
-      selected: library.selected, lifecycle: record ? library.lifecycle : childLifecycle,
+    const connectors = this.connectorServices && workScope ? await this.connectorServices.workerTools(workScope) : undefined
+    const available = [...(library?.available ?? []), ...(connectors?.bindings ?? [])]
+    const discoverMcp = (record: boolean) => workScope ? workerMcpDiscoveryTools(available, workScope, this.mcpCalls, {
+      selected: async binding => {
+        if (connectors?.bindings.includes(binding)) return
+        await library?.selected(binding)
+      },
+      lifecycle: record ? library?.lifecycle : childLifecycle,
       beforeStep: () => {
         if (toolFacts.length >= 24) throw new CoreError('TOOL_BUDGET', 'The Worker tool-call budget was exhausted.')
       },
@@ -2321,7 +2334,7 @@ export class Execution {
           }
         })
       } })
-    const mcpTools = [...buildMcpTools(true), ...discoverMcp(true)]
+    const mcpTools = [...buildMcpTools(true), ...discoverMcp(true), ...(connectors?.tools ?? [])]
     const browserTools = this.browser && workScope ? await this.browser.workerTools(workScope, {
       beforeStep: () => {
         if (toolFacts.length >= 24) throw new CoreError('TOOL_BUDGET', 'The Worker tool-call budget was exhausted.')
@@ -2783,6 +2796,7 @@ export class Execution {
         ...skills.map(item => ({ kind: 'skill' as const, name: item.name })),
         ...bindings.map(item => ({ kind: 'mcp' as const, name: workerMcpName(item.config) })),
         ...(library?.available ?? []).map(item => ({ kind: 'mcp' as const, name: item.name })),
+        ...(connectors?.bindings ?? []).map(item => ({ kind: 'mcp' as const, name: item.config.serverName })),
       ]
       const request: NativeSessionRequest = { sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause, configuredCapabilities, workLinks,
         ...(selected?.profile.model.mode === 'pool' ? { modelPool: {
@@ -2837,6 +2851,18 @@ export class Execution {
       ...environmentTools,
       ...discoverSkills(),
       ...mcpTools,
+      ...(this.connectorServices && workScope && workItemId && !trigger.proactive && !assignment.nodeId
+        ? connectorRequestTools({ storage: this.storage, services: this.connectorServices, workScope,
+          check: tx => checkDirection(tx, []),
+          ask: async (tx, connectorRequest, options) => {
+            const attention = await this.attentions.ask(tx, { ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId,
+              question: 'Worker needs ' + connectorRequest.name, connectorRequest, options, freeText: false,
+              ...(activeInput() ? { input: activeInput()! } : {}) })
+            await completeDirections(tx, 'attention')
+            return attention
+          },
+          pause: attention => { askedAttention = attention },
+        }) : []),
       ...browserTools,
       ...computerTools,
       ...scopedMemoryTools,

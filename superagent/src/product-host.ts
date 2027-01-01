@@ -64,8 +64,10 @@ import { capabilityFields } from './capability-library.js'
 import { OperationPolicy, operationFields } from './operation-policy.js'
 import { AuxiliaryModels, auxiliaryFields } from './auxiliary-models.js'
 import { ProductConnectors, connectorFields, type ProductConnectorOptions } from './product-connectors/index.js'
+import { XConnector, xFields, type XConnectorOptions } from './product-connectors/x.js'
 import { ImAccounts, type ImTransport } from './im-accounts/index.js'
 import { ImMainRelay, imMainBinding, imSource } from './im-main-relay.js'
+import { ImOperations } from './im-operations.js'
 import { ProductPhone, phoneFields } from './product-phone.js'
 import { ProductComputer, computerFields, type ComputerAdapter } from './product-computer.js'
 import type { ProductCredentialManager } from './product-credential-manager.js'
@@ -77,7 +79,7 @@ import { HostBrowserAdapter } from './browser-host.js'
 import type { BrowserAdapter } from './browser-resources.js'
 import { assertReferenceShape } from './environment-assets.js'
 import { canonicalJson, commandTransaction } from './commands.js'
-import { markQuestionReadIn, projectQuestionAccess } from './main-questions.js'
+import { markQuestionReadIn, projectQuestionAccess, restrictLocalQuestions } from './main-questions.js'
 import { decodeMemoryExportBase64 } from './product-memory-import.js'
 import { type ExternalMemoryService } from './external-memory.js'
 import { localDeliveryChannel, type DeliveryChannel } from './deliveries.js'
@@ -87,7 +89,8 @@ import { productStatusPublisher, productWatchdogProbe } from './product-watchdog
 import { createRuntimeHealth, type HealthRequest } from './runtime-health.js'
 import { createProductSupervision } from './product-supervision.js'
 import { otherMainSupervisionIn, supervisionGrantedIn } from './supervision-diagnostics.js'
-import { createProductProviders } from './product-providers.js'
+import { createProductProviders, providerReferences } from './product-providers.js'
+import { createProviderPlans } from './provider-plans.js'
 import { createGatewayRecovery } from './gateway-recovery.js'
 import { ProductWorkspaces, workspaceFields } from './product-workspaces.js'
 import { templateFields, WorkTemplates } from './work-templates.js'
@@ -116,7 +119,7 @@ export interface ProductHostConfig { databasePath?: string; postgres?: PostgresO
   computerAdapter?: ComputerAdapter;
   /** Trusted local App bridge for one-item credential reads from an explicitly selected export. */
   credentialImportAdapter?: CredentialImportAdapter;
-  connectors?: ProductConnectorOptions;
+  connectors?: ProductConnectorOptions & { x?: XConnectorOptions };
   im?: ImTransport;
   feishuConfigurationError?: 'INVALID_CONFIG';
   github?: Omit<GitHubRuntimeOptions, 'storage' | 'instanceId'>;
@@ -136,6 +139,23 @@ interface DirectoryPicker {
   list?(path: string | undefined, signal: AbortSignal): Promise<{
     path: string; home: string; crumbs: unknown[]; entries: unknown[]; truncated: boolean
   }>
+}
+
+const providerEditFields = ['instanceId', 'provider', 'revision', 'name', 'baseURL', 'api', 'key', 'models', 'modelOverrides', 'retryPolicy']
+const providerFields: Record<string, readonly string[]> = {
+  providers: ['instanceId'],
+  'provider-key': ['instanceId', 'provider', 'value', 'revision', 'impact'],
+  'provider-recover': ['instanceId', 'token'],
+  'provider-check': ['instanceId', 'provider', 'model', 'revision', 'probeId'],
+  'provider-detail': ['instanceId', 'provider', 'custom'],
+  'provider-models': ['instanceId', 'provider', 'baseURL', 'api', 'key', 'source', 'probeId'],
+  'provider-add': [...providerEditFields, 'custom'],
+  'provider-update': [...providerEditFields, 'enabled', 'impact'],
+  'provider-models-save': ['instanceId', 'provider', 'models', 'revision', 'impact'],
+  'provider-remove': ['instanceId', 'provider', 'revision', 'impact'],
+  'provider-probe': ['instanceId', 'provider', 'revision', 'model', 'api', 'baseURL', 'key', 'probeId'],
+  'provider-cancel': ['instanceId', 'probeId'],
+  'provider-plan': ['instanceId', 'provider', 'action', 'flow', 'consent', 'input'],
 }
 
 const resourceFields: Record<string, string[]> = {
@@ -339,7 +359,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
   let phone: ProductPhone | undefined
   let computer: ProductComputer | undefined
   let imMain: ImMainRelay | undefined
+  let imOps: ImOperations | undefined
   let connectors: ProductConnectors | undefined
+  let xConnector: XConnector | undefined
   let workRouter: ProactiveWork | undefined
   let feishuLegacyConflict = false
   let feishuSelectionActive = false
@@ -451,7 +473,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
     ...(config.office ? { skillsPath: config.office.skillsPath } : {}),
     assetsPath: join(stateRoot, 'assets', directoryId(root)) })
   const publicLlm = () => context.get('llm')!
-  const productProviders = createProductProviders(context)
+  const productProviders = createProductProviders(context, { instanceId, references: () => providerReferences(engine!, instanceId) })
+  const plans = createProviderPlans(context, desktopIpc, stateRoot, instanceId, productProviders)
   const { providerCatalog, setProviderKey } = productProviders
   const verifyRoles = async (roles: RoleConfig, signal: AbortSignal, previous: RoleConfig) => {
     signal.throwIfAborted()
@@ -516,7 +539,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
     engine?.abortProactiveRuns(); feishuEngine?.abortProactiveRuns(); githubEngine?.abortProactiveRuns()
     const failures: unknown[] = []
     for (const close of [() => runtimeHealth?.close(), () => supervision?.close(), () => statusPublisher?.close(), () => gateway?.close(),
-      () => connectors?.close(), () => phone?.close(), () => computer?.close(), () => imAccounts?.close(),
+      () => xConnector?.close(), () => connectors?.close(), () => phone?.close(), () => computer?.close(), () => imAccounts?.close(),
+      () => productProviders.close(), () => plans.close(),
       () => backgroundResume, () => feishuRuntime?.stop(), () => githubRuntime?.stop(), () => engine?.effects.stop(),
       () => feishuEngine?.effects.stop(), () => githubEngine?.effects.stop(), () => imEngine?.effects.stop(),
       () => engine?.shutdown(mode), () => feishuEngine?.shutdown(mode), () => githubEngine?.shutdown(mode), () => imEngine?.shutdown(mode),
@@ -680,15 +704,14 @@ export async function createProductHost(context: Context, config: ProductHostCon
         : Promise.resolve({ type: 'unknown', reason: 'DESTINATION_SOURCE_DISABLED' }),
     }
     engine = new Engine(storage, instanceId, { sourceInstanceId: 'product-desktop', actorId, allowedActorIds: [actorId],
-      ...(config.workerMcpTool || remoteSecrets || browserAdapter ? { hostCapabilities: {
-        ...(config.workerMcpTool || remoteSecrets ? { mcp: true } : {}), ...(browserAdapter ? { browser: true } : {}),
-      } } : {}) }, {}, sessions,
+      hostCapabilities: { mcp: true, ...(browserAdapter ? { browser: true } : {}) } }, {}, sessions,
       environments, {}, {}, config.subagents ?? {}, { channel },
       { initialWorkDirectoryId: initialWorkDirectory?.config.id ?? null,
         ...(config.usagePrices ? { usagePrices: config.usagePrices } : {}),
         ...(config.hostId === undefined ? {} : { hostId: config.hostId }),
         ...(config.leaseMs === undefined ? {} : { leaseMs: config.leaseMs }) }, proactive, attachments)
     await engine.acquireHost({ initializeMain: true })
+    await plans.restore()
     const extensionStorage = engine.productExtensionStorage()
     const externalMemory = engine.configureExternalMemory(config.externalMemory ?? [])
     const recovery = createGatewayRecovery(context, productProviders, extensionStorage, instanceId, () => engine!.getRoleConfig())
@@ -712,15 +735,30 @@ export async function createProductHost(context: Context, config: ProductHostCon
         { claimUnowned: false, streamOwners: { notice: 'product-desktop', relay: 'product-desktop' } },
         sessions, [], {}, {}, {}, {}, { ...(config.hostId ? { hostId: config.hostId } : {}), ...(config.leaseMs ? { leaseMs: config.leaseMs } : {}) })
       imAccounts = new ImAccounts({ ...config.im, instanceId, storage: extensionStorage, vault: new ProductCredentialVault(records),
+        validateBinding: async binding => { await engine!.imDestination(binding) },
         onMessage: message => imMain!.receive(message) })
-      imMain = new ImMainRelay(extensionStorage, instanceId, actorId, event => imEngine!.receiveSourceForMain(event), imAccounts)
+      imOps = new ImOperations(operations, imAccounts, extensionStorage, instanceId)
+      imMain = new ImMainRelay(extensionStorage, instanceId, actorId,
+        (event, destination) => imEngine!.receiveSourceForMain(event, destination), imAccounts, {
+          operations: imOps,
+          destination: (address, threadId) => engine!.imDestination(address, threadId),
+          ...(attachments ? { upload: request => attachments.upload(request) } : {}),
+          environmentId: async () => (await engine!.getInstanceDirectory({ instanceId })).environmentId,
+          readArtifact: async (reference, offset, signal) => {
+            const owner = environments.find(environment => environment.config.id === reference.environmentId)
+              ?? engine!.worktrees.registered(reference.environmentId)
+            const bound = await owner?.prepare({ instanceId, actorId })
+            if (!bound?.readProductAsset) throw new CoreError('ENVIRONMENT_DENIED', 'The reported file is unavailable.')
+            return bound.readProductAsset(reference, { offset, maxBytes: 65536 }, signal)
+          },
+        })
       for (const receiver of [engine, imEngine]) {
         receiver.configureImSourceAuthority((tx, event) => event.source.sourceInstanceId === imSource
-          ? imMain!.authorizedIn(tx, event.threadId, event.objectId) : Promise.resolve(false))
+          ? imMain!.authorizedIn(tx, event.threadId, event.objectId, event.authorId) : Promise.resolve(false))
       }
-      await imAccounts.restore()
     }
     connectors = new ProductConnectors({ ...config.connectors, instanceId, storage: extensionStorage,
+      environments,
       receiptAccess: { actorId, sources: [githubRuntime?.sourceBinding, feishuRuntime?.sourceBinding],
         authorizeIm: (tx, threadId, eventId) => imMain?.authorizedIn(tx, threadId, eventId) ?? Promise.resolve(false) },
       sources: {
@@ -728,6 +766,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
         ...(config.feishu && !config.feishu.api.appSecret ? { feishu: { appId: config.feishu.api.appId, tenantKey: config.feishu.tenantKey } } : {}),
       },
       ...(remoteSecrets && records ? { records } : {}), ...(credentialImportAdapter ? { importAdapter: credentialImportAdapter } : {}) })
+    engine.configureConnectorServices(connectors.services)
+    xConnector = new XConnector({ ...config.connectors?.x, instanceId, storage: extensionStorage,
+      profileDir: stateRoot, services: connectors.services, operations, ...(remoteSecrets && records ? { records } : {}) })
     const capabilities = engine.configureCapabilityLibrary(resourceManager, () => builtinPlugins(context),
       () => context.get('pluginManager') as import('./extension-installation.js').ExtensionInstaller | undefined)
     if (config.workerMcpTool) {
@@ -848,17 +889,22 @@ export async function createProductHost(context: Context, config: ProductHostCon
     const workspaces = new ProductWorkspaces(extensionStorage, instanceId, { environments, im: imMain,
       sources: () => [githubRuntime?.sourceBinding, feishuRuntime?.sourceBinding] })
     engine.configureWorkScopes(workspaces, operations)
+    await imAccounts?.restore()
+    void imOps?.flush().catch(() => {})
     const templates = new WorkTemplates(extensionStorage, instanceId, workspaces, {
-      browser: !!browserAdapter, mcp: !!(config.workerMcpTool || remoteSecrets),
+      browser: !!browserAdapter, mcp: true,
     })
     feishuEngine?.effects.start()
     engine.effects.start()
+    void engine.reconcileConnectorRequests().catch(() => { /* The next Host scan retries pending work. */ })
     supervision.start()
     void resumeBackground()
     void engine.tickSchedules().catch(() => { /* Rules and failed occurrences remain available for the next check. */ })
     scheduleTimer = setInterval(() => {
+      void imOps?.flush().catch(() => {})
       void resumeBackground()
       void engine?.tickSchedules().catch(() => {})
+      void engine?.reconcileConnectorRequests().catch(() => {})
       void engine?.reconcileProactiveCandidates().catch(() => {})
       void engine?.cleanupProactiveRuns().catch(() => {})
       void feishuEngine?.reconcileProactiveCandidates().catch(() => {})
@@ -913,6 +959,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const worktreeEndpoint = Object.hasOwn(worktreeFields, endpoint) ? endpoint as keyof typeof worktreeFields : undefined
         const nodeEndpoint = Object.hasOwn(workerNodeFields, endpoint) ? endpoint as keyof typeof workerNodeFields : undefined
         const connectorEndpoint = Object.hasOwn(connectorFields, endpoint)
+        const providerEndpoint = Object.hasOwn(providerFields, endpoint)
         const imEndpoint = endpoint === 'im-accounts'
         const phoneEndpoint = Object.hasOwn(phoneFields, endpoint)
         const computerEndpoint = Object.hasOwn(computerFields, endpoint) ? endpoint as keyof typeof computerFields : undefined
@@ -933,7 +980,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
           ?? (auxiliaryEndpoint ? auxiliaryFields[auxiliaryEndpoint] : undefined)
           ?? (operationEndpoint ? operationFields[operationEndpoint] : undefined)
           ?? (connectorEndpoint ? connectorFields[endpoint] : undefined)
-          ?? (imEndpoint ? ['instanceId', 'operation', 'platform', 'credentials', 'proposalId', 'code'] : undefined)
+          ?? (providerEndpoint ? providerFields[endpoint] : undefined)
+          ?? (endpoint === 'connector-x' ? xFields : undefined)
+          ?? (imEndpoint ? ['instanceId', 'operation', 'platform', 'credentials', 'proposalId', 'code', 'accountId', 'label',
+            'pairId', 'chatType', 'workspaceId', 'mainId'] : undefined)
           ?? (phoneEndpoint ? phoneFields[endpoint] : undefined)
           ?? (computerEndpoint ? computerFields[computerEndpoint] : undefined)
           ?? (Object.hasOwn(scheduledTaskFields, endpoint) ? scheduledTaskFields[endpoint] : undefined)
@@ -1018,14 +1068,6 @@ export async function createProductHost(context: Context, config: ProductHostCon
                                   : endpoint === 'preset-preview-read' ? ['instanceId', 'previewId']
                                     : endpoint === 'preset-import-read' ? ['instanceId', 'importId']
                       : endpoint === 'settings-efforts' ? ['instanceId', 'provider', 'model']
-                        : endpoint === 'provider-key' ? ['instanceId', 'provider', 'value']
-                          : endpoint === 'providers' ? ['instanceId']
-                            : endpoint === 'provider-recover' ? ['instanceId', 'token']
-                            : endpoint === 'provider-check' ? ['instanceId', 'provider', 'model', 'revision']
-                          : endpoint === 'provider-models' ? ['instanceId', 'provider', 'baseURL', 'api', 'key']
-                              : endpoint === 'provider-add' ? ['instanceId', 'provider', 'custom', 'name', 'baseURL', 'api', 'key', 'models']
-                                : endpoint === 'provider-models-save' ? ['instanceId', 'provider', 'models', 'revision']
-                                  : endpoint === 'provider-remove' ? ['instanceId', 'provider']
                           : endpoint === 'reconcile-delivery' ? ['instanceId', 'commandId', 'ticketId', 'deliveryId']
                             : endpoint === 'source-deliveries' ? ['instanceId', 'sourceId', 'after', 'limit']
                               : endpoint === 'observe-list' ? ['instanceId', 'conversationId', 'after', 'limit', 'query']
@@ -1052,8 +1094,16 @@ export async function createProductHost(context: Context, config: ProductHostCon
           || Object.hasOwn(goalFields, endpoint) || Object.hasOwn(reportFields, endpoint))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Schedule administration requires the local authorized product settings.')
         }
-        if (client && new Set(['provider-check', 'provider-recover', 'provider-models', 'provider-add', 'provider-models-save', 'provider-remove']).has(endpoint)) {
-          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Provider administration requires the local authorized product settings.')
+        if (providerEndpoint) {
+          const read = endpoint === 'providers' || endpoint === 'provider-plan' && payload.action === 'status'
+          if (client && (!read || client.revokedAt !== undefined || !client.grants.some(grant => grant.instanceId === instanceId && grant.capabilities.includes('read')))) {
+            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Provider administration requires the local authorized product settings.')
+          }
+          await engine!.assertProductAdmission()
+        }
+        if (endpoint === 'connector-x') {
+          await engine!.assertProductAdmission()
+          return xConnector!.dispatch(payload, client)
         }
         if (client && (endpoint === 'execution-policy-save' || endpoint.startsWith('remote-environment-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Execution and device administration requires the local authorized product settings.')
@@ -1137,7 +1187,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
         }
         if (connectorEndpoint || imEndpoint) {
           await engine!.assertProductAdmission()
-          if (connectorEndpoint) return connectors!.dispatch(endpoint, payload, client)
+          if (connectorEndpoint) {
+            const result = await connectors!.dispatch(endpoint, payload, client)
+            if (!client && endpoint === 'connector-service') await engine!.reconcileConnectorRequests().catch(() => {})
+            return result
+          }
           if (client && (client.revokedAt !== undefined || payload.operation !== 'list'
             || Object.keys(payload).some(key => key !== 'instanceId' && key !== 'operation')
             || !client.grants.some(grant => grant.instanceId === instanceId && grant.capabilities.includes('read')))) {
@@ -1673,6 +1727,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
             ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, !client)
           if (authorizePhoneHistory) {
             await extensionStorage.transaction(instanceId, authorizePhoneHistory)
+            restrictLocalQuestions(page.works.map(work => work.control))
             return page
           }
           if (page.works.some(work => work.control?.attention)) {
@@ -2140,7 +2195,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
                 ...(payload.after === undefined ? {} : { after: payload.after as string }),
                 ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
               : await engine!.workBoard(payload as unknown as WorkBoardRequest, client?.id, channels)
-            if (page.items.some(item => item.question) && !client?.id.startsWith('phone:')) {
+            if (client?.id.startsWith('phone:')) restrictLocalQuestions(page.items.map(item => item.question))
+            else if (page.items.some(item => item.question)) {
               await storage.transaction(instanceId, tx => projectQuestionAccess(tx, page.items.map(item => item.question), actorId, client))
             }
             return page
@@ -2268,23 +2324,24 @@ export async function createProductHost(context: Context, config: ProductHostCon
             ...(latest ? { semanticInspection: { status: latest.status, at: latest.at,
               ...(latest.error ? { errorCode: latest.error } : {}), ...(latest.coverage ? { coverage: latest.coverage } : {}) } } : {}) } }
         }
-        if (endpoint === 'provider-key') return setProviderKey(payload.provider as string, payload.value)
+        if (endpoint === 'provider-key') return setProviderKey(payload.provider as string, payload.value, payload)
+        if (endpoint === 'provider-plan') return plans.dispatch(payload, !!client)
         if (endpoint === 'provider-recover') {
           if (!recovery) throw new CoreError('INVALID_CONFIG', 'No gateway is awaiting verification.')
-          await engine!.assertProductAdmission()
           await recovery.restore(payload.token)
           return { saved: true }
         }
         if (endpoint === 'providers') return recovery && !client
-          ? { ...await productProviders.providersView(), recovery: await recovery.status() } : productProviders.providersView()
-        if (endpoint === 'provider-check') {
-          await engine!.assertProductAdmission()
-          return productProviders.checkProviderModel(payload)
-        }
+          ? { ...await productProviders.providersView(), recovery: await recovery.status() } : productProviders.providersView(!!client)
+        if (endpoint === 'provider-check') return productProviders.checkProviderModel(payload)
+        if (endpoint === 'provider-detail') return productProviders.providerDetail(payload)
+        if (endpoint === 'provider-update') return productProviders.updateProvider(payload)
+        if (endpoint === 'provider-probe') return productProviders.probeProvider(payload)
+        if (endpoint === 'provider-cancel') return productProviders.cancelProbe(payload)
         if (endpoint === 'provider-models') return productProviders.discoverModels(payload)
         if (endpoint === 'provider-add') return productProviders.addProvider(payload)
         if (endpoint === 'provider-models-save') return productProviders.saveProviderModels(payload)
-        if (endpoint === 'provider-remove') return productProviders.removeProvider(payload.provider as string)
+        if (endpoint === 'provider-remove') return productProviders.removeProvider(payload.provider as string, payload)
         if (endpoint === 'evidence') return engine!.readMainEvidence({ instanceId, workItemId: payload.workItemId as string,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           ref: payload.ref as { kind: 'ticket' | 'trigger' | 'decision' | 'mandate' | 'report' | 'attention' | 'delivery' | 'source-event' | 'source-thread';

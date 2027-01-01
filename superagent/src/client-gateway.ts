@@ -36,7 +36,8 @@ const productReads = new Set(['open', 'main-conversations', 'runtime-health', 'c
   'router-observation', 'worker-observation', 'main-conversation-search',
   'return-summary', 'activity-cursor', 'work-history', 'decision-center', 'source-center', 'preparation-review', 'preparation-review-list',
   'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'collaboration-summary', 'work-timeline', 'work-detail', 'work-control-read', 'delivery-review', 'work-members', 'work-question-read',
-  'im-accounts', 'channel-receipts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
+  'providers', 'provider-plan', 'im-accounts', 'channel-receipts', 'capability-list', 'capability-resolve',
+  'connector-registry', 'connector-auth', 'connector-service', 'connector-x', 'mailbox-account', 'mailbox-rule'])
 const productCommands = new Set(['send', 'main-conversation-rename', 'conversation-group', 'conversation-organize', 'main-conversation-fork', 'stop-main', 'work-stop', 'work-reconcile-stop',
   'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view',
   'work-resume', 'work-retry', 'reconcile-delivery', 'proactive-stop', 'work-follow-up', 'work-control-command', 'delivery-review-check', 'preparation-review-command'])

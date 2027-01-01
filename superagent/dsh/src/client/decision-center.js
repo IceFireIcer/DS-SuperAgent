@@ -113,7 +113,7 @@ function NativeDecision({ item, decide, remote, attempt }) {
     status === 'closed' && h('p', { role: 'status' }, t('This decision has changed. Refresh to check its status.')))
 }
 
-function DecisionRow({ item, state, edits, call, onSettled, onFailure, onOpen, redact, decide, expanded, attempts }) {
+function DecisionRow({ item, state, edits, call, onSettled, onFailure, onOpen, redact, decide, expanded, attempts, openConnectors }) {
   const { work, question, kind, operation } = item
   const review = kind === 'review'
   const open = event => onOpen({ ...work, kind: review ? 'result' : 'work',
@@ -126,7 +126,7 @@ function DecisionRow({ item, state, edits, call, onSettled, onFailure, onOpen, r
     work && !review && h('button', { type: 'button', className: 'bt-soft', 'data-open-work': work.workItemId,
       onClick: open }, t('Open work'))),
     kind === 'question' && operation && h(Operation, item),
-    kind === 'question' && (question ? h(MainQuestion, { control: question, goal: item.goal, expanded, edits,
+    kind === 'question' && (question ? h(MainQuestion, { control: question, goal: item.goal, expanded, edits, openConnectors,
       state: { ...state, conversationId: work.conversationId }, call, onFailure, onSettled: () => onSettled(item), redact })
       : h('div', { className: 'bt-decision-missing' }, item.goal && h('h3', null, item.goal), h('strong', null, item.title),
         h('p', null, t('The question record is incomplete. Open the work to check its source.')))),
@@ -150,7 +150,7 @@ const rowButton = row => row?.querySelector('.bt-question-header') ?? row?.query
 const rowsIn = list => [...list.querySelectorAll('[data-decision-id]')]
 
 function Center({ state, call, edits, redact, onOpen, onSettled, onRevoked, focusId, initialKind, position, attempts,
-  notification, onShowAll }) {
+  notification, onShowAll, openConnectors }) {
   const { instanceId } = state.binding
   const [kind, setKind] = useState(initialKind ?? 'all')
   const [page, setPage] = useState(null)
@@ -380,7 +380,7 @@ function Center({ state, call, edits, redact, onOpen, onSettled, onRevoked, focu
       !page && busy && h('p', { role: 'status' }, t('Loading…')),
       page && !notification && !page.items.length && h('p', { role: 'status' }, t(counts.total ? 'No pending items match this filter.' : 'No pending decisions.')),
       page?.items.length ? h('ul', null, page.items.map(item => h(DecisionRow, { key: item.revision,
-        item, state, call, edits, onOpen, decide, onSettled: settled, onFailure: revoke, redact, attempts,
+        item, state, call, edits, onOpen, decide, onSettled: settled, onFailure: revoke, redact, attempts, openConnectors,
         expanded: item.id === focusId }))) : null),
     page && !notification && (page.previous || page.cursor) && h('div', { className: 'bt-decision-pages' },
       pageButton(page.previous, 'Previous'), h('span', null, t('{first}–{last} of {total}', {

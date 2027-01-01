@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { runInThisContext } from 'node:vm'
 import { build } from 'esbuild'
 import { SqliteStorage } from '../dist/storage.js'
+import { memoryStorage } from './fixtures/memory-storage.mjs'
 
 async function loadModule(file) {
   const entry = fileURLToPath(new URL(`../src/im-accounts/${file}.ts`, import.meta.url))
@@ -384,8 +385,9 @@ test('WeChat renders a local QR with a deadline and only saves the credential af
         assert.equal(url.searchParams.get('verify_code'), '2468')
         return json({ status: 'confirmed', bot_token: credential, ilink_bot_id: 'wechat-fixture', baseurl: url.origin })
       }
+      assert.equal(new Headers(request.headers).get('authorization'), `Bearer ${credential}`)
+      if (url.pathname === '/ilink/bot/msg/notifystart') return json({ ret: 0 })
       assert.equal(url.pathname, '/ilink/bot/getupdates')
-      assert.equal(request.headers.Authorization, `Bearer ${credential}`)
       return json({ ret: 0, msgs: [], get_updates_buf: '' })
     },
   })
@@ -443,4 +445,105 @@ test('a disconnected transport retries, while an unconfirmed send preserves an u
   await assert.rejects(send(), { code: 'IM_SEND_REJECTED' })
   mode = 'lost'
   await assert.rejects(send(), { code: 'IM_SEND_UNKNOWN' })
+})
+
+test('two accounts isolate a shared chat, group members, replacement bindings and deliveries across restore', async t => {
+  const storage = memoryStorage()
+  const records = new Map()
+  const vault = {
+    async create(_instanceId, value) { const ref = randomUUID(); records.set(ref, value); return ref },
+    async withSecret(_instanceId, ref, use) { return use(records.get(ref)) },
+    async ensureRevoked(_instanceId, ref) { records.delete(ref) },
+  }
+  const inboxes = [[], []]
+  const received = []
+  const replies = []
+  const connect = () => new ImAccounts({ instanceId: 'home', storage, vault,
+    onMessage: async message => { received.push(message) },
+    validateBinding: async ({ workspaceId }) => assert.equal(workspaceId, 'work'),
+    fetch: async (url, request) => {
+      const index = url.includes('/bot1111:') ? 0 : 1
+      const body = JSON.parse(request.body)
+      if (url.endsWith('/getMe')) return json({ ok: true, result: { id: index + 1, username: 'helper', is_bot: true } })
+      if (url.endsWith('/getUpdates')) {
+        await sleep()
+        return json({ ok: true, result: inboxes[index].filter(item => item.update_id >= body.offset) })
+      }
+      replies.push([index, String(body.chat_id), body.text])
+      return json({ ok: true, result: { message_id: replies.length } })
+    },
+  })
+  let accounts = connect()
+  t.after(() => accounts.close())
+  const call = (operation, accountId, extra = {}) => accounts.dispatch({ instanceId: 'home', operation, platform: 'telegram', accountId, ...extra })
+  const list = async () => (await accounts.dispatch({ instanceId: 'home', operation: 'list' })).accounts.filter(row => row.platform === 'telegram')
+  const bots = []
+  for (const id of ['1111', '2222']) {
+    const account = await call('connect', undefined, { label: id, credentials: { botToken: [id, 'fixture'.repeat(4)].join(':') } })
+    bots.push(account.accountId)
+  }
+  const ready = async () => (await list()).every(row => row.state === 'connected')
+  await until(ready, 'both accounts connected')
+  await assert.rejects(call('disconnect'), { code: 'INVALID_INPUT' })
+  async function pair(index, chatType) {
+    const id = bots[index]
+    const challenge = await call('pair-start', id, { chatType })
+    const inbox = inboxes[index]
+    const text = (chatType === 'group' ? '@helper ' : '') + 'pair ' + challenge.code
+    inbox.push(telegramUpdate(inbox.length + 1, 42, text, chatType === 'group' ? 'group' : 'private'))
+    const candidate = await until(async () => (await list()).find(row => row.accountId === id).pairing?.proposalId, 'candidate')
+    return call('pair-approve', id, { proposalId: candidate })
+  }
+  await pair(0, 'direct')
+  await pair(1, 'direct')
+  const group = await pair(1, 'group')
+  assert.equal(group.pairs.length, 2)
+  for (const inbox of inboxes) inbox.push(telegramUpdate(inbox.length + 1, 42, 'hello'))
+  const sender = (user, text) => {
+    const event = telegramUpdate(inboxes[1].length + 1, 42, text, 'group')
+    event.message.from.id = user
+    inboxes[1].push(event)
+  }
+  sender(7, 'unmentioned')
+  sender(7, '@helper first')
+  sender(8, '@helper second')
+  await until(() => received.length >= 4, 'separate private messages and shared group')
+  assert.deepEqual(received.filter(row => row.text === 'hello').map(row => row.accountId).sort(), [...bots].sort())
+  assert.deepEqual(received.filter(row => row.chatType === 'group').map(row => row.senderId), ['7', '8'])
+  const privateChat = received.find(row => row.accountId === bots[0])
+  const first = received.find(row => row.text === 'first')
+  await call('pause', bots[0])
+  assert.equal(accounts.isPaired(privateChat), false)
+  await accounts.close()
+  accounts = connect()
+  await accounts.restore()
+  await until(async () => (await list()).find(row => row.accountId === bots[1]).state === 'connected', 'group resumed')
+  assert.equal(accounts.isPaired(first), true)
+  assert.equal(accounts.isPaired(privateChat), false)
+  const send = () => accounts.send(first, 'reply', 'delivery', new AbortController().signal, {
+    buttons: [{ label: 'Review', data: 'Q-abcd: 1' }],
+  })
+  await send()
+  await send()
+  assert.deepEqual(replies, [[1, '42', 'reply']])
+  for (const sender of [8, 7]) {
+    inboxes[1].push({ update_id: inboxes[1].length + 1, callback_query: { id: `choice-${sender}`,
+      data: 'Q-abcd: 1', from: { id: sender, is_bot: false }, message: { message_id: 1, chat: { id: 42, type: 'group' } } } })
+  }
+  await until(() => received.find(row => row.actionId === 'choice-7'), 'issued button')
+  assert.deepEqual(received.filter(row => row.actionId).map(row => row.senderId), ['7'])
+  await call('pair-bind', bots[1], { pairId: first.pairId, workspaceId: 'work' })
+  assert.equal(accounts.isPaired(first), false)
+  await assert.rejects(send(), { code: 'SOURCE_NOT_AUTHORIZED' })
+  sender(7, '@helper rebound')
+  const rebound = await until(() => received.find(row => row.text === 'rebound'), 'newly bound group')
+  assert.equal(rebound.workspaceId, 'work')
+  await call('pair-revoke', bots[1], { pairId: rebound.pairId })
+  assert.equal(accounts.isPaired(rebound), false)
+  await call('reconnect', bots[0])
+  await until(ready, 'first account reconnected')
+  assert.equal(accounts.isPaired(privateChat), true)
+  await call('disconnect', bots[1])
+  assert.equal(records.size, 1)
+  assert.equal(accounts.isPaired(privateChat), true)
 })

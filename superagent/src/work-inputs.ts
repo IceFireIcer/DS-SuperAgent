@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { CoreError, identifier, triggerDeliveryTarget, type DesktopSource, type PathGrant, type Source, type Work } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
 import { isCurrentSourceEvent, type SourceEvent, type SourceEvents } from './source-events.js'
-import { answerSourceQuestion, humanInputDenial, sourceControl, sourceHumanGrant, ticketReceivesSource,
+import { answerSourceQuestion, humanInputDenial, sameImRequester, sourceControl, sourceHumanGrant, ticketReceivesSource,
   type HumanGrant, type ImSourceAuthority, type SourceAttentions, type SourceControl } from './source-ownership.js'
 import type { Effect, EffectHandler, EffectRequest, EffectResult } from './effects.js'
 import type { Assignment, ReadyReport } from './execution.js'
@@ -416,7 +416,7 @@ export class WorkInputs {
     if (!ticket || !trigger || ticket.instanceId !== tx.instanceId || trigger.instanceId !== tx.instanceId
       || !ticketReceivesSource(trigger, event.source)) return undefined
     const requester = trigger.deliveryOrigin?.authorId ?? (await tx.get<SourceEvent>('source-event', trigger.id))?.authorId
-    if (requester !== event.authorId) return undefined
+    if (requester !== event.authorId || !await sameImRequester(tx, event, trigger.deliveryOrigin?.eventId ?? trigger.eventId)) return undefined
     const assignment = await tx.get<{ generation: string }>('assignment', ticketId)
     return { commandId: stableKey('source-stop:', [event.id]), ticketId, expectedTicketVersion: ticket.directionVersion ?? 1,
       ...(assignment ? { expectedGeneration: assignment.generation } : {}), reason: 'Stopped by the original requester in the source discussion.' }

@@ -3,7 +3,7 @@ import { AccountModelOverview } from './account-settings.js'
 import { getAppearance } from './appearance.js'
 import {
   CalendarIcon, ChevronRightIcon, ConnectorIcon, FolderIcon, GaugeIcon, PeopleIcon,
-  SlidersIcon, TerminalIcon,
+  SideIcon, SlidersIcon, TerminalIcon,
 } from './icons.js'
 import { t } from './i18n.js'
 import { roleName } from './roles.js'
@@ -71,6 +71,7 @@ export function SettingsOverview({ overview = {}, onNavigate, available = () => 
     ].filter(([id]) => isReadOnly(id)),
     ['capabilities', TerminalIcon, 'Tool permissions'],
     ['connectors', ConnectorIcon, 'Connectors'],
+    ['im', SideIcon, 'IM'],
     ['scheduled-tasks', CalendarIcon, 'Scheduled tasks'],
     ['usage-overview', GaugeIcon, 'Usage'],
   ].filter(([id]) => canOpen(id))

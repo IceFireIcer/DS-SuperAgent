@@ -5,6 +5,7 @@ import { renderRoleInstructions } from './instruction-history.js'
 import { foldSurface, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { contextEndpoint, RoleContextAccess } from './role-context.js'
 import { WorkerModelRouting, type PoolRequest } from './worker-model-pool.js'
+import { abortedChunk, providerGate } from './provider-gate.js'
 import { prepareContextRecall } from './context-recall.js'
 import type { CapabilityLifecycle } from './capability-lifecycle.js'
 import type { UsageBudgets, UsageBudgetRequest, UsageBudgetScope } from './usage-budgets.js'
@@ -869,6 +870,7 @@ export class NativeSessions {
     if (pressureTrace && request.content) delete pressureTrace.omittedInjections
     const messageId = request.messageId ?? randomUUID()
     const budgets = this.budgets
+    const capacity = providerGate(this.context)
     let pending: { id: string; started: number; offset: number } | undefined
     let admissionError: unknown
     let transientTokens = 0
@@ -972,7 +974,17 @@ export class NativeSessions {
           return step === 1 && decision.kind === 'enter' ? { ...decision, startsRequestSeries: true } : decision
         })
         scoped.on('llm/stream', async function* (options, next) {
-          if (options.sessionId !== request.sessionId || options.purpose) return yield* next()
+          if (options.sessionId !== request.sessionId) return yield* next()
+          using slot = await capacity.admit(options, options.purpose ? undefined : request)
+          if (!slot || options.signal?.aborted) {
+            if (pending && !routing && !request.workerDispatch && !options.purpose) {
+              await budgets!.cancel(pending.id)
+              pending = undefined
+            }
+            yield abortedChunk('Request aborted while waiting for provider capacity')
+            return
+          }
+          if (options.purpose) return yield* slot.stream(next)
           const dispatch = request.workerDispatch
           const attempt = dispatch ? randomUUID() : undefined
           try {
@@ -1037,7 +1049,7 @@ export class NativeSessions {
           const startedAt = Date.now()
           let reported: TokenUsage | undefined
           try {
-            const stream = next()
+            const stream = slot.stream(next)
             for await (const chunk of routing ? routing.observe(stream) : stream) {
               if (chunk.type === 'usage') reported = chunk.usage
               try { assertCurrent() } catch (error) { return failAdmission(agent, error) }

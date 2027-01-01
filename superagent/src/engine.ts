@@ -29,12 +29,15 @@ import type { NativeSessions } from './native-sessions.js'
 import { environmentLocation, sameEnvironment, type EnvironmentLocation, type EnvironmentProbe, type ExecutionEnvironment } from './environment.js'
 import { unsupportedAssetCapabilities, assertReferenceShape, attachmentBytes, UnsupportedEnvironmentCombination,
   type EnvironmentAssetCapabilities, type EnvironmentAssetReference } from './environment-assets.js'
-import { feishuQuestionAnswer, humanInputDenial, sourceHumanGrant } from './source-ownership.js'
+import { feishuQuestionAnswer, humanInputDenial, requesterForPolicy, sourceHumanGrant } from './source-ownership.js'
+import type { ImBinding } from './im-accounts/types.js'
+import type { ImDestination } from './main-source.js'
 import { routeSourceIntake } from './source-intake.js'
 import { SourceEvents, isCurrentSourceEvent, sourceIntakeForEvent, type AcceptSourceRequest, type ReceiveSourceEvent, type SourceEvent, type SourceObjectRef } from './source-events.js'
 import { SourceEvaluations, validateIntakePolicy, type SourceEvaluation } from './source-evaluations.js'
 import { associatedInput, WorkInputs, type TicketDirection, type WorkInput, type WorkNote } from './work-inputs.js'
-import { Attentions, type Attention } from './attention.js'
+import { Attentions, localReviewNotice, requiresLocalReview, type Attention } from './attention.js'
+import { answerConnectorIn, settleRequests } from './product-connectors/requests.js'
 import { Slots, type SlotOptions, type SlotSnapshot } from './slots.js'
 import { Jobs, type JobsOptions, type JobView } from './jobs.js'
 import type { Previews, PreviewView } from './previews.js'
@@ -48,6 +51,7 @@ import { feishuQuestionCode } from './feishu-delivery.js'
 import { ProductCredentialManager } from './product-credential-manager.js'
 import { ProductCredentialImports, type CredentialImportAdapter } from './product-credential-imports.js'
 import type { WorkerMcpBinding } from './worker-mcp-tool.js'
+import type { ConnectorServices } from './product-connectors/services.js'
 import { ProductMcpConfiguration } from './product-mcp-configuration.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
 import { OperationPolicy } from './operation-policy.js'
@@ -200,6 +204,7 @@ export class Engine {
   private readonly roleConfig: RoleConfigStore
   private workspaces: ProductWorkspaces | undefined
   private capabilityLibrary: CapabilityLibrary | undefined
+  private connectorServices?: ConnectorServices
   private imSourceAuthority: ((tx: AsyncTx, event: SourceEvent) => Promise<boolean>) | undefined
   private readonly productUsage: ProductUsage
   private readonly initialWorkDirectoryId: string | undefined
@@ -649,6 +654,8 @@ export class Engine {
             ...(actorAllowed ? { handoff: handoffProjection } : {}),
             ...(attention ? { attention: { id: attention.id, version: attention.sequence, status: attention.status,
               question: attention.question, options: [...attention.options], freeText: attention.freeText ?? true,
+              ...(requiresLocalReview(attention) ? { localOnly: true } : {}),
+              ...(attention.connectorRequest ? { connectorRequest: structuredClone(attention.connectorRequest) } : {}),
               ...(attention.profileReview ? { profileReview: structuredClone(attention.profileReview) } : {}),
               ...(attention.directionVersion === undefined ? {} : { directionVersion: attention.directionVersion }),
               ...(unavailable ? { unavailable } : {}),
@@ -702,7 +709,10 @@ export class Engine {
         },
         notifyMain: async (notification, signal, isCurrent) =>
           (await this.mainForId(notification.mainId)).notify(notification, signal, isCurrent),
-        notifyMainSource: (handoff, signal) => this.main.notifySource(handoff, signal),
+        notifyMainSource: async (handoff, signal) => {
+          const main = handoff.imDestination ? await this.mainForId(handoff.mainId) : this.main
+          return main.notifySource(handoff, signal)
+        },
         authorizeImSource: async (tx, event) => await this.imSourceAuthority?.(tx, event) ?? false,
         applyFollowUp: (tx, request) => this.inputs.attachMainFollowUp(tx, request),
         readContext: request => this.context.read(request),
@@ -721,7 +731,7 @@ export class Engine {
     } : {}), outbox: this.outbox.handler() })
   }
 
-  private async admitSource(tx: AsyncTx, event: SourceEvent, mainId?: string) {
+  private async admitSource(tx: AsyncTx, event: SourceEvent, mainId?: string, destination?: ImDestination) {
     const policy = await tx.get<StoredPolicy>('policy-state', this.policyKey())
     return routeSourceIntake(tx, event, {
       source: this.source, policy: policy?.configuration, policyRevision: policy?.revision,
@@ -730,12 +740,12 @@ export class Engine {
       attentions: this.attentions,
       proactive: this.processingPaused ? undefined : this.proactive,
       ...(mainId ? { handoff: (transaction: AsyncTx, input: SourceEvent) =>
-        this.enqueueMainSource(transaction, input, mainId, `main-source:${input.id}`) } : {}),
+        this.enqueueMainSource(transaction, input, mainId, `main-source:${input.id}`, destination) } : {}),
     })
   }
 
-  private async enqueueMainSource(tx: AsyncTx, event: SourceEvent, mainId: string, commandId: string) {
-    const handoff = await this.mainSources.create(tx, { event, mainId, commandId })
+  private async enqueueMainSource(tx: AsyncTx, event: SourceEvent, mainId: string, commandId: string, destination?: ImDestination) {
+    const handoff = await this.mainSources.create(tx, { event, mainId, commandId, ...(destination && { imDestination: destination }) })
     await this.effects.enqueue(tx, { key: `handoff:${handoff.id}`, stream: 'notice', scope: `main:${mainId}`,
       payload: { type: 'main-source-handoff', handoffId: handoff.id } })
     return handoff
@@ -772,11 +782,12 @@ export class Engine {
    * Source-local Main intake. A Thread with existing ownership keeps normal fan-out; every other
    * authorized human request becomes a Main handoff without starting an Eval or Ticket.
    */
-  async receiveSourceForMain(event: ReceiveSourceEvent) {
+  async receiveSourceForMain(event: ReceiveSourceEvent, destination?: ImDestination) {
     await this.ensurePolicy()
     await this.assertHostAdmission()
-    const mainId = await this.main.sourceDestination({ instanceId: this.instanceId })
-    const receipt = await this.sourceEvents.receive(event, (tx, sourceEvent) => this.admitSource(tx, sourceEvent, mainId))
+    if (destination && this.source.kind !== 'im') throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only a paired chat can select its Main.')
+    const mainId = destination?.mainId ?? await this.main.sourceDestination({ instanceId: this.instanceId })
+    const receipt = await this.sourceEvents.receive(event, (tx, sourceEvent) => this.admitSource(tx, sourceEvent, mainId, destination))
     if (receipt.status === 'recorded') this.evaluations?.scheduleClassifications()
     // Legacy receipts predate atomic admission and may have been committed without their handoff.
     if (receipt.status === 'recorded' && !receipt.intake && receipt.eventId && event.type !== 'deleted'
@@ -823,7 +834,7 @@ export class Engine {
       }
       const policy = await tx.get<StoredPolicy>('policy-state', this.policyKey())
       const allowed = policy?.configuration.allowedRequesterIds ?? this.source.intake?.allowedRequesterIds ?? this.source.allowedActorIds
-      if (event.authorKind !== 'human' || event.addressing === 'ambient' || !allowed.includes(event.authorId)) {
+      if (event.authorKind !== 'human' || event.addressing === 'ambient' || !allowed.includes(requesterForPolicy(event))) {
         throw new CoreError('ACTOR_NOT_ALLOWED', 'Only a currently authorized addressed human request can enter Main.')
       }
       const handoff = await this.enqueueMainSource(tx, event, mainId, command.commandId)
@@ -1047,7 +1058,7 @@ export class Engine {
         ? await authorizedScheduleEvent(tx, event, this.source.actorId, 'main').catch(() => undefined) : undefined
       if (!handoff || handoff.mainId !== brief.mainId || handoff.workBriefId !== brief.id || handoff.state !== 'delegated'
         || !event || !await isCurrentSourceEvent(tx, event) || event.authorId !== handoff.authorId
-        || (event.source.kind === 'schedule' ? !scheduled : !policy?.configuration.allowedRequesterIds.includes(event.authorId))) {
+        || (event.source.kind === 'schedule' ? !scheduled : !policy?.configuration.allowedRequesterIds.includes(requesterForPolicy(event)))) {
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The delegated Ticket no longer has a current authorized Main source.')
       }
       if (scheduled) return undefined
@@ -2015,6 +2026,32 @@ export class Engine {
     this.imSourceAuthority = authorize
   }
 
+  async imDestination(binding: ImBinding & { chatType?: 'direct' | 'group' }, threadId?: string): Promise<ImDestination> {
+    const { workspaceId, mainId } = binding
+    if (workspaceId !== undefined) identifier(workspaceId, 'workspaceId')
+    if (mainId !== undefined) identifier(mainId, 'mainId')
+    const index = mainId && (await this.scanAll<MainConversationIndex>('main-conversation')).find(item => item.value.mainId === mainId)?.value
+    const workspace = await this.storage.transaction(this.instanceId, async tx => {
+      if (mainId) {
+        if (!index || index.conversationId.startsWith('automation:')
+          || !(await activeConversations(tx, await navigationScope(tx, this.source.actorId), [index])).length
+          || (await this.conversationBindingIn(tx, index.conversationId)).mainId !== mainId) {
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Choose an active Main conversation in this instance.')
+        }
+        if (index.projectId && !workspaceId) throw new CoreError('ENVIRONMENT_DENIED', 'Choose the workspace of the selected Main conversation.')
+      }
+      if (!workspaceId) return
+      if (!this.workspaces) throw new CoreError('UNAVAILABLE', 'Workspace selection is unavailable.')
+      return this.workspaces.chatIn(tx, workspaceId, index ? index.projectId : undefined, this.source.actorId)
+    })
+    // Direct pairs retain their transcript in Main and their separate per-thread DSH Session.
+    const dedicated = threadId && (workspace || binding.chatType === 'group')
+    const conversationId = index ? index.conversationId : dedicated ? threadId : 'main'
+    const request = { instanceId: this.instanceId, conversationId }
+    const target = mainId ?? await this.mainFor(request).sourceDestination(request)
+    return { mainId: target, conversationId, ...(workspace && { workspace }), ...(mainId || dedicated ? { useMainSession: true } : {}) }
+  }
+
   productExtensionStorage(): Storage {
     const guard = (storage: Storage, ownsConnection: boolean): Storage => ({
       transaction: (instanceId, operation) => {
@@ -2871,7 +2908,19 @@ export class Engine {
 
   configureWorkScopes(workspaces: ProductWorkspaces, operations: OperationPolicy) {
     this.workspaces = workspaces
+    this.connectorServices?.configureWorkspaces(workspaces)
     this.execution?.configureWorkScopes(workspaces, operations)
+  }
+
+  configureConnectorServices(services: ConnectorServices) {
+    this.connectorServices = services
+    if (this.workspaces) services.configureWorkspaces(this.workspaces)
+    this.execution?.configureConnectorServices(services)
+  }
+
+  async reconcileConnectorRequests() {
+    if (!this.connectorServices || this.processingPaused) return
+    await settleRequests(this.productExtensionStorage(), this.instanceId, this.connectorServices, command => this.answerMainAttention(command))
   }
 
   configureCapabilityLibrary(credentials?: WorkerMcpBinding['credentials'], inventory?: PluginInventory,
@@ -4959,8 +5008,8 @@ export class Engine {
       const external = github || im || sourceInstanceId.startsWith('feishu:') || this.source.kind && this.source.kind !== 'desktop'
       const origin = trigger.deliveryOrigin
       const allowed = async (id: string, actor: string) => (await sourceHumanGrant(tx, this.source, id)).allowedRequesterIds.includes(actor)
-      const authorized = (!origin || await allowed(origin.source.sourceInstanceId, origin.authorId))
-        && (!external || await allowed(sourceInstanceId, actorId))
+      const authorized = (!origin || await allowed(origin.source.sourceInstanceId, requesterForPolicy(origin)))
+        && (!external || await allowed(sourceInstanceId, im ? this.source.actorId : actorId))
       if (im) {
         const event = await tx.get<SourceEvent>('source-event', origin?.sourceEventId ?? trigger.id)
         if (!event || event.instanceId !== this.instanceId || event.source.sourceInstanceId !== sourceInstanceId
@@ -5163,6 +5212,9 @@ export class Engine {
       await this.assertHostAdmissionIn(tx)
       const attention = await tx.get<Attention>('attention', command.attentionId)
       if (!attention) throw new CoreError('NOT_FOUND', 'The Attention does not exist.')
+      if (requiresLocalReview(attention) && (command.sourceEventId || receiver || mainAnswer?.client || this.source.kind && this.source.kind !== 'desktop')) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', localReviewNotice)
+      }
       if (command.ticketId !== undefined && command.ticketId !== attention.ticketId) {
         throw new CoreError('ATTENTION_STALE', 'The named work no longer owns this question.')
       }
@@ -5202,14 +5254,24 @@ export class Engine {
         crossQuestionInput = input
       } else if (originTicket && attention.questionSourceEventId) {
         const question = await tx.get<SourceEvent>('source-event', attention.questionSourceEventId)
-        const ownerships = await this.inputs.ownershipsForEventInTransaction(tx, attention.questionSourceEventId)
-        const ownership = ownerships.find(candidate => candidate.ticketId === attention.ticketId && candidate.state === 'owned')
-        const input = ownership ? await this.inputs.getInput(tx, ownership.inputId) : undefined
-        if (!question || !input || !await isCurrentSourceEvent(tx, question)
+        // Main delegates the original event directly. Only later human inputs have Worker ownership records.
+        const original = managedOrigin && trigger.deliveryOrigin?.sourceEventId === attention.questionSourceEventId
+        const policy = await sourceHumanGrant(tx, this.source, attention.destination.sourceInstanceId)
+        if (!question || !await isCurrentSourceEvent(tx, question) || question.authorKind !== 'human'
+          || !policy.allowedRequesterIds.includes(requesterForPolicy(question)) || policy.selfActorIds?.includes(question.authorId)
+          || question.source.kind === 'im' && !await this.imSourceAuthority?.(tx, question)
           || question.source.sourceInstanceId !== attention.destination.sourceInstanceId
           || question.authorId !== attention.destination.actorId || question.objectId !== attention.destination.eventId
           || question.threadId !== attention.destination.threadId) {
-          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The original-source Attention is no longer backed by an active human Input.')
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The original source of this question is no longer authorized.')
+        }
+        if (!original) {
+          const ownerships = await this.inputs.ownershipsForEventInTransaction(tx, question.id)
+          const ownership = ownerships.find(candidate => candidate.ticketId === attention.ticketId && candidate.state === 'owned')
+          const input = ownership && await this.inputs.getInput(tx, ownership.inputId)
+          if (input?.sourceEventId !== question.id || input.ticketId !== attention.ticketId) {
+            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The original-source Attention is no longer backed by an active human Input.')
+          }
         }
       }
       const answerers = this.source.intake?.allowedRequesterIds ?? this.source.allowedActorIds
@@ -5231,7 +5293,9 @@ export class Engine {
       }
       if (!command.sourceEventId && !answerers.includes(actorId)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This actor cannot answer work questions.')
       if (!foreign && !originTicket && !managedOrigin && actorId !== attention.destination.actorId) throw new CoreError('ANSWER_ACTOR_MISMATCH', 'The current actor does not match the question recipient.')
+      const connectorNote = await answerConnectorIn(tx, this.connectorServices, attention, mainAnswer?.target, answerText)
       const result = await this.attentions.answer(tx, { ticketId: attention.ticketId, attentionId: attention.id, text: answerText,
+        ...(connectorNote ? { connectorNote } : {}),
         commandId: command.commandId, actorId, ...(command.sourceEventId ? { sourceEventId: command.sourceEventId } : {}),
         ...(command.expectedGeneration === undefined ? {} : { expectedGeneration: command.expectedGeneration }),
         ...(command.expectedVersion === undefined ? {} : { expectedVersion: command.expectedVersion }),

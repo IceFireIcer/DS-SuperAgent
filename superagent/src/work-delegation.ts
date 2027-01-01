@@ -17,6 +17,7 @@ import { completedMainUpdateReply, type MainMessage, type MainSessionLink } from
 import type { Assignment, ReadyReport, StopState } from './execution.js'
 import type { Attention } from './attention.js'
 import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
+import { requesterForPolicy } from './source-ownership.js'
 import { authorizedScheduleEvent, scheduleSourceEnabled } from './product-schedules.js'
 import type { ContextCard, ContextRef, ContextRequest } from './context.js'
 import { assertReferenceShape, type EnvironmentAssetReference } from './environment-assets.js'
@@ -518,6 +519,8 @@ export interface MainWorkControl {
     status: 'waiting' | 'answered' | 'superseded'
     question: string
     profileReview?: import('./attention.js').QuestionContext['profileReview']
+    localOnly?: true
+    connectorRequest?: import('./attention.js').QuestionContext['connectorRequest']
     options: string[]
     freeText: boolean
     directionVersion?: number
@@ -1233,7 +1236,7 @@ export class WorkDelegation {
           await assertGoalItemsIn(transaction, scheduled.goal, requestedItems)
         }
         if (!sourceEvent || !await isCurrentSourceEvent(transaction, sourceEvent) || sourceEvent.authorId !== sourceHandoff.authorId || sourceEvent.source.sourceInstanceId !== sourceHandoff.sourceInstanceId
-          || (sourceEvent.source.kind === 'schedule' ? !scheduled : !policy?.configuration.allowedRequesterIds.includes(sourceEvent.authorId))
+          || (sourceEvent.source.kind === 'schedule' ? !scheduled : !policy?.configuration.allowedRequesterIds.includes(requesterForPolicy(sourceEvent)))
           || sourceEvent.source.kind === 'im' && !await this.options.authorizeImSource?.(transaction, sourceEvent)) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The Main source handoff is no longer current and authorized.')
         }
@@ -1459,7 +1462,7 @@ export class WorkDelegation {
                   : sourceEvent.type === 'deleted' || sourceEvent.addressing === 'ambient'
                     || (sourceEvent.source.kind === 'schedule' ? !scheduled : sourceEvent.authorKind !== 'human') ? 'SOURCE_NOT_AUTHORIZED'
                     : scheduled ? undefined : !policy ? 'SOURCE_POLICY_MISSING'
-                      : !policy.configuration.allowedRequesterIds.includes(sourceEvent.authorId) ? 'SOURCE_ACTOR_NOT_ALLOWED' : undefined
+                      : !policy.configuration.allowedRequesterIds.includes(requesterForPolicy(sourceEvent)) ? 'SOURCE_ACTOR_NOT_ALLOWED' : undefined
             let attachmentReason: string | undefined
             if (!staleReason && current.attachments?.length) {
               if (!current.environmentId || !current.sourceActorId) attachmentReason = 'ATTACHMENT_ENVIRONMENT_MISSING'

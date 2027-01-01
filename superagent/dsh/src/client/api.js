@@ -13,7 +13,8 @@ const productEndpoints = new Set(`
   work-answer work-answer-view work-question-read work-board collaboration-summary work-timeline work-detail work-members work-follow-up supervision supervision-inspect supervision-decide
   router-observation worker-observation main-conversation-search
   settings settings-save settings-efforts providers provider-key provider-check provider-recover provider-models provider-add provider-models-save
-  provider-remove builtin-plugins directory-options directory-pick directory-list
+  provider-remove provider-detail provider-update provider-probe provider-cancel provider-plan
+  builtin-plugins directory-options directory-pick directory-list
   directory-register directory-default-save execution-options execution-policy-save
   project-index-save project-index-share project-index-forget project-index-query project-index-read
   proactive-approve
@@ -52,7 +53,8 @@ const productEndpoints = new Set(`
   capability-request-review capability-request-install capability-request-verify capability-request-enable
   operation-policy-list operation-policy-save operation-policy-delete operation-authorization
   operation-approval-list operation-approval-decide operation-approval-revoke
-  channel-receipts connector-registry connector-save connector-auth connector-import mailbox-account mailbox-rule mailbox-reply im-accounts
+  channel-receipts connector-registry connector-service connector-save connector-auth connector-import connector-x
+  mailbox-account mailbox-rule mailbox-reply im-accounts
 `.trim().split(/\s+/u))
 
 function connectionKey(connection) {

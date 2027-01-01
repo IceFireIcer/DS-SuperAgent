@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { Client, StreamableHTTPClientTransport, type JsonSchemaType, type Tool } from '@modelcontextprotocol/client'
+import { Client, StreamableHTTPClientTransport, type JsonSchemaType, type Tool, type Transport } from '@modelcontextprotocol/client'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv'
 import { canonicalJson } from './commands.js'
 import { CoreError, identifier } from './model.js'
@@ -20,6 +20,8 @@ export interface WorkerMcpBinding {
   config: WorkerMcpConfig
   credentials: { use<T>(request: CredentialUse, consume: (secret: string) => Promise<T>): Promise<T> }
   revalidate?: (tx: AsyncTx) => Promise<void>
+  transport?: (secret: string, signal: AbortSignal) => { transport: Transport; sensitive: string[] }
+  readOnly?: boolean
 }
 
 export interface WorkerMcpDispatch {
@@ -64,17 +66,24 @@ type Scope = () => Promise<CredentialUse>
 type RecordResult = (outcome: 'success' | 'failed', output: Record<string, unknown>) => void
 export interface McpCatalogEntry { tool: Tool; version: string }
 
-function catalogEntries(tools: Tool[], config: WorkerMcpConfig, client: Client, secret: string) {
+function containsCredential(text: string, sensitive: string[]) {
+  return sensitive.some(secret => secret && (text.includes(secret) || text.includes(JSON.stringify(secret).slice(1, -1))
+    || text.includes(encodeURIComponent(secret))))
+}
+
+function catalogEntries(tools: Tool[], binding: WorkerMcpBinding, client: Client, sensitive: string[]) {
+  const { config } = binding
   const server = client.getServerVersion()
   const seen = new Set<string>()
   const entries: McpCatalogEntry[] = []
   for (const tool of tools) {
+    if (binding.readOnly && tool.annotations?.readOnlyHint !== true) continue
     if (config.toolName !== '*' && tool.name !== config.toolName) continue
     if (!toolNamePattern.test(tool.name)) continue
     if (seen.has(tool.name)) throw new CoreError('MCP_TOOL_CONFLICT', 'The MCP server returned a duplicate tool name.')
     seen.add(tool.name)
     const definition = canonicalJson(tool)
-    if (secret && (definition.includes(secret) || definition.includes(JSON.stringify(secret).slice(1, -1)))) continue
+    if (containsCredential(definition, sensitive)) continue
     const version = createHash('sha256').update(canonicalJson([server?.name ?? null, server?.version ?? null, definition])).digest('hex')
     entries.push({ tool, version })
   }
@@ -83,7 +92,7 @@ function catalogEntries(tools: Tool[], config: WorkerMcpConfig, client: Client, 
 
 /** A fresh connection pins the selection to this server's current definition and credential. */
 async function withCatalog<Result>(binding: WorkerMcpBinding, scope: Scope, signal: AbortSignal,
-  consume: (entries: McpCatalogEntry[], client: Client, current: CredentialUse, secret: string) => Promise<Result>) {
+  consume: (entries: McpCatalogEntry[], client: Client, current: CredentialUse, sensitive: string[]) => Promise<Result>) {
   signal.throwIfAborted()
   const use = await scope()
   let failureCode: string | undefined
@@ -93,13 +102,15 @@ async function withCatalog<Result>(binding: WorkerMcpBinding, scope: Scope, sign
         { versionNegotiation: { mode: 'auto' }, inputRequired: { autoFulfill: false } })
       try {
         signal.throwIfAborted()
-        const transport = new StreamableHTTPClientTransport(new URL(binding.config.url), {
+        const custom = binding.transport?.(secret, signal)
+        const sensitive = custom?.sensitive ?? [secret]
+        const transport = custom?.transport ?? new StreamableHTTPClientTransport(new URL(binding.config.url), {
           requestInit: { headers: { Authorization: `Bearer ${secret}` } },
           fetch: (input, init) => fetch(input, { ...init, redirect: 'error' }),
         })
         await client.connect(transport, { signal, timeout: 10000 })
         const listing = await client.listTools(undefined, { signal, timeout: 10000 })
-        const entries = catalogEntries(listing.tools, binding.config, client, secret)
+        const entries = catalogEntries(listing.tools, binding, client, sensitive)
         const current = await scope()
         if (canonicalJson(current) !== canonicalJson(use)) throw new CoreError('STALE_ASSIGNMENT', 'The MCP work scope changed.')
         return await binding.credentials.use(current, async currentSecret => {
@@ -108,7 +119,7 @@ async function withCatalog<Result>(binding: WorkerMcpBinding, scope: Scope, sign
             throw new CoreError(failureCode, 'The MCP credential changed during discovery.')
           }
           signal.throwIfAborted()
-          try { return await consume(entries, client, current, secret) }
+          try { return await consume(entries, client, current, sensitive) }
           catch (error) {
             // The credential adapter scrubs consumer errors. Keep only our own typed failures.
             if (error instanceof CoreError) failureCode = error.code
@@ -160,7 +171,7 @@ export async function executeWorkerMcp(binding: WorkerMcpBinding, scope: Scope, 
   try {
     signal.throwIfAborted()
     const input = parseInput(rawInput)
-    const output = await withCatalog(binding, scope, signal, async (entries, client, current, secret) => {
+    const output = await withCatalog(binding, scope, signal, async (entries, client, current, sensitive) => {
       const approved = entries.find(entry => entry.tool.name === binding.config.toolName)
       if (!approved) throw new CoreError('MCP_TOOL_UNAVAILABLE', 'The approved MCP tool is unavailable.')
       if (version !== undefined) validateInput(approved, version, input)
@@ -170,7 +181,7 @@ export async function executeWorkerMcp(binding: WorkerMcpBinding, scope: Scope, 
       const text = Array.isArray(result.content) && result.content.every(block => block.type === 'text' && typeof block.text === 'string')
         ? result.content.map(block => block.type === 'text' ? block.text : '').join('\n') : undefined
       const code = result.isError ? 'MCP_TOOL_FAILED'
-        : text === undefined || Buffer.byteLength(text) > 8192 || (secret && text.includes(secret)) ? 'MCP_RESULT_UNSUPPORTED' : undefined
+        : text === undefined || Buffer.byteLength(text) > 8192 || containsCredential(text, sensitive) ? 'MCP_RESULT_UNSUPPORTED' : undefined
       if (code) {
         await dispatch.confirm(call, 'failed', code)
         confirmedOutcome = 'failed'

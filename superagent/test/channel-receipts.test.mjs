@@ -209,6 +209,30 @@ test('IM requires the current live pair, account, platform and original audience
   await assert.rejects(read(request), { code: 'RESOURCE_UNAVAILABLE' })
 })
 
+test('IM receipt reads isolate multiple accounts and require the group initiator and bound Main', async t => {
+  const { read, delivery, reply, put } = fixture(t)
+  const group = { senderId: 'approver', conversationId: 'group', pairId: 'group-pair', chatType: 'group' }
+  const origin = { ...im, actorId: 'member' }
+  const direct = { senderId: 'member', conversationId: 'dm', pairId: 'dm-pair' }
+  put('product-im-account', 'telegram', { accountId: 'one', pairs: [direct] })
+  put('product-im-account', 'telegram:two', { accountId: 'two', pairs: [direct, group] })
+  put('im-main-address', im.eventId, { threadId: im.threadId, address: { ...group, senderId: 'member', messageId: 'original',
+    platform: 'telegram', accountId: 'two' } })
+  delivery('own', origin)
+  delivery('different-actor', { ...origin, actorId: 'approver' })
+  const first = reply('chat', origin)
+  first.mainId = 'group-main'
+  put('main-source-handoff', 'chat', { id: 'chat', instanceId, sourceEventId: first.sourceEventId, authorId: origin.actorId,
+    objectId: im.eventId, threadId: im.threadId, sourceInstanceId: im.sourceInstanceId, state: 'presented', nativeVersion: first.nativeVersion,
+    mainId: first.mainId, imDestination: { mainId: first.mainId, conversationId: 'group-chat' } })
+  put('main-state', 'main-conversation:group-chat:main', { mainId: first.mainId, instanceId })
+  const request = { channel: 'im', platform: 'telegram' }
+  await assert.rejects(read(request), { code: 'RESOURCE_UNAVAILABLE' })
+  assert.deepEqual((await read({ ...request, accountId: 'one' })).items, [])
+  const result = await read({ ...request, accountId: 'two' })
+  assert.deepEqual(result.items.map(row => row.kind), ['main-reply', 'result'])
+})
+
 test('only the Host sees phone messages tied to a current command-enabled pairing and matching Main command', async t => {
   const { read, put } = fixture(t)
   const phone = { deviceId: 'device', command: true, pairedAt: 100 }

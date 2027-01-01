@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Attention } from './attention.js'
+import { localReviewNotice, requiresLocalReview, type Attention } from './attention.js'
 import type { ClientIdentity } from './client-access.js'
 import { redactObservationText } from './context-observations.js'
 import { conversationCollectionsIn } from './conversation-organization.js'
@@ -205,7 +205,8 @@ function operationScope(request: OperationContext) {
     deviceId, assignmentId, generation }
 }
 
-function questionResult(old: Attention): Resolution {
+function questionResult(old: Attention, remote: boolean): Resolution {
+  if (remote && requiresLocalReview(old)) return { status: old.status === 'answered' ? 'answered' : 'expired', title: localReviewNotice }
   const title = clean(old.question)
   if (old.status !== 'answered') return { status: 'expired', title }
   return { status: 'answered', title, ...(old.answerText ? { answerText: clean(old.answerText) } : {}),
@@ -223,7 +224,7 @@ async function pendingQuestion(tx: AsyncTx, target: Target, options: DecisionCen
   if (saved && (saved.id !== attentionId || saved.ticketId !== ticket.id || saved.instanceId !== tx.instanceId
     || saved.status !== 'waiting' || (saved.directionVersion ?? 1) !== origin.work.directionVersion
     || assignment && (assignment.ticketId !== ticket.id || assignment.id !== saved.assignmentId || assignment.sessionId !== saved.sessionId))) return
-  const title = clean(saved?.question) || clean(constraint.reason)
+  const title = options.client && saved && requiresLocalReview(saved) ? localReviewNotice : clean(saved?.question) || clean(constraint.reason)
   if (!title) return
   const id = attentionId ? `question:${attentionId}` : `missing:${digest(origin.work)}`
   const revision = digest([id, saved?.sequence, saved?.assignmentId, saved?.sessionId, saved?.requestedPathGrants, origin.work,
@@ -396,7 +397,7 @@ async function noticeFact(tx: AsyncTx, notice: DecisionNotice, options: Decision
     if (item?.id === focusId) return item
     if (!focusId.startsWith('question:')) return
     const old = await tx.get<Attention>('attention', focusId.slice('question:'.length))
-    if (old?.instanceId === tx.instanceId && old.ticketId === ticket.id && 'question:' + old.id === focusId) return questionResult(old)
+    if (old?.instanceId === tx.instanceId && old.ticketId === ticket.id && 'question:' + old.id === focusId) return questionResult(old, !!options.client)
     return
   }
   const review = await reviewItem(tx, target, options.personal)
@@ -549,7 +550,7 @@ async function decisionList(tx: AsyncTx, request: DecisionCenterRequest, options
       if (notice) notices.set(notice.key, notice)
     }
     if (!hidden && old?.ticketId === id && old.instanceId === tx.instanceId && focus === `question:${old.id}`) {
-      resolved = questionResult(old)
+      resolved = questionResult(old, !!options.client)
     }
     const question = await pendingQuestion(tx, target, options)
     if (question) collect(question.id, question, hidden)

@@ -542,6 +542,20 @@ export class MainConversation {
   }
 
   private async checkAutomation(binding: MainBinding, background = false, handoff?: MainSourceHandoff) {
+    const target = handoff?.imDestination
+    if (target) {
+      if (target.mainId !== binding.mainId || target.conversationId !== binding.conversationId) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The chat belongs to another Main conversation.')
+      }
+      const pinned = target.workspace
+      if (!pinned) return
+      return this.storage.transaction(this.instanceId, async tx => {
+        const current = await this.resolveWorkspace?.(tx, pinned)
+        if (!current || current.directory !== pinned.directory || current.workspaceRevision !== pinned.workspaceRevision
+          || current.projectRevision !== pinned.projectRevision) throw new CoreError('ENVIRONMENT_CHANGED', 'The chat workspace changed.')
+        return current
+      })
+    }
     if (!binding.conversationId.startsWith('automation:')) return
     return this.storage.transaction(this.instanceId, async tx => {
       const state = await this.state(tx)
@@ -1778,7 +1792,8 @@ export class MainConversation {
       }
       const key = `main-source:${handoff.id}`
       const fromIm = handoff.sourceInstanceId.startsWith('im:')
-      const sessionId = fromIm ? `im-${createHash('sha256').update(handoff.threadId).digest('hex')}` : binding.mainSessionId
+      const isolated = fromIm && !handoff.imDestination?.useMainSession
+      const sessionId = isolated ? `im-${createHash('sha256').update(handoff.threadId).digest('hex')}` : binding.mainSessionId
       let prepared = await commandTransaction(this.storage, this.instanceId, async tx => {
         const prior = await tx.get<MainSourceCommand>('main-source-command', key)
         if (prior) return { ...prior, handoffId: prior.handoffId ?? handoff.id, turnMessageId: prior.turnMessageId ?? prior.messageId,
@@ -1800,7 +1815,7 @@ export class MainConversation {
         return command
       })
       if (prepared.state === 'completed') return
-      if (prepared.handoffId !== handoff.id || !fromIm && (prepared.sessionId !== binding.mainSessionId
+      if (prepared.handoffId !== handoff.id || !isolated && (prepared.sessionId !== binding.mainSessionId
         || prepared.sessionGeneration !== binding.generation)) {
         throw new CoreError('INCOMPLETE_STATE', 'The source Main recovery state does not match the current Main Session generation.')
       }
@@ -1832,7 +1847,7 @@ export class MainConversation {
         prepared = await commandTransaction(this.storage, this.instanceId, async tx => {
           const current = await tx.get<MainSourceCommand>('main-source-command', key)
           if (!current || current.state === 'completed') throw new CoreError('MAIN_SOURCE_FAILED', 'The source recovery receipt disappeared.')
-          if (current.handoffId !== handoff.id || !fromIm && (current.sessionId !== binding.mainSessionId
+          if (current.handoffId !== handoff.id || !isolated && (current.sessionId !== binding.mainSessionId
             || current.sessionGeneration !== binding.generation)) {
             throw new CoreError('INCOMPLETE_STATE', 'The source Main Session changed while its rollover was being prepared.')
           }
@@ -1844,7 +1859,7 @@ export class MainConversation {
           const command: MainSourceCommand = { ...current, state: 'running', sessionId: childSessionId,
             sessionGeneration, turnMessageId, attempt }
           await tx.replace('main-source-command', key, command)
-          if (fromIm) return command
+          if (isolated) return command
           if (state.mainSessionId !== binding.mainSessionId || state.generation !== binding.generation || state.activeCommand) {
             throw new CoreError('MAIN_TURN_STALE', 'The source turn no longer owns this Main generation.')
           }
@@ -1887,7 +1902,7 @@ export class MainConversation {
           usageScope: { lane: 'background', ...(workspace ? { workspaceId: workspace.workspaceId, projectId: workspace.projectId } : {}),
             ...(handoff.goal ? { goalId: handoff.goal.goalId } : {}) },
           ...(!fromIm ? { evidence: this.mainEvidence(binding) } : {}), phase: 'source',
-          timeoutMs: 15_000, requireExisting: !!workspace || !fromIm && prepared.sessionGeneration > 0,
+          timeoutMs: 15_000, requireExisting: !!workspace && !fromIm || !isolated && prepared.sessionGeneration > 0,
           ...(workspace ? { cwd: workspace.directory } : {}),
           onForkPrepared: prepareFork,
           text: prompt,
@@ -1914,7 +1929,7 @@ export class MainConversation {
         const state = await this.state(tx)
         const sequence = state.sequence + 1
         await recordMainActivity(tx, state, sequence)
-        if (!fromIm && command.sessionId === state.mainSessionId && command.sessionGeneration === state.generation) {
+        if (!isolated && command.sessionId === state.mainSessionId && command.sessionGeneration === state.generation) {
           await recordMainProgress(tx, state, { sequence })
         }
         await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `source-reply:${handoff.id}`, sequence, role: 'main',

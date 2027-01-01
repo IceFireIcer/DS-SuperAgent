@@ -4,9 +4,9 @@ import type { Delivery, DeliveryDestination, DeliveryPurpose, DeliveryState } fr
 import type { DeliveryTarget } from './delivery-state.js'
 import type { EffectReceipt } from './effects.js'
 import { readGitHubDeliveryReceipt } from './github-delivery.js'
-import { imPlatforms, type ImAddress, type ImPlatform } from './im-accounts/types.js'
+import { imPlatforms, type ImAddress, type ImPair, type ImPlatform } from './im-accounts/types.js'
 import { imSource } from './im-main-relay.js'
-import { messageKey, type MainMessage } from './main-conversation.js'
+import { mainPrefix, messageKey, type MainMessage } from './main-conversation.js'
 import { navigationScope } from './main-navigation.js'
 import type { MainSourceHandoff } from './main-source.js'
 import { CoreError, identifier, triggerDeliveryTarget, type DesktopSource, type RecordKind, type Work } from './model.js'
@@ -34,7 +34,7 @@ export interface MailboxReplyReceipt {
   settledAt?: number
 }
 
-type Target = { channel: 'github' | 'feishu' | 'phone' } | { channel: 'im'; platform: ImPlatform }
+type Target = { channel: 'github' | 'feishu' | 'phone' } | { channel: 'im'; platform: ImPlatform; accountId?: string }
   | { channel: 'mailbox'; accountId: string }
 type MainReply = Pick<Delivery, 'id' | 'destination' | 'effectId' | 'effectGeneration' | 'createdAt'> & {
   handoffId: string; sourceEventId: string; mainId: string; nativeVersion: SourceEvent['version']
@@ -65,9 +65,10 @@ const unavailable = () => new CoreError('RESOURCE_UNAVAILABLE', 'Reconnect this 
 const invalid = () => new CoreError('INVALID_INPUT', 'Choose a channel and a current receipt page.')
 
 function targetOf({ channel, platform, accountId }: Record<string, unknown>): Target {
-  if (channel === 'im' && accountId === undefined) {
+  if (channel === 'im') {
     const supported = imPlatforms.find(item => item === platform)
-    if (supported) return { channel, platform: supported }
+    if (accountId !== undefined) identifier(accountId, 'accountId')
+    if (supported) return { channel, platform: supported, ...(accountId ? { accountId } : {}) }
   }
   if (channel === 'mailbox' && platform === undefined) {
     identifier(accountId, 'accountId')
@@ -123,7 +124,9 @@ async function mainAudience(tx: AsyncTx, row: MainReply) {
     || !handoff.nativeVersion || !row.nativeVersion || handoff.nativeVersion.order !== row.nativeVersion.order
     || handoff.nativeVersion.value !== row.nativeVersion.value
     || !matches(row.destination, handoff.sourceInstanceId, handoff.authorId, handoff.threadId, handoff.objectId)) return false
-  const main = await tx.get<{ mainId: string; instanceId: string }>('main-state', 'main')
+  const selected = handoff.sourceInstanceId === imSource ? handoff.imDestination : undefined
+  if (selected && selected.mainId !== row.mainId) return false
+  const main = await tx.get<{ mainId: string; instanceId: string }>('main-state', mainPrefix(selected?.conversationId ?? 'main') + 'main')
   return main?.instanceId === tx.instanceId && main.mainId === row.mainId
 }
 
@@ -160,28 +163,42 @@ function outbound(tx: AsyncTx, kind: 'delivery' | 'main-source-reply', visible: 
   } }
 }
 
-async function imReceipts(tx: AsyncTx, platform: ImPlatform, access: Authorization) {
-  type Pair = Pick<ImAddress, 'senderId' | 'conversationId' | 'pairId'>
-  const account = await tx.get<{ accountId: string; pair?: Pair; removing?: boolean }>('product-im-account', platform)
-  const pair = account?.pair
-  if (!account || account.removing || !pair?.pairId || !account.accountId) throw unavailable()
-  let checked: { threadId: string; eventId: string } | undefined
+async function imReceipts(tx: AsyncTx, platform: ImPlatform, access: Authorization, accountId?: string) {
+  type Account = { accountId: string; pairs?: ImPair[]; pair?: ImPair; removing?: boolean; paused?: boolean }
+  const candidates: Account[] = []
+  let after: string | undefined
+  do {
+    const page = await tx.scan<Account>('product-im-account', { limit: 100, ...(after ? { after } : {}) })
+    for (const { id, value } of page.items) {
+      const key = id.split(':')[0]
+      if (key !== platform && !(key === 'weixin' && platform === 'wechat')) continue
+      if (!accountId || accountId === value.accountId) candidates.push(value)
+    }
+    after = page.cursor
+  } while (after)
+  const account = candidates[0]
+  const pairs = account?.pairs ?? (account?.pair ? [account.pair] : [])
+  if (!account?.accountId || candidates.length !== 1 || account.removing || account.paused || !pairs.length) throw unavailable()
+  const checked = new Map<string, string>()
   const visible = async ({ destination }: Delivery | MainReply) => {
     const { sourceInstanceId, threadId, actorId, eventId } = destination
-    if (sourceInstanceId !== imSource || !threadId || actorId !== access.actorId) return false
+    if (sourceInstanceId !== imSource || !threadId) return false
     const route = await tx.get<{ threadId: string; address: ImAddress }>('im-main-address', eventId)
     const address = route?.address
+    const pair = pairs.find(item => item.pairId === address?.pairId)
     if (route?.threadId !== threadId || address?.platform !== platform || address.accountId !== account.accountId
-      || address.pairId !== pair.pairId || address.senderId !== pair.senderId || address.conversationId !== pair.conversationId
+      || !pair?.pairId || address.conversationId !== pair.conversationId || pair.tenantKey !== address.tenantKey
+      || (address.chatType ?? 'direct') !== (pair.chatType ?? 'direct')
+      || (pair.chatType === 'group' ? actorId !== address.senderId : actorId !== access.actorId || address.senderId !== pair.senderId)
       || !await access.authorizeIm(tx, threadId, eventId)) return false
-    checked = { threadId, eventId }
+    checked.set(eventId, threadId)
     return true
   }
-  // The live grant can be withdrawn independently of the database transaction. All rows belong to this one pair.
+  // The live grants can be withdrawn independently of this read transaction.
   const recheckPair = async () => {
-    if (checked && !await access.authorizeIm(tx, checked.threadId, checked.eventId)) throw unavailable()
+    for (const [eventId, threadId] of checked) if (!await access.authorizeIm(tx, threadId, eventId)) throw unavailable()
   }
-  return { binding: digest(platform, account.accountId, pair), recheckPair,
+  return { binding: digest(platform, account.accountId, pairs.map(pair => pair.pairId)), recheckPair,
     streams: [outbound(tx, 'main-source-reply', visible), outbound(tx, 'delivery', visible)] }
 }
 
@@ -230,7 +247,7 @@ async function phoneReceipts(tx: AsyncTx) {
 
 async function authorize(tx: AsyncTx, storage: Storage, target: Target, access: Authorization): Promise<AuthorizedStreams> {
   if (target.channel === 'phone') return phoneReceipts(tx)
-  if (target.channel === 'im') return imReceipts(tx, target.platform, access)
+  if (target.channel === 'im') return imReceipts(tx, target.platform, access, target.accountId)
   if (target.channel !== 'mailbox') return sourceReceipts(tx, storage, target.channel, access)
   const revision = await access.mailbox(tx, target.accountId)
   const stream: Stream = { kind: 'product-mailbox-reply', async project(id, value) {

@@ -55,7 +55,13 @@ test('custom providers are added, discovered, saved and removed through the DSH 
 
   const initial = await product.providersView()
   assert.equal(initial.available, true)
-  assert.deepEqual(initial.addable.map(entry => entry.id), ['relay-known'])
+  assert.deepEqual(initial.addable.filter(entry => !entry.preset).map(entry => entry.id), ['relay-known'])
+  const presets = initial.addable.filter(entry => entry.preset)
+  assert.equal(presets.length, 18)
+  const ordinary = presets.find(entry => entry.id === 'modelgo')
+  assert.equal(ordinary.keyUrl, 'https://modelgo.ai/')
+  assert.equal(ordinary.popular, undefined)
+  assert.equal(ordinary.sponsored, undefined)
   assert.equal(initial.addable[0].endpoint, 'https://relay.example/…/v1')
   assert.doesNotMatch(JSON.stringify(initial.addable), /private-route/u)
   assert.equal(initial.providers.find(entry => entry.id === 'mock').key.configured, false)
@@ -77,6 +83,21 @@ test('custom providers are added, discovered, saved and removed through the DSH 
   assert.deepEqual(user.providers['my-gateway'].models.map(model => model.id), ['relay-large', 'relay-small'])
   assert.equal(saved.providers.find(entry => entry.id === 'my-gateway').models.length, 2)
   assert.deepEqual(saved.providers.find(entry => entry.id === 'my-gateway').models.map(model => model.id), ['relay-large', 'relay-small'])
+
+  const uses = [{ kind: 'role', id: 'main', name: 'Main', provider: 'my-gateway', model: 'relay-small', revision: 1 }]
+  const editing = createProductProviders(context, { references: async () => uses })
+  const detail = await editing.providerDetail({ provider: 'my-gateway' })
+  assert.equal(detail.references[0].id, 'main')
+  assert.doesNotMatch(JSON.stringify(detail), /MY_GATEWAY_API_KEY|sk-relay-test/u)
+  const patch = { provider: 'my-gateway', revision: saved.revision, impact: detail.impact,
+    models: [{ id: 'relay-large', contextWindow: 262144, maxTokens: 8192, input: ['text', 'image'], reasoningEfforts: { high: 'high' } }] }
+  uses.push({ kind: 'pool', id: 'alternate', name: 'Pool', provider: 'my-gateway', model: 'relay-large', revision: 2 })
+  await assert.rejects(editing.updateProvider(patch), { code: 'CONFIG_REVISION_CONFLICT' })
+  assert.equal(user.providers['my-gateway'].models.length, 2)
+  const latest = await editing.providerDetail({ provider: 'my-gateway' })
+  await editing.updateProvider({ ...patch, impact: latest.impact })
+  assert.deepEqual((await editing.providerDetail({ provider: 'my-gateway' })).models.user, patch.models)
+  await assert.rejects(editing.updateProvider({ ...patch, impact: latest.impact }), { code: 'CONFIG_REVISION_CONFLICT' })
 
   const removed = await product.removeProvider('my-gateway')
   assert.equal(removed.providers.some(entry => entry.id === 'my-gateway'), false)
