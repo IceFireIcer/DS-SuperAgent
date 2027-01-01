@@ -687,14 +687,7 @@ async function checkWorkControls(cdp) {
       await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: false })
     }
   }
-  await activate('[data-main-question] .bt-question-option', '/^Yes$/u')
-  await activate('[data-main-question] .bt-question-send', '/^(Send answer|提交回答)$/u')
-  const answered = await wait(async () => {
-    const alpha = card(await read(), 'alpha')
-    return alpha?.status === 'success' && alpha
-  }, 'the answered work result')
-  assert.equal(answered.control.attention.sessionId, firstAlpha.sessionId)
-  console.log('check-packed: the work question was answered by keyboard in its original Assignment')
+  // The beta shell reserves the shared workspace until cancellation. Alpha needs it to write and verify its note.
   await send(t55SlowReply)
   await wait(() => click('button', '/^(Stop reply|停止本轮回复)$/u'), 'the Main stop control')
   const stoppedReply = await wait(async () => {
@@ -703,6 +696,7 @@ async function checkWorkControls(cdp) {
   }, 'only the Main turn to stop')
   assert.equal(card(stoppedReply, 'beta').control.assignment.generation, firstBeta.generation)
   assert.equal(card(stoppedReply, 'beta').control.stop, undefined)
+  assert.equal(card(stoppedReply, 'alpha').control.attention.question, t55Question)
   console.log('check-packed: stopping the Main reply preserved the other Work')
   const betaId = card(stoppedReply, 'beta').control.ticketId
   const betaItem = `.bt-brief-item[data-ticket-id="${betaId}"]`
@@ -719,6 +713,14 @@ async function checkWorkControls(cdp) {
     return beta?.control?.stop?.state === 'stopped' && beta.control.stop.cancellationConfirmedAt !== undefined
   }, 'the original beta range to stop')
   console.log('check-packed: stopping Work confirmed cancellation of the selected range')
+  await activate('[data-main-question] .bt-question-option', '/^Yes$/u')
+  await activate('[data-main-question] .bt-question-send', '/^(Send answer|提交回答)$/u')
+  const answered = await wait(async () => {
+    const alpha = card(await read(), 'alpha')
+    return alpha?.status === 'success' && alpha
+  }, 'the answered work result')
+  assert.equal(answered.control.attention.sessionId, firstAlpha.sessionId)
+  console.log('check-packed: the work question was answered by keyboard in its original Assignment')
   await wait(() => click(betaButtons, '/^(Resume work|恢复工作)$/u'), 'the beta resume control')
   const resumed = await wait(async () => {
     const beta = card(await read(), 'beta')
