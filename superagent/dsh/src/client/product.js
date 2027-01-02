@@ -2621,19 +2621,26 @@ export function applyProduct(ctx) {
   function closeSettings({ restoreFocus = true, refreshModels = true } = {}) {
     const state = view.getSnapshot()
     if (!state.settingsOpen) return
+    const navigation = navigationId
+    const epoch = conversationEpoch
     const trigger = settingsTrigger
     const restoreDrawer = restoreSettingsDrawer
     settingsTrigger = restoreSettingsDrawer = undefined
     view.set({ ...state, settingsOpen: false, settingsPage: null, nativeModelsOpen: false, settingsFromModelGuide: false })
     if (refreshModels) void refreshModelSettings()
     if (!restoreFocus) { guideAction = undefined; return }
-    // A successful model setup can replace the original launcher.
     const restore = () => {
       const current = view.getSnapshot()
       if (stopped || current.settingsOpen || current.settingsVisit !== state.settingsVisit) return
-      const guide = guideAction && !trigger?.disabled && [...document.querySelectorAll('.bt-superagent-model-dock button')]
-        .find(button => button.textContent === guideAction.label)
+      const action = guideAction
       guideAction = undefined
+      // The workbench can accept another click before this frame runs.
+      if (navigation !== navigationId || epoch !== conversationEpoch) return
+      const focused = document.activeElement
+      if (!restoreDrawer && focused && focused !== document.body && focused !== trigger) return
+      // A successful model setup can replace the original launcher.
+      const guide = action && !trigger?.disabled && [...document.querySelectorAll('.bt-superagent-model-dock button')]
+        .find(button => button.textContent === action.label)
       if (!restoreDrawer?.()) returnTo(guide || trigger)
     }
     if (window.requestAnimationFrame) window.requestAnimationFrame(restore)

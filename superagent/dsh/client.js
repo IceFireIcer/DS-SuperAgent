@@ -72398,6 +72398,8 @@ function applyProduct(ctx) {
   function closeSettings({ restoreFocus: restoreFocus2 = true, refreshModels = true } = {}) {
     const state = view.getSnapshot();
     if (!state.settingsOpen) return;
+    const navigation = navigationId;
+    const epoch = conversationEpoch;
     const trigger = settingsTrigger;
     const restoreDrawer = restoreSettingsDrawer;
     settingsTrigger = restoreSettingsDrawer = void 0;
@@ -72410,8 +72412,12 @@ function applyProduct(ctx) {
     const restore2 = () => {
       const current = view.getSnapshot();
       if (stopped2 || current.settingsOpen || current.settingsVisit !== state.settingsVisit) return;
-      const guide = guideAction && !trigger?.disabled && [...document.querySelectorAll(".bt-superagent-model-dock button")].find((button8) => button8.textContent === guideAction.label);
+      const action3 = guideAction;
       guideAction = void 0;
+      if (navigation !== navigationId || epoch !== conversationEpoch) return;
+      const focused = document.activeElement;
+      if (!restoreDrawer && focused && focused !== document.body && focused !== trigger) return;
+      const guide = action3 && !trigger?.disabled && [...document.querySelectorAll(".bt-superagent-model-dock button")].find((button8) => button8.textContent === action3.label);
       if (!restoreDrawer?.()) returnTo(guide || trigger);
     };
     if (window.requestAnimationFrame) window.requestAnimationFrame(restore2);

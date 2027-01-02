@@ -316,3 +316,25 @@ test('reopening settings before focus returns starts a new visit and restores th
   assert.ok(dialog() === null)
   assert.ok(document.activeElement === account)
 })
+
+test('switching conversations before the next frame keeps focus in the new Main composer', async context => {
+  const items = ['main', 'second'].map(id => ({ conversationId: id, mainId: id, title: id }))
+  const { act, click, document, findButton, key, window } = await mountProduct(context, { remotes, responses: {
+    'main-conversations': () => ({ items }),
+    history: ({ conversationId }) => ({ conversationId, mainId: conversationId, mainSessionId: conversationId,
+      messages: [], works: [], health: { state: 'ready' } }),
+  } })
+  await click(document.querySelector('[data-sidebar-conversations-toggle]'))
+  await click(findButton('Settings'))
+  const nextFrame = window.requestAnimationFrame
+  const frames = []
+  window.requestAnimationFrame = callback => frames.push(callback)
+  await key(document.activeElement, 'Escape')
+  window.requestAnimationFrame = nextFrame
+  await click(document.querySelector('.bt-conversation-row[data-nav-key=second]'))
+  assert.ok(document.querySelector('.bt-conversation-row[data-nav-key=second][aria-current=page]'))
+  const composer = document.getElementById('main-message')
+  assertFocused(document, composer)
+  await act(async () => { for (const callback of frames) callback(window.performance.now()) })
+  assertFocused(document, composer)
+})
