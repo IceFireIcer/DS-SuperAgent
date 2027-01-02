@@ -368,14 +368,18 @@ async function checkWindowsTerminals(page, workspace, captureEvidence) {
   const processes = new Map()
   const probe = async (name, first = false) => {
     await input.waitFor()
+    // The previous tab's terminal can still be visible while the native dock swaps sessions.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     await input.focus()
+    await input.and(page.locator(':focus')).waitFor()
     const file = 'terminal-' + randomUUID() + '.json'
     if (first) {
       await page.keyboard.type('set UX_SLOT=' + name)
       await page.keyboard.press('Enter')
     }
-    await page.keyboard.type(`node -e "require('fs').writeFileSync('${file}', JSON.stringify([process.ppid,process.env.UX_SLOT]))"`)
-    await page.keyboard.press('Enter')
+    const command = `node -e "require('fs').writeFileSync('${file}', JSON.stringify([process.ppid,process.env.UX_SLOT]))"`
+    await input.pressSequentially(command)
+    await input.press('Enter')
     // A relative write to the authorized fixture directory also checks each retained shell's cwd.
     const target = join(workspace, file)
     let result

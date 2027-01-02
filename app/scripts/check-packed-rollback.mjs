@@ -286,7 +286,9 @@ export async function checkPackedRollback({ executable, env, before, candidateSh
   } })
   for (const attempt of [1, 2]) {
     const upgrade = attempt === 2 && feed
-    const reopened = await start(upgrade ? { DS_SUPERAGENT_UPDATE_URL: feed.url } : {})
+    // electron-updater uses LOCALAPPDATA even with an isolated Electron profile. Require a new
+    // download here instead of reusing the installer cached by the ordinary upgrade earlier in CI.
+    const reopened = await start(upgrade ? { DS_SUPERAGENT_UPDATE_URL: feed.url, LOCALAPPDATA: env.DS_SUPERAGENT_SHELL_DATA } : {})
     const after = await productFacts(reopened.cdp)
     verifyFacts(after, before, version)
     const state = await evaluate(reopened.cdp, 'window.dsSuperagentApp.updates.rollbackState()')
