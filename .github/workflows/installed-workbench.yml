@@ -5,7 +5,9 @@ on:
     branches: [dev]
     paths:
       - .github/workflows/installed-workbench.yml
+      - app/scripts/check-packed.mjs
       - app/scripts/check-packed-workbench.mjs
+      - app/scripts/check-superagent-ui.mjs
   workflow_dispatch:
 
 permissions:
@@ -47,6 +49,15 @@ jobs:
         id: package
         env:
           CSC_FOR_PULL_REQUEST: 'true'
+      - name: Record platform and data contract for this candidate
+        run: |
+          node --input-type=module <<'JS'
+          import { installedDataCompatibility } from './src/desktop-compatibility.mjs'
+          import metadata from './package.json' with { type: 'json' }
+          console.log({ platform: process.platform, architecture: process.arch, version: metadata.version,
+            candidate: process.env.GITHUB_SHA, compatibility: await installedDataCompatibility() })
+          JS
+          sha256sum dist-pack/DS-SuperAgent-*
       - name: Check packaged startup, zoom and draft recovery
         if: runner.os == 'Windows'
         env:

@@ -61,4 +61,3 @@ test('duplicate confirmations share one snapshot and cancellation keeps the prio
   assert.equal((await service.prepare(next)).state, 'prepared')
   assert.equal(snapshots, 1)
 })
-
