@@ -1453,9 +1453,9 @@ async function recoverRollbackData(home, requestedId) {
 async function confirmRollbackInstall(operation, target) {
   const zh = language() === 'zh'
   const instructions = target.format === 'ZIP'
-    ? (zh ? '下载相应 ZIP，退出应用，在“应用程序”中替换后重新打开。' : 'Download the matching ZIP, quit, replace the app in Applications and reopen it.')
-    : (zh ? '下载相应 deb，退出应用，使用系统软件安装程序安装后重新打开。' : 'Download the matching deb, quit, install it with the system package manager and reopen the app.')
-  const action = target.manual ? (zh ? '打开发布页' : 'Open release page') : (zh ? '安装并重启' : 'Install and restart')
+    ? (zh ? '应用退出后，下载相应 ZIP，在“应用程序”中替换后重新打开。' : 'After the app quits, download the matching ZIP, replace the app in Applications and reopen it.')
+    : (zh ? '应用退出后，下载相应 deb，使用系统软件安装程序安装后重新打开。' : 'After the app quits, download the matching deb, install it with the system package manager and reopen the app.')
+  const action = target.manual ? (zh ? '打开发布页并退出' : 'Open release page and quit') : (zh ? '安装并重启' : 'Install and restart')
   const detail = [`${target.filename} · ${process.arch}`,
     `${zh ? '恢复点' : 'Recovery point'} ${operation.backupId}`,
     target.manual ? instructions : zh ? '当前应用将退出并安装选定的版本。' : 'The current app will quit to install the selected version.',
@@ -1508,7 +1508,7 @@ async function prepareDesktopRollback({ baseline, sourceVersion, targetVersion, 
       })
       return { state: operation.state, backup }
     })
-    if (launched) { shell.beginQuit(); app.quit() }
+    if (launched || result.state === 'awaiting-installation') { shell.beginQuit(); app.quit() }
     return result
   } catch (error) {
     if (controller.signal.aborted) return { state: 'canceled' }
@@ -1541,7 +1541,8 @@ function maintainProduct(purpose, operation) {
         if (restore.status === 'installed') throw Object.assign(new Error('Complete or roll back the pending restore before installing an update.'), { code: 'RESTORE_PENDING' })
       }
       const result = await operation({ home, backupRoot: productBackupRoot, expectedSessions, purpose })
-      done = purpose === 'upgrade' || purpose === 'rollback' && result?.state === 'installing'
+      // Reopening the Host between the confirmed snapshot and a guided install changes the data baseline.
+      done = purpose === 'upgrade' || purpose === 'rollback' && ['installing', 'awaiting-installation'].includes(result?.state)
       note('backup', `${code}_SAVED`)
       return result
     } catch (error) {

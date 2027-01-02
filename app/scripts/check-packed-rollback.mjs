@@ -45,8 +45,8 @@ function answerDialogs({ current, version, file, page, manual }) {
     return { response: 1 }
   }
   shell.openExternal = async url => {
-    if (!manual || page !== url) throw new Error('The version page is incorrect.')
-    fixture.page = url
+    if (!manual || page !== url || fixture.answers.join() !== 'backup,install') throw new Error('The version page or confirmation is incorrect.')
+    fs.writeFileSync(join(app.getPath('userData'), 'rollback-page'), url, { flag: 'wx' })
   }
   if (process.env.APPIMAGE) {
     // The test driver needs fresh debugging ports for startup fault injection and the two restarts.
@@ -62,6 +62,34 @@ async function evaluate(cdp, expression) {
   const result = await cdp.call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, 120_000)
   if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text)
   return result.result.value
+}
+
+async function quitRecovery(instance, devtools) {
+  const deadline = Date.now() + integrationBudget(15_000)
+  while (Date.now() < deadline) {
+    const targets = await (await fetch('http://127.0.0.1:' + instance.port + '/json/list')).json()
+    const failure = targets.find(item => item.url.startsWith('data:text/html;')
+      && item.url.includes(encodeURIComponent('data-status="failure"')))
+    if (failure) {
+      const screen = devtools(failure.webSocketDebuggerUrl, [])
+      await screen.opened
+      try {
+        await screen.call('Emulation.setFocusEmulationEnabled', { enabled: true })
+        const ready = await evaluate(screen, `(() => {
+          const button = document.querySelector('button[data-startup-action=quit]')
+          button?.focus()
+          return Boolean(button && document.activeElement === button)
+        })()`)
+        if (ready) {
+          const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
+          await screen.call('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r' })
+          return
+        }
+      } finally { screen.close() }
+    }
+    await sleep(200)
+  }
+  throw new Error('The recovery screen did not provide a Quit action.')
 }
 
 function run(command, args, options = {}) {
@@ -142,7 +170,7 @@ export async function checkPackedRollback({ executable, env, before, candidateSh
     instance.main?.close()
     if (!automatic) await browserClose(instance.port)
     const code = await Promise.race([instance.exited, sleep(integrationBudget(90_000), null, { ref: false })])
-    assert.equal(code, 0, 'The fixture needs a clean desktop exit')
+    assert.equal(code, 0, 'The fixture needs a clean desktop exit, received ' + (code ?? instance.app.signalCode ?? 'timeout'))
   }
   const connect = async (instance, main = false) => {
     const target = await appPage(main ? instance.mainPort : instance.port, Date.now() + integrationBudget(100_000), main, instance.app)
@@ -238,16 +266,13 @@ export async function checkPackedRollback({ executable, env, before, candidateSh
   assert.equal(operation.version, version)
   assert.equal(operation.sourceVersion, current)
   assert.equal(operation.sha256, await fingerprint(file))
-  if (manual) {
-    assert.equal(await main('workbenchRollbackFixture.page'), page)
-    assert.deepEqual(await main('workbenchRollbackFixture.answers'), ['backup', 'install'])
-    await reconnect()
-    assert.equal((await ipc('rollbackState()')).state, 'awaiting-installation')
-  }
-  await stop(source, !manual)
+  await stop(source, true)
   assert.equal((await journal.read()).state, operation.state)
-  if (manual) await installManual({ file, executable, format, env })
-  else if (format === 'NSIS') await waitForInstaller({ executable, version, windowsInstallation, fingerprint })
+  if (manual) {
+    assert.equal(await readFile(join(env.DS_SUPERAGENT_SHELL_DATA, 'rollback-page'), 'utf8'), page)
+    assert.equal(operation.state, 'awaiting-installation')
+    await installManual({ file, executable, format, env })
+  } else if (format === 'NSIS') await waitForInstaller({ executable, version, windowsInstallation, fingerprint })
   else {
     const marker = await readFile(join(env.DS_SUPERAGENT_SHELL_DATA, 'appimage-relaunch'), 'utf8')
     assert.equal(marker, executable)
@@ -255,7 +280,10 @@ export async function checkPackedRollback({ executable, env, before, candidateSh
     assert.ok(await fingerprint(executable + '.before-' + operation.id) !== operation.sha256)
   }
   console.log('check-packed: switched package', { format, current, version, manual, sha256: operation.sha256 })
-  await checkRollbackRecovery({ operation, env, executable, launch, stop })
+  await checkRollbackRecovery({ operation, env, executable, launch, stop: async instance => {
+    await quitRecovery(instance, devtools)
+    await stop(instance, true)
+  } })
   for (const attempt of [1, 2]) {
     const upgrade = attempt === 2 && feed
     const reopened = await start(upgrade ? { DS_SUPERAGENT_UPDATE_URL: feed.url } : {})
