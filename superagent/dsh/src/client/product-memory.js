@@ -106,7 +106,7 @@ const importable = item => item.status === 'ready' || item.status === 'conflict'
 const emptyChoice = () => ({ checked: false, kind: '', workId: '', conversationId: 'main',
   readers: { main: false, conversationIds: [], workItemIds: [] } })
 
-function ProductMemoryEntryRow({ entry, remove, open, disabled, active }) {
+function ProductMemoryEntryRow({ entry, remove, open, disabled, active, launcher }) {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
@@ -127,7 +127,7 @@ function ProductMemoryEntryRow({ entry, remove, open, disabled, active }) {
       h('span', { className: 'bt-product-memory-entry-text' }, redactObservationText(entry.text ?? ''))),
     h(MemoryStatus, { entry }),
     h('button', { type: 'button', className: 'bt-soft', disabled, 'aria-expanded': active,
-      onClick: event => open(entry, undefined, event.currentTarget) }, t('View full detail')),
+      ref: active ? launcher : null, onClick: () => open(entry) }, t('View full detail')),
     h('button', { type: 'button', className: 'bt-soft', disabled: disabled || busy, onClick: () => void click() },
       confirming ? t('Click again to remove') : t('Remove from memory')))
 }
@@ -584,17 +584,17 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
   const memoryForm = useSettingsForm({ submit: save, busy: busy || importBusy, valid: canSave })
   const detailPanel = useRef(null)
   const detailLauncher = useRef(null)
+  const searchField = useRef(null)
   useLayoutEffect(() => {
     if (selected && !conflict) detailPanel.current?.focus()
   }, [selected?.id])
   const closeDetail = () => {
     detailRequest.current++
     setFull(null); setSelected(null); setConflict(null)
-    detailLauncher.current?.focus()
-    detailLauncher.current = null
+    const target = detailLauncher.current ?? searchField.current
+    target?.focus()
   }
-  const open = async (entry, draft, trigger) => {
-    if (trigger) detailLauncher.current = trigger
+  const open = async (entry, draft) => {
     const request = ++detailRequest.current
     setError(''); setFull(null); setSelected(entry); setConflict(draft ?? null)
     try {
@@ -759,7 +759,7 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
       instanceId, workItems, conversations, initialConversation, call }),
     h(Card, { title: t('Saved memory') },
       h('form', { className: 'bt-product-memory-form bt-memory-search', onSubmit: search },
-        h('input', { type: 'search', value: query, maxLength: 256, disabled: editing, 'aria-label': t('Search memory'), placeholder: t('Search memory'),
+        h('input', { type: 'search', ref: searchField, value: query, maxLength: 256, disabled: editing, 'aria-label': t('Search memory'), placeholder: t('Search memory'),
           onChange: event => setQuery(event.target.value) }),
         h('button', { type: 'submit', className: 'bt-soft', disabled: editing }, t('Search')),
         typeof window.HTMLDialogElement?.prototype?.showModal === 'function'
@@ -769,6 +769,7 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
       h(MemoryRetrieval),
       searching ? h('p', { role: 'status' }, t('Loading…')) : null,
       items?.length ? h('ul', { className: 'bt-product-memory-list' }, items.map(entry => h(ProductMemoryEntryRow, {
+        launcher: detailLauncher,
         key: `${entry.id}-${entry.revision}`, entry, open, remove, disabled: locked, active: selected?.id === entry.id,
       }))) : items ? h(EmptyState, { title: t(activeQuery.current ? 'No matching memories.' : 'Nothing saved yet') }) : null,
       cursor ? h('button', { type: 'button', className: 'bt-soft', disabled: searching || locked, onClick: () => void loadMore() }, t('Load more')) : null,

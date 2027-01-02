@@ -36591,7 +36591,7 @@ var emptyChoice = () => ({
   conversationId: "main",
   readers: { main: false, conversationIds: [], workItemIds: [] }
 });
-function ProductMemoryEntryRow({ entry, remove, open, disabled, active: active2 }) {
+function ProductMemoryEntryRow({ entry, remove, open, disabled, active: active2, launcher }) {
   const [confirming, setConfirming] = (0, import_react68.useState)(false);
   const [busy, setBusy] = (0, import_react68.useState)(false);
   (0, import_react68.useEffect)(() => {
@@ -36631,7 +36631,8 @@ function ProductMemoryEntryRow({ entry, remove, open, disabled, active: active2 
       className: "bt-soft",
       disabled,
       "aria-expanded": active2,
-      onClick: (event) => open(entry, void 0, event.currentTarget)
+      ref: active2 ? launcher : null,
+      onClick: () => open(entry)
     }, t("View full detail")),
     (0, import_react68.createElement)(
       "button",
@@ -37300,6 +37301,7 @@ function MemorySettings({ binding: binding2, initialConversation, works = [], co
   const memoryForm = useSettingsForm({ submit: save, busy: busy || importBusy, valid: canSave2 });
   const detailPanel = (0, import_react68.useRef)(null);
   const detailLauncher = (0, import_react68.useRef)(null);
+  const searchField = (0, import_react68.useRef)(null);
   (0, import_react68.useLayoutEffect)(() => {
     if (selected && !conflict) detailPanel.current?.focus();
   }, [selected?.id]);
@@ -37308,11 +37310,10 @@ function MemorySettings({ binding: binding2, initialConversation, works = [], co
     setFull(null);
     setSelected(null);
     setConflict(null);
-    detailLauncher.current?.focus();
-    detailLauncher.current = null;
+    const target = detailLauncher.current ?? searchField.current;
+    target?.focus();
   };
-  const open = async (entry, draft, trigger) => {
-    if (trigger) detailLauncher.current = trigger;
+  const open = async (entry, draft) => {
     const request = ++detailRequest.current;
     setError("");
     setFull(null);
@@ -37551,6 +37552,7 @@ function MemorySettings({ binding: binding2, initialConversation, works = [], co
         { className: "bt-product-memory-form bt-memory-search", onSubmit: search },
         (0, import_react68.createElement)("input", {
           type: "search",
+          ref: searchField,
           value: query,
           maxLength: 256,
           disabled: editing,
@@ -37570,6 +37572,7 @@ function MemorySettings({ binding: binding2, initialConversation, works = [], co
       (0, import_react68.createElement)(MemoryRetrieval),
       searching ? (0, import_react68.createElement)("p", { role: "status" }, t("Loading…")) : null,
       items?.length ? (0, import_react68.createElement)("ul", { className: "bt-product-memory-list" }, items.map((entry) => (0, import_react68.createElement)(ProductMemoryEntryRow, {
+        launcher: detailLauncher,
         key: `${entry.id}-${entry.revision}`,
         entry,
         open,
