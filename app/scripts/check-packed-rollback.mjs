@@ -82,7 +82,9 @@ async function quitRecovery(instance, devtools) {
         })()`)
         if (ready) {
           const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
-          await screen.call('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r' })
+          // Quit can close this renderer before CDP acknowledges the key. stop() still checks exit code 0.
+          const dispatched = screen.call('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r' })
+          await Promise.race([dispatched, instance.exited])
           return
         }
       } finally { screen.close() }
@@ -300,7 +302,7 @@ export async function checkPackedRollback({ executable, env, before, candidateSh
       messages: after.messages.length, completedWorks: after.works.length, mainTokens: after.mainTokens })
     if (upgrade) {
       await waitForDownloadedUpdate(reopened.cdp, current, feed)
-      await evaluate(reopened.cdp, 'void window.dsSuperagentApp.updates.install()')
+      await Promise.race([evaluate(reopened.cdp, 'void window.dsSuperagentApp.updates.install()'), reopened.exited])
       await stop(reopened, true)
       await checkColdUpgrade(after, env)
     } else await stop(reopened)
