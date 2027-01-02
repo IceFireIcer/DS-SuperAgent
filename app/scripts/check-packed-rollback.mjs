@@ -217,7 +217,7 @@ export async function checkPackedRollback({ executable, env, before, candidateSh
     source.cdp.close()
     while (Date.now() < deadline) {
       source.cdp = await connect(source)
-      const loaded = await evaluate(source.cdp, 'Boolean(!window.rollbackSource && document.querySelector("#main-message"))').catch(() => false)
+      const loaded = await evaluate(source.cdp, 'Boolean(!window.rollbackSource && document.querySelector("#main-message, [data-workbench-ready]"))').catch(() => false)
       if (loaded) {
         await checkRestoredMain(source.cdp)
         verifyFacts(await productFacts(source.cdp), before, current)

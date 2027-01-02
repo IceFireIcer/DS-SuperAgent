@@ -1336,8 +1336,15 @@ async function checkColdUpgrade(before, env) {
 
 async function checkRestoredMain(cdp) {
   const expected = rollback ? '收到：' + rollbackPrompt : mainReply
-  const expression = `Boolean(document.querySelector(${JSON.stringify(writableMainInput)}) &&
-    document.body.innerText.includes(${JSON.stringify(expected)}))`
+  const expression = `(() => {
+    // Existing work can make the collaboration overview the cold-start landing page.
+    if (document.querySelector('[data-workbench-ready=collaboration], [data-workbench-ready=work]')) {
+      document.querySelector('.bt-island [data-page=main]')?.click()
+      return false
+    }
+    const input = document.querySelector(${JSON.stringify(writableMainInput)})
+    return Boolean(input && document.body.innerText.includes(${JSON.stringify(expected)}))
+  })()`
   const deadline = Date.now() + integrationBudget(60_000)
   while (Date.now() < deadline) {
     const result = await cdp.call('Runtime.evaluate', { expression, returnByValue: true })
@@ -1349,7 +1356,8 @@ async function checkRestoredMain(cdp) {
   }
   const result = await cdp.call('Runtime.evaluate', { expression: `(() => {
     const scroll = document.querySelector('[data-conversation-scroll]')
-    return { ready: Boolean(document.querySelector(${JSON.stringify(writableMainInput)})),
+    return { landing: document.querySelector('[data-workbench-ready]')?.dataset.workbenchReady,
+      ready: Boolean(document.querySelector(${JSON.stringify(writableMainInput)})),
       reply: document.body.innerText.includes(${JSON.stringify(expected)}),
       top: scroll?.scrollTop, height: scroll?.scrollHeight, turns: document.querySelectorAll('[data-chat-turn]').length }
   })()`, returnByValue: true })
