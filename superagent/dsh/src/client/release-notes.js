@@ -67,7 +67,7 @@ export const RELEASE_NOTES_CSS = `
 .bt-note-search{display:flex;align-items:center;gap:6px;color:var(--bt-ink-2);font-size:var(--bt-ps-caption);border-radius:var(--bt-radius-input);padding:8px;background:var(--bt-surface-soft)}
 .bt-note-search svg{flex:none;width:15px;height:15px}
 .bt-note-usage{display:grid;justify-content:center;grid-template-rows:repeat(7,7px);grid-auto-flow:column;grid-auto-columns:7px;gap:2px}
-.bt-note-usage i{border-radius:2px;background:var(--bt-accent-text)}
+.bt-note-usage i{border-radius:var(--bt-radius-hairline);background:var(--bt-accent-text)}
 @container release-notes (width < 560px){
   .bt-release-notes article{grid-template-columns:84px minmax(0,1fr);gap:8px 12px}
   .bt-release-notes article button{grid-column:2;justify-self:start}

@@ -3244,6 +3244,8 @@ export function applyProduct(ctx) {
       const workPending = Boolean(question || boardPending || state.works.some(work => workStatusMark(work.status) === 'alert'))
       const summary = state.collaborationSummary
       const pendingDecision = summary?.counts?.questions > 0 && !(state.journalPosition > summary.position)
+      const hasWork = state.journalPosition != null || state.works.length > 0 || state.boardItems?.length
+        || state.roleNavigation?.active?.length || pendingDecision
       const roleActive = Boolean(state.roleTarget)
         || state.route === 'observe' && Boolean(roleCardIdForObservation(state.selectedObservation))
       return { conversation, views, remote: Boolean(state.connection?.connected), runtimeHealth: state.route === 'health', healthLabel: healthIndicator(state.runtime, state.health),
@@ -3255,7 +3257,7 @@ export function applyProduct(ctx) {
         preview: lastReply?.text, unread: lastReply?.id === state.readReplyId ? undefined : lastReply?.id,
         conversationUnread: state.conversations.some(item => item.placement?.unread), pending: question?.control?.attention?.id,
         pendingDecision, workPending,
-        workInbox: state.binding?.mainId && state.conversationId && state.surface === 'product'
+        workInbox: hasWork && state.binding?.mainId && state.conversationId && state.surface === 'product'
           && (!state.binding.conversationId || state.binding.conversationId === state.conversationId)
           && (!state.connection?.connected || state.connection.capabilities?.includes('read')) ? {
             identity: JSON.stringify([workScope(state), state.conversationScope, state.connection?.capabilities, state.binding.actorId]),

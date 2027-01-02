@@ -39453,7 +39453,7 @@ var RELEASE_NOTES_CSS = `
 .bt-note-search{display:flex;align-items:center;gap:6px;color:var(--bt-ink-2);font-size:var(--bt-ps-caption);border-radius:var(--bt-radius-input);padding:8px;background:var(--bt-surface-soft)}
 .bt-note-search svg{flex:none;width:15px;height:15px}
 .bt-note-usage{display:grid;justify-content:center;grid-template-rows:repeat(7,7px);grid-auto-flow:column;grid-auto-columns:7px;gap:2px}
-.bt-note-usage i{border-radius:2px;background:var(--bt-accent-text)}
+.bt-note-usage i{border-radius:var(--bt-radius-hairline);background:var(--bt-accent-text)}
 @container release-notes (width < 560px){
   .bt-release-notes article{grid-template-columns:84px minmax(0,1fr);gap:8px 12px}
   .bt-release-notes article button{grid-column:2;justify-self:start}
@@ -73134,6 +73134,7 @@ function applyProduct(ctx) {
       const workPending = Boolean(question || boardPending || state.works.some((work) => workStatusMark(work.status) === "alert"));
       const summary2 = state.collaborationSummary;
       const pendingDecision = summary2?.counts?.questions > 0 && !(state.journalPosition > summary2.position);
+      const hasWork = state.journalPosition != null || state.works.length > 0 || state.boardItems?.length || state.roleNavigation?.active?.length || pendingDecision;
       const roleActive = Boolean(state.roleTarget) || state.route === "observe" && Boolean(roleCardIdForObservation(state.selectedObservation));
       return {
         conversation,
@@ -73156,7 +73157,7 @@ function applyProduct(ctx) {
         pending: question?.control?.attention?.id,
         pendingDecision,
         workPending,
-        workInbox: state.binding?.mainId && state.conversationId && state.surface === "product" && (!state.binding.conversationId || state.binding.conversationId === state.conversationId) && (!state.connection?.connected || state.connection.capabilities?.includes("read")) ? {
+        workInbox: hasWork && state.binding?.mainId && state.conversationId && state.surface === "product" && (!state.binding.conversationId || state.binding.conversationId === state.conversationId) && (!state.connection?.connected || state.connection.capabilities?.includes("read")) ? {
           identity: JSON.stringify([workScope(state), state.conversationScope, state.connection?.capabilities, state.binding.actorId]),
           position: JSON.stringify([state.journalPosition, state.workRefresh]),
           read: (signal) => readWorkInbox(productCall, { ...state.binding, conversationId: state.conversationId }, signal).catch((error) => {
