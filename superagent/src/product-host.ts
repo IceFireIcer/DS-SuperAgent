@@ -11,8 +11,10 @@ import type { WorkBoardRequest } from './work-board.js'
 import { goalFields } from './product-goals.js'
 import { reportFields } from './periodic-reports.js'
 import { builtinPlugins } from './builtin-plugin-settings.js'
-import { executionEngineStatus } from './external-delegation.js'
+import { inspectExecutionEngines } from './external-delegation.js'
+import { inspectCodeMode } from './code-mode.js'
 import { roleSettingsActivity } from './role-settings.js'
+import { voiceAccountState, voiceCapabilityStatus } from './voice-capabilities.js'
 import { workControlFields } from './work-control.js'
 import { worktreeFields } from './worktree.js'
 import { workerNodeFields, revokeWorkerNodesIn } from './worker-nodes.js'
@@ -275,7 +277,7 @@ const scheduledTaskFields: Record<string, readonly string[]> = {
   'scheduled-task-create': ['instanceId', 'commandId', 'title', 'text', 'timezone', 'when'],
   'scheduled-task-cancel': ['instanceId', 'commandId', 'ruleId'],
   'scheduled-task-source-read': ['instanceId'],
-  'scheduled-task-source-set': ['instanceId', 'commandId', 'enabled'],
+  'scheduled-task-source-set': ['instanceId', 'commandId', 'enabled', 'expectedRevision'],
 }
 
 export async function createProductHost(context: Context, config: ProductHostConfig): Promise<ProductHost> {
@@ -998,11 +1000,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
             : endpoint === 'proactive-artifact' ? ['instanceId', 'runId', 'path', 'offset', 'maxBytes']
               : endpoint === 'proactive-work-artifact' ? ['instanceId', 'runId', 'path', 'offset', 'maxBytes']
               : endpoint === 'proactive-save' ? ['instanceId', 'commandId', 'expectedRevision', 'rules']
-                : endpoint === 'proactive-pause' ? ['instanceId', 'commandId', 'paused']
+                : endpoint === 'proactive-pause' ? ['instanceId', 'commandId', 'paused', 'expectedRevision']
                   : endpoint === 'proactive-approve' ? ['instanceId', 'commandId', 'runId', 'expectedRevision']
                   : endpoint === 'proactive-stop' ? ['instanceId', 'commandId', 'runId', 'reason']
                     : endpoint === 'schedule-list' || endpoint === 'schedule-source-read' ? ['instanceId']
-          : endpoint === 'schedule-source-set' ? ['instanceId', 'commandId', 'enabled']
+          : endpoint === 'schedule-source-set' ? ['instanceId', 'commandId', 'enabled', 'expectedRevision']
             : endpoint === 'schedule-read' ? ['instanceId', 'ruleId']
               : endpoint === 'schedule-create' ? ['instanceId', 'commandId', 'title', 'text', 'timezone', 'when', 'target']
                 : endpoint === 'schedule-cancel' ? ['instanceId', 'commandId', 'ruleId']
@@ -1016,7 +1018,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                     : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
                       : endpoint === 'main-session-adopt' ? ['instanceId', 'sessionId']
                 : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'expectedPairedAt', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor', 'workerProfiles', 'mode', 'replyTo', 'work', 'delivery', 'isolation', 'template', 'workerNode']
-                : endpoint === 'worker-profile-list' || endpoint === 'worker-profile-models' || endpoint === 'worker-engine-status' ? ['instanceId']
+                : endpoint === 'worker-profile-list' || endpoint === 'worker-profile-models' || endpoint === 'worker-engine-status' || endpoint === 'code-mode-status' ? ['instanceId']
                 : endpoint === 'worker-profile-create' ? ['instanceId', 'commandId', 'profile']
                 : endpoint === 'worker-profile-update' ? ['instanceId', 'commandId', 'profile', 'expectedRevision']
                 : endpoint === 'worker-profile-delete' ? ['instanceId', 'commandId', 'profileId', 'expectedRevision']
@@ -1058,6 +1060,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                 : endpoint === 'supervision' ? ['instanceId', 'ticketId']
                   : endpoint === 'supervision-inspect' ? ['instanceId', 'restart']
                     : endpoint === 'supervision-decide' ? ['instanceId', 'commandId', 'proposalId', 'decision', 'fingerprint', 'reason']
+                  : endpoint === 'voice-capabilities' ? ['instanceId', 'conversationId']
                   : endpoint === 'settings' ? ['instanceId', 'limit']
                     : endpoint === 'settings-save' ? ['instanceId', 'commandId', 'expectedRevision', 'roles']
                       : endpoint === 'preset-list' || endpoint === 'preset-imports' || endpoint === 'preset-applications'
@@ -1119,7 +1122,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && (endpoint === 'proactive-approve' || endpoint === 'proactive-save' || endpoint === 'proactive-pause' || endpoint === 'proactive-artifact' || endpoint === 'proactive-work-artifact')) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Preparation settings and files require the local authorized product window.')
         }
-        if (client && (endpoint.startsWith('preset-') || endpoint.startsWith('worker-profile-') || endpoint === 'worker-engine-status' || endpoint.startsWith('work-plan-'))) {
+        if (client && (endpoint.startsWith('preset-') || endpoint.startsWith('worker-profile-') || endpoint === 'worker-engine-status' || endpoint === 'code-mode-status' || endpoint.startsWith('work-plan-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Role presets require the local authorized product settings.')
         }
         if (client && (endpoint.startsWith('resource-') || endpoint.startsWith('credential-import-') || endpoint.startsWith('mcp-'))) {
@@ -1465,13 +1468,14 @@ export async function createProductHost(context: Context, config: ProductHostCon
             throw new CoreError('INVALID_CONFIG', 'Product preparations require an addressed configured source, bot/CI events and a bounded literal text match.')
           }
           const saved = await engine!.updateProactiveRules({ commandId, expectedRevision: payload.expectedRevision as number, rules })
-          engine!.abortProactiveRuns(); feishuEngine?.abortProactiveRuns(); githubEngine?.abortProactiveRuns()
+          for (const owner of [engine, feishuEngine, githubEngine]) owner?.abortProactiveRuns({ ruleRevision: saved.revision })
           await workRouter!.stopInvalid('The standing proactive rule changed.')
           return saved
         }
         if (endpoint === 'proactive-pause') {
-          const result = await engine!.setProactivePaused({ commandId, paused: payload.paused as boolean })
-          if (result.paused) { engine!.abortProactiveRuns(); feishuEngine?.abortProactiveRuns(); githubEngine?.abortProactiveRuns() }
+          const result = await engine!.setProactivePaused({ commandId, paused: payload.paused as boolean,
+            ...(payload.expectedRevision === undefined ? {} : { expectedRevision: payload.expectedRevision as number }) })
+          if (result.paused) for (const owner of [engine, feishuEngine, githubEngine]) owner?.abortProactiveRuns({ controlRevision: result.revision })
           if (result.paused) await workRouter!.stopInvalid('Proactive work was paused.')
           return result
         }
@@ -1628,7 +1632,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'scheduled-task-read') return engine!.getSchedule({ instanceId, ruleId: payload.ruleId as string }, 'task')
         if (endpoint === 'scheduled-task-source-read') return engine!.getScheduleSource({ instanceId }, 'task')
         if (endpoint === 'scheduled-task-source-set') return engine!.setScheduleSource({ instanceId,
-          commandId, enabled: payload.enabled as boolean }, 'task')
+          commandId, enabled: payload.enabled as boolean,
+          ...(payload.expectedRevision === undefined ? {} : { expectedRevision: payload.expectedRevision as number }) }, 'task')
         if (endpoint === 'scheduled-task-create') return engine!.createSchedule({ instanceId, commandId,
           title: payload.title as string, text: payload.text as string, timezone: payload.timezone as string,
           when: payload.when as import('./product-schedules.js').ScheduleWhen, target: { kind: 'main' } }, 'task')
@@ -1645,7 +1650,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
           ...(payload.reason === undefined ? {} : { reason: payload.reason as string }) })
         if (endpoint === 'schedule-source-read') return engine!.getScheduleSource({ instanceId })
         if (endpoint === 'schedule-source-set') return engine!.setScheduleSource({ instanceId,
-          commandId: payload.commandId as string, enabled: payload.enabled as boolean })
+          commandId: payload.commandId as string, enabled: payload.enabled as boolean,
+          ...(payload.expectedRevision === undefined ? {} : { expectedRevision: payload.expectedRevision as number }) })
         if (endpoint === 'schedule-read') return engine!.getSchedule({ instanceId, ruleId: payload.ruleId as string })
         if (endpoint === 'schedule-create') return engine!.createSchedule({ instanceId, commandId: payload.commandId as string,
           title: payload.title as string, text: payload.text as string, timezone: payload.timezone as string,
@@ -2259,6 +2265,18 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'work-retry') return engine!.retryMainWork({ instanceId, commandId,
           workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
           expectedGeneration: payload.expectedGeneration as string, reason: payload.reason as string })
+        if (endpoint === 'voice-capabilities') {
+          if (client && (client.revokedAt !== undefined || !client.grants.some(grant => grant.instanceId === instanceId && grant.capabilities.includes('read')))) {
+            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This client cannot check voice availability.')
+          }
+          await engine!.assertProductAdmission()
+          const address = { instanceId, conversationId: payload.conversationId === undefined ? 'main' : payload.conversationId as string }
+          await engine!.mainConversationMetadata(address, client?.id)
+          const [roles, account] = await Promise.all([engine!.getRoleConfig(), voiceAccountState(context)])
+          if (authorizeMainAccess) await extensionStorage.transaction(instanceId, authorizeMainAccess)
+          const authorized = !client || client.grants.some(grant => grant.instanceId === instanceId && grant.capabilities.includes('command'))
+          return { ...voiceCapabilityStatus(context, roles.roles.main?.model, { authorized, paired: !!client }), account }
+        }
         if (endpoint === 'settings') return roleSettings(payload.limit === undefined ? 50 : payload.limit as number)
         if (endpoint === 'builtin-plugins') return builtinPlugins(context)
         if (endpoint === 'worker-profile-list') return engine!.listWorkerProfiles(instanceId)
@@ -2266,7 +2284,12 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'preset-run-apply') return engine!.applyRunPreset(instanceId, { commandId,
           draft: payload.draft as RunPresetDraft, expectedRevision: payload.expectedRevision as number,
           expectedBudgetRevision: payload.expectedBudgetRevision as number }, { verify: verifyRoles })
-        if (endpoint === 'worker-engine-status') return executionEngineStatus(context, undefined, config.subagents?.pi)
+        if (endpoint === 'worker-engine-status' || endpoint === 'code-mode-status') {
+          await engine!.assertProductAdmission()
+          if (endpoint === 'worker-engine-status') return inspectExecutionEngines(context, config.subagents?.pi)
+          const [current, uses] = await Promise.all([engine!.getRoleConfig(), engine!.getRecentRoleConfigUses(50)])
+          return inspectCodeMode(context, current.roles, uses, usageBudgets)
+        }
         if (endpoint === 'worker-profile-models') return engine!.workerModelCatalog(instanceId)
         if (endpoint === 'worker-profile-create') return engine!.createWorkerProfile({ instanceId, commandId: payload.commandId as string, profile: payload.profile })
         if (endpoint === 'worker-profile-update') return engine!.updateWorkerProfile({ instanceId, commandId: payload.commandId as string,

@@ -6,11 +6,12 @@ import { estimateContextTokens } from './context-window.js'
 import { CoreError } from './model.js'
 import type { NativeTool } from './native-sessions.js'
 import type { CredentialUse } from './resource-credentials.js'
-import type { WorkerMcpCalls } from './worker-mcp-calls.js'
+import type { McpActivity, McpOrigin, WorkerMcpCalls } from './worker-mcp-calls.js'
 import { executeWorkerMcp, readWorkerMcpCatalog, validateMcpCapability,
   type McpCatalogEntry, type WorkerMcpBinding } from './worker-mcp-tool.js'
 
 interface DiscoveryHooks {
+  role?: 'worker' | 'subagent'
   lifecycle?: CapabilityLifecycle | undefined
   beforeStep?(): void
   selected?(binding: WorkerMcpBinding, toolName: string): Promise<void>
@@ -45,6 +46,10 @@ export function workerMcpDiscoveryTools(bindings: readonly (WorkerMcpBinding & {
   })
   const choices = new Map<string, Choice>()
   const { lifecycle } = hooks
+  const origin = (binding?: Service): McpOrigin => ({ mode: 'discovery', role: hooks.role ?? 'worker',
+    ...(binding?.id ? { capabilityId: binding.id } : {}) })
+  const fact = (choice: Choice) => ({ ...origin(choice.binding), serverName: choice.binding.config.serverName,
+    toolName: choice.toolName, toolVersion: choice.version })
   function remove(handle: string) {
     lifecycle?.release(handle)
     choices.delete(handle)
@@ -120,6 +125,8 @@ export function workerMcpDiscoveryTools(bindings: readonly (WorkerMcpBinding & {
       if (tools.length === 12) break
     }
     if (matches.length && !tools.length) throw new CoreError('CAPABILITY_BUDGET', 'The MCP search results exceed the current window.')
+    const facts: McpActivity[] = tools.map(tool => ({ ...fact(choices.get(tool.handle)!), event: 'searched' }))
+    if (owner) await calls.activity(owner, facts)
     return { tools, unavailable, truncated: matches.length > tools.length }
   }
 
@@ -151,6 +158,7 @@ export function workerMcpDiscoveryTools(bindings: readonly (WorkerMcpBinding & {
     lifecycle?.activate(choice.handle, { kind: 'mcp', name: `${choice.binding.config.serverName}/${choice.toolName}`, tokens,
       ...(choice.binding.id ? { capabilityId: choice.binding.id } : {}), release: () => choices.delete(choice.handle) })
     choice.active = true
+    if (owner) await calls.activity(owner, [{ ...fact(choice), event: 'activated', bytes: Buffer.byteLength(text), tokens }])
     return description
   }
 
@@ -168,7 +176,7 @@ export function workerMcpDiscoveryTools(bindings: readonly (WorkerMcpBinding & {
       record(outcome, { serverName: config.serverName, toolName, toolVersion: version, ...output })
     }, {
       begin: (use, args) => calls.begin(ticketId, assignment, use, config, args, {
-        toolVersion: version,
+        toolVersion: version, origin: origin(binding),
         revalidate: async tx => {
           await binding.revalidate?.(tx)
           signal.throwIfAborted()
@@ -176,14 +184,14 @@ export function workerMcpDiscoveryTools(bindings: readonly (WorkerMcpBinding & {
           if (!choices.has(choice.handle)) throw new CoreError('MCP_TOOL_STALE', 'The MCP selection expired.')
         },
       }),
-      confirm: (call, outcome, code) => calls.confirm(call, outcome, code),
-      recordNotDispatched: code => calls.recordNotDispatched(ticketId, assignment, config, code),
+      confirm: (call, outcome, code, resultBytes) => calls.confirm(call, outcome, code, resultBytes),
+      recordNotDispatched: code => calls.recordNotDispatched(ticketId, assignment, config, code, { ...origin(binding), toolVersion: version }),
     }, input, signal, version)
   }
 
   function tool(name: string, description: string, parameters: NativeTool['parameters']): NativeTool {
     return { name, description, parameters, execute: async (args, signal) => {
-      hooks.beforeStep?.()
+      const selectedChoice = typeof args.handle === 'string' ? choices.get(args.handle) : undefined
       let recorded = false
       const record = (outcome: 'success' | 'failed', output: Record<string, unknown>) => {
         recorded = true
@@ -192,6 +200,7 @@ export function workerMcpDiscoveryTools(bindings: readonly (WorkerMcpBinding & {
       try {
         signal.throwIfAborted()
         await work()
+        hooks.beforeStep?.()
         if (name === 'mcp_call') return await invoke(lookup(args.handle), args.input, signal, record)
         if (name === 'mcp_describe') {
           const selected = await describe(args.handle, signal)
@@ -203,7 +212,12 @@ export function workerMcpDiscoveryTools(bindings: readonly (WorkerMcpBinding & {
         return JSON.stringify(result)
       } catch (error) {
         const code = error instanceof CoreError ? error.code : signal.aborted ? 'TICKET_BLOCKED' : 'MCP_TOOL_UNAVAILABLE'
-        if (!recorded) record('failed', { code })
+        if (!recorded) {
+          record('failed', { code })
+          const service = name === 'mcp_search' && services.length === 1 ? services[0] : undefined
+          const target = selectedChoice ? fact(selectedChoice) : origin(service)
+          if (owner) await calls.activity(owner, [{ ...target, event: 'failed', code }]).catch(() => {})
+        }
         if (error instanceof CoreError) throw error
         throw new CoreError(code, 'The MCP service is unavailable for this work.')
       }

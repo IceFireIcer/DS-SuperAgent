@@ -25,8 +25,8 @@ export interface WorkerMcpBinding {
 }
 
 export interface WorkerMcpDispatch {
-  begin(use: CredentialUse, input: Record<string, unknown>): Promise<WorkerMcpCall>
-  confirm(call: WorkerMcpCall, outcome: 'success' | 'failed', code?: string): Promise<void>
+  begin(use: CredentialUse, input: Record<string, unknown>, version: string): Promise<WorkerMcpCall>
+  confirm(call: WorkerMcpCall, outcome: 'success' | 'failed', code?: string, resultBytes?: number): Promise<void>
   recordNotDispatched(code: string): Promise<void>
 }
 
@@ -175,7 +175,7 @@ export async function executeWorkerMcp(binding: WorkerMcpBinding, scope: Scope, 
       const approved = entries.find(entry => entry.tool.name === binding.config.toolName)
       if (!approved) throw new CoreError('MCP_TOOL_UNAVAILABLE', 'The approved MCP tool is unavailable.')
       if (version !== undefined) validateInput(approved, version, input)
-      call = await dispatch.begin(current, input)
+      call = await dispatch.begin(current, input, approved.version)
       const result = await client.callTool({ name: approved.tool.name, arguments: input,
         _meta: { 'com.ds-superagent/requestId': call.requestId } }, { signal, timeout: 15000, toolDefinition: approved.tool })
       const text = Array.isArray(result.content) && result.content.every(block => block.type === 'text' && typeof block.text === 'string')
@@ -187,7 +187,7 @@ export async function executeWorkerMcp(binding: WorkerMcpBinding, scope: Scope, 
         confirmedOutcome = 'failed'
         throw new CoreError(code, 'The approved MCP tool failed or returned unsupported content.')
       }
-      await dispatch.confirm(call, 'success')
+      await dispatch.confirm(call, 'success', undefined, Buffer.byteLength(text!))
       confirmedOutcome = 'success'
       signal.throwIfAborted()
       return text!

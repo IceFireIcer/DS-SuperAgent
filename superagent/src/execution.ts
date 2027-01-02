@@ -16,6 +16,7 @@ import { WriteResources, writeIntent, type WriteIntent } from './resource-coordi
 import { recordResultCheck, type OfficeResultCheck } from './result-review.js'
 import { skillDiscoveryTools } from './skill-discovery.js'
 import { workerMcpDiscoveryTools } from './mcp-discovery.js'
+import { estimateContextTokens } from './context-window.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
 import type { OperationPolicy } from './operation-policy.js'
 import { ContextEvidence } from './context-evidence.js'
@@ -2291,6 +2292,7 @@ export class Execution {
       })
     } : undefined
     const buildMcpTools = (includeEvidence: boolean): NativeTool[] => workScope ? bindings.map(binding => {
+      const origin = { mode: 'direct', role: includeEvidence ? 'worker' : 'subagent' } as const
       const tool = workerMcpTool(binding, async () => {
         const work = await workScope()
         return { instanceId: work.instanceId, resourceId: binding.config.resourceId,
@@ -2298,9 +2300,9 @@ export class Execution {
       }, (outcome, output) => {
         if (includeEvidence) toolFacts.push({ tool: workerMcpName(binding.config), outcome, output })
       }, {
-        begin: (use, args) => this.mcpCalls.begin(ticketId, assignment, use, binding.config, args),
-        confirm: (call, result, code) => this.mcpCalls.confirm(call, result, code),
-        recordNotDispatched: code => this.mcpCalls.recordNotDispatched(ticketId, assignment, binding.config, code),
+        begin: (use, args, toolVersion) => this.mcpCalls.begin(ticketId, assignment, use, binding.config, args, { toolVersion, origin }),
+        confirm: (call, result, code, resultBytes) => this.mcpCalls.confirm(call, result, code, resultBytes),
+        recordNotDispatched: code => this.mcpCalls.recordNotDispatched(ticketId, assignment, binding.config, code, origin),
       })
       return { ...tool, execute: async (args, signal) => {
         if (toolFacts.length >= 24) throw new CoreError('TOOL_BUDGET', 'The Worker tool-call budget was exhausted.')
@@ -2311,6 +2313,7 @@ export class Execution {
     const connectors = this.connectorServices && workScope ? await this.connectorServices.workerTools(workScope) : undefined
     const available = [...(library?.available ?? []), ...(connectors?.bindings ?? [])]
     const discoverMcp = (record: boolean) => workScope ? workerMcpDiscoveryTools(available, workScope, this.mcpCalls, {
+      role: record ? 'worker' : 'subagent',
       selected: async binding => {
         if (connectors?.bindings.includes(binding)) return
         await library?.selected(binding)
@@ -2334,7 +2337,9 @@ export class Execution {
           }
         })
       } })
-    const mcpTools = [...buildMcpTools(true), ...discoverMcp(true), ...(connectors?.tools ?? [])]
+    const directMcpTools = buildMcpTools(true)
+    const mcpTools = [...directMcpTools, ...discoverMcp(true), ...(connectors?.tools ?? [])]
+    let directRecorded = false
     const browserTools = this.browser && workScope ? await this.browser.workerTools(workScope, {
       beforeStep: () => {
         if (toolFacts.length >= 24) throw new CoreError('TOOL_BUDGET', 'The Worker tool-call budget was exhausted.')
@@ -2833,11 +2838,23 @@ export class Execution {
         ...(input && turnMessageId !== undefined ? { onMessagePersisted: async (seq: number) => {
           await this.storage.transaction(this.instanceId, transaction => this.inputs.recordPersisted(transaction, input.id, assignment.id, turnMessageId!, seq))
         } } : {}),
-        onBeforeModel: async model => { await this.storage.transaction(this.instanceId, async transaction => {
-          if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
-          await this.roleConfig.recordUse(transaction, { sessionId: assignment.sessionId, role: 'worker', revision: configuration.revision,
-            router: configuration.roles.router.model, worker: model ?? configuration.roles.worker.model })
-        }) },
+        onBeforeModel: async model => {
+          if (!status && !directRecorded && directMcpTools.length && workScope) {
+            const owner = await workScope()
+            await this.mcpCalls.activity(owner, directMcpTools.map(({ name, description, parameters }, index) => {
+              const { serverName, toolName } = bindings[index]!.config
+              const schema = JSON.stringify({ name, description, parameters })
+              return { mode: 'direct', role: 'worker', event: 'loaded', serverName, toolName,
+                bytes: Buffer.byteLength(schema), tokens: estimateContextTokens(schema) }
+            }))
+            directRecorded = true
+          }
+          await this.storage.transaction(this.instanceId, async transaction => {
+            if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
+            await this.roleConfig.recordUse(transaction, { sessionId: assignment.sessionId, role: 'worker', revision: configuration.revision,
+              router: configuration.roles.router.model, worker: model ?? configuration.roles.worker.model })
+          })
+        },
         ...(trigger.proactive ? { stepBudget: 8 } : {}),
         text: turnText ?? await this.turnTextFor(cause, assignment, trigger, input, job, subagent),
         ...(cause === 'launch' && trigger.nativeImages?.length

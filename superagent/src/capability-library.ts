@@ -19,6 +19,8 @@ import type { CredentialResourceView, CredentialUse } from './resource-credentia
 import type { AsyncTx, Storage } from './storage.js'
 import type { WorkRouterSessionState } from './work-delegation.js'
 import { readWorkerMcpCatalog, validateMcpCapability, type WorkerMcpBinding, type WorkerMcpConfig } from './worker-mcp-tool.js'
+import { selectedWorkerIn } from './worker-profiles.js'
+import { mcpHistory } from './mcp-history.js'
 
 export type { CapabilityRuntimeScope, CapabilityStatus } from './capability-policy.js'
 export type CapabilityRuntime = Awaited<ReturnType<CapabilityLibrary['runtime']>>
@@ -49,19 +51,22 @@ async function extensionReceipt(tx: AsyncTx, id: string) {
   return receipt?.fingerprint === 'extension-request-record' ? receipt : undefined
 }
 const appFields = ['instanceId', 'id', 'expectedRevision', 'commandId'] as const
+const reviewFields = [...appFields, 'reviewKey'] as const
 const extensionRequestFields = ['instanceId', 'commandId', 'candidate', 'purpose', 'environment', 'permissions', 'requiresRestart'] as const
 export const capabilityFields = {
   'capability-list': ['instanceId'],
   'capability-resolve': ['instanceId', 'scope'],
+  'capability-preview': ['instanceId', 'change'],
+  'capability-mcp-history': ['instanceId', 'id', 'workItemId', 'ticketId', 'host', 'limit', 'after'],
   'capability-save': [...appFields, 'name', 'definition'],
   'capability-delete': appFields,
-  'capability-approve': [...appFields, 'approved'],
-  'capability-bind': [...appFields, 'scope', 'enabled'],
-  'capability-policy': [...appFields, 'policy', 'enabled'],
-  'capability-select': [...appFields, 'workItemId', 'enabled'],
+  'capability-approve': [...reviewFields, 'approved'],
+  'capability-bind': [...reviewFields, 'scope', 'enabled'],
+  'capability-policy': [...reviewFields, 'policy', 'enabled'],
+  'capability-select': [...reviewFields, 'workItemId', 'enabled'],
   'capability-request': extensionRequestFields,
   'capability-request-list': ['instanceId'],
-  'capability-request-review': [...appFields, 'approved'],
+  'capability-request-review': [...reviewFields, 'approved'],
   'capability-request-install': appFields,
   'capability-request-verify': appFields,
   'capability-request-enable': appFields,
@@ -111,6 +116,34 @@ function extensionRequest(value: Record<string, unknown>, instanceId: string): E
 
 const catalogLimit = 200
 const bindingLimit = 64
+type ReviewedAction = 'capability-bind' | 'capability-approve' | 'capability-policy' | 'capability-select'
+type VisibleWork = Awaited<ReturnType<typeof import('./work-board.js').authorizedWorkIn>>[number]
+type CapabilityWork = (tx: AsyncTx) => Promise<VisibleWork[]>
+const reviewedActions = new Set(['capability-bind', 'capability-approve', 'capability-policy', 'capability-select', 'capability-request-review'])
+const impactConflict = () => new CoreError('CAPABILITY_REVISION_CONFLICT', 'Access changed. Review the latest impact before confirming.')
+
+function requestImpact(request: ExtensionRequest, approved: unknown) {
+  if (request.work) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Answer this request on the original Main work card.')
+  if (typeof approved !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose approval or rejection.')
+  const reviewKey = createHash('sha256').update(canonicalJson([request, approved])).digest('hex')
+  return { id: request.id, revision: request.revision, request, reviewKey, rows: [] }
+}
+
+function accessView(item: Capability, status: CapabilityStatus, restriction?: string) {
+  const reason = restriction ?? status.reason
+  return { approved: item.approved, enabled: status.enabled, bound: !!status.binding,
+    discoverable: !restriction && status.discoverable, wouldLoad: !restriction && status.loaded,
+    ...(reason ? { reason } : {}), ...(status.bundleId ? { bundleId: status.bundleId } : {}),
+    ...(status.binding ? { binding: status.binding } : {}), ...(status.demand ? { demand: status.demand } : {}),
+    ...(item.definition.kind === 'mcp' ? { credential: !!status.credential } : {}) }
+}
+
+function impactEffect(before: ReturnType<typeof accessView>, after: ReturnType<typeof accessView>) {
+  if (before.discoverable !== after.discoverable) return after.discoverable ? 'added' : 'removed'
+  if (before.wouldLoad !== after.wouldLoad) return after.wouldLoad ? 'loading' : 'unloading'
+  if (after.reason === 'unknown') return 'unknown'
+  return after.discoverable ? 'retained' : 'blocked'
+}
 
 function checkedObject(value: unknown, fields: readonly string[], label: string) {
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype
@@ -308,7 +341,8 @@ export class CapabilityLibrary {
   private readonly installations: ExtensionInstallations
   constructor(private readonly storage: Storage, private readonly instanceId: string,
     private readonly assertHost: (tx: AsyncTx) => Promise<void>, private readonly credentials?: WorkerMcpBinding['credentials'],
-    private readonly inventory?: PluginInventory, manager: () => ExtensionInstaller | undefined = () => undefined) {
+    private readonly inventory?: PluginInventory, manager: () => ExtensionInstaller | undefined = () => undefined,
+    private readonly visibleWork?: CapabilityWork) {
     this.installations = new ExtensionInstallations(storage, instanceId, assertHost, manager)
   }
 
@@ -344,8 +378,9 @@ export class CapabilityLibrary {
     return { grant: { grantId: grant.id, resourceRevision }, otherIds }
   }
 
-  private async plan(tx: AsyncTx, request: CapabilityRuntimeScope, previous?: ReadonlyMap<string, GrantSnapshot>, profile?: WorkerProfile) {
-    const stored = await this.catalog(tx)
+  private async plan(tx: AsyncTx, request: CapabilityRuntimeScope, previous?: ReadonlyMap<string, GrantSnapshot>, profile?: WorkerProfile,
+    replacement?: StoredCapability[]) {
+    const stored = replacement ?? await this.catalog(tx)
     const scope = await workScope(tx, request)
     const context = { ...scope, ...await memberships(tx, scope) }
     if (profile) context.userSelectedIds = stored.filter(({ id, definition }) =>
@@ -368,6 +403,152 @@ export class CapabilityLibrary {
     const plan = planCapabilities(catalog, context, grants)
     const versions = new Map(plan.statuses.map(status => [status.id, authorizationVersion(status, revisions)]))
     return { catalog, context, versions, snapshots, ...plan }
+  }
+
+  private async reviewedChange(tx: AsyncTx, current: StoredCapability, action: ReviewedAction, payload: Record<string, unknown>) {
+    const result = { ...current, revision: current.revision + 1 }
+    delete result.scopeChanges
+    let change: ScopeChange | undefined
+    if (action === 'capability-approve') {
+      if (typeof payload.approved !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose approval or revocation.')
+      result.approved = payload.approved
+      if (!payload.approved) delete result.selectedWorkItemIds
+    } else if (action === 'capability-select') {
+      const { workItemId, enabled } = payload
+      identifier(workItemId, 'workItemId')
+      if (typeof enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to select this capability.')
+      if (enabled && !await tx.get('work-item', workItemId)) throw new CoreError('NOT_FOUND', 'Choose an existing work item.')
+      const selected = (result.selectedWorkItemIds ?? []).filter(work => work !== workItemId)
+      if (enabled) selected.push(workItemId)
+      if (selected.length > bindingLimit) throw new CoreError('CAPABILITY_BUDGET', 'This capability has too many selected work items.')
+      result.selectedWorkItemIds = selected
+      change = { revision: result.revision, workItemId }
+    } else if (action === 'capability-policy') {
+      const policy = policyOf(payload.policy)
+      if (typeof payload.enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to enable the capability policy.')
+      const workId = policy.level === 'work' ? policy.targetId : policy.workItemId
+      if (payload.enabled && workId && !await tx.get('work-item', workId)) throw new CoreError('NOT_FOUND', 'Choose an existing work item.')
+      if (payload.enabled && (policy.level === 'workspace' || policy.level === 'project')
+        && (!policy.targetId?.startsWith(`${policy.level}-`) || !await tx.get('workspace-registry', policy.targetId))) {
+        throw new CoreError('NOT_FOUND', 'Choose an existing workspace or project.')
+      }
+      const next = (result.policies ?? []).filter(candidate => payload.enabled
+        ? candidate.level !== policy.level || candidate.targetId !== policy.targetId
+        : canonicalJson(candidate) !== canonicalJson(policy))
+      if (payload.enabled) next.push(policy)
+      if (next.length > 32) throw new CoreError('CAPABILITY_BUDGET', 'A capability can have at most 32 policies.')
+      result.policies = next
+      // A work-level task policy changes the allow-list for every other work item as well.
+      if (policy.level !== 'work' || policy.mode !== 'task' && !current?.policies?.some(previous =>
+        previous.level === 'work' && previous.targetId === policy.targetId && previous.mode === 'task')) {
+        change = { revision: result.revision, policy }
+      }
+    } else {
+      const scope = scopeOf(payload.scope)
+      if (typeof payload.enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to bind the capability.')
+      if (payload.enabled && result.definition.kind === 'mcp'
+        && (scope.role !== 'worker' || !(scope.workItemId || scope.environmentId))) {
+        throw new CoreError('INVALID_INPUT', 'Bind MCP to a Worker work item or Environment.')
+      }
+      const key = canonicalJson(scope)
+      result.bindings = result.bindings.filter(binding => canonicalJson(binding) !== key)
+      if (payload.enabled) result.bindings.push(scope)
+      change = { revision: result.revision, binding: scope }
+      if (result.bindings.length > bindingLimit) throw new CoreError('CAPABILITY_BUDGET', 'This capability has too many bindings.')
+    }
+    return { result, change }
+  }
+
+  private async impact(tx: AsyncTx, current: Capability, result: Capability, change?: ScopeChange) {
+    const binding = change && 'binding' in change ? change.binding : undefined
+    const works = this.visibleWork ? await this.visibleWork(tx) : []
+    const newTargets = (result.selectedWorkItemIds ?? []).filter(id => !current.selectedWorkItemIds?.includes(id))
+    for (const policy of result.policies ?? []) {
+      if (current.policies?.some(previous => canonicalJson(previous) === canonicalJson(policy))) continue
+      const target = policy.level === 'work' ? policy.targetId : policy.workItemId
+      if (target) newTargets.push(target)
+    }
+    if (newTargets.some(id => !works.some(work => work.id === id))) throw new CoreError('NOT_FOUND', 'Choose an existing work item.')
+    const catalog = await this.catalog(tx)
+    const next = catalog.map(item => item.id === result.id ? result : item)
+    const roles: CapabilityScope['role'][] = binding ? [binding.role]
+      : current.definition.kind === 'mcp' ? ['worker'] : ['main', 'router', 'worker']
+    const rows = []
+    const basis = createHash('sha256').update(canonicalJson([this.instanceId, result, change ?? null]))
+    const affected = new Set([result.id, ...(result.definition.kind === 'bundle' ? result.definition.members : [])])
+    for (const role of roles) {
+      const targets: Array<VisibleWork | undefined> = role === 'main' ? []
+        : works.filter(work => !binding?.workItemId || binding.workItemId === work.id)
+      if (binding?.workItemId && !targets.length && result.bindings.some(value => canonicalJson(value) === canonicalJson(binding))) {
+        throw new CoreError('NOT_FOUND', 'Choose an existing work item.')
+      }
+      if (!targets.length || role === 'router') targets.unshift(undefined)
+      for (const target of targets) {
+        const scope: CapabilityScope = target ? { role, workItemId: target.id } : binding ?? { role }
+        const ticketId = target?.ticketId
+        const ticket = ticketId ? await tx.get<Work['ticket']>('ticket', ticketId) : undefined
+        const assignment = ticketId ? await tx.get<Assignment>('assignment', ticketId) : undefined
+        const profile = role === 'worker' && target ? await selectedWorkerIn(tx, target.id) : undefined
+        const last = await tx.get<TurnRecord>('capability-turn', turnKey(scope))
+        const request = !target && last && role !== 'worker' ? { ...scope, workspaceIds: last.workspaceIds,
+          projectIds: last.projectIds, ...(last.environmentId ? { environmentId: last.environmentId } : {}) } : scope
+        let beforePlan
+        try { beforePlan = await this.plan(tx, request, undefined, profile?.profile, catalog) }
+        catch (error) {
+          if (!(error instanceof CoreError) || !['ENVIRONMENT_DENIED', 'WORKTREE_DENIED', 'STALE_ASSIGNMENT'].includes(error.code)) throw error
+          rows.push({ scope, effect: 'unknown', before: { reason: 'unknown' }, after: { reason: 'unknown' } })
+          basis.update(canonicalJson([scope, error.code]))
+          continue
+        }
+        const { context, snapshots, statuses, versions } = beforePlan
+        const grants = new Map([...snapshots].map(([id, snapshot]) => [id, snapshot.grant]))
+        const updated = planCapabilities(next, context, grants)
+        const environmentId = context.environmentId
+        const mismatch = binding?.environmentId && environmentId && binding.environmentId !== environmentId
+        const unknown = role === 'worker' && (!target || !assignment || !ticket || !!binding?.environmentId && !environmentId)
+        const inactive = ticket && (ticket.state !== 'open' || ticket.constraint || assignment?.state === 'stopping' || assignment?.state === 'ended')
+        const restriction = mismatch ? 'mismatch' : unknown ? 'unknown' : inactive ? 'work-authorization' : undefined
+        const active = last && last.environmentId === environmentId && await currentSession(tx, last, context)
+          && canonicalJson([last.workspaceIds, last.projectIds]) === canonicalJson([context.workspaceIds, context.projectIds])
+        basis.update(JSON.stringify([scope, target?.mainId, target?.workBriefId, ticketId, ticket?.directionVersion, ticket?.constraint,
+          assignment?.id, assignment?.generation, assignment?.sessionId, assignment?.state, context, profile?.revision]))
+        for (const [index, item] of catalog.entries()) {
+          const old = statuses[index]!
+          const fresh = updated.statuses[index]!
+          if (!affected.has(item.id) && old.discoverable === fresh.discoverable && old.loaded === fresh.loaded
+            && old.reason === fresh.reason && old.bundleId === fresh.bundleId) continue
+          const recorded = active && last?.items.find(entry => entry.id === item.id)
+          const activated = !!recorded && recorded.version === versions.get(item.id) && recorded.loaded && old.discoverable
+          const before = accessView(item, old, restriction)
+          const after = accessView(next[index]!, fresh, restriction)
+          const row = { scope: { ...scope, ...(environmentId ? { environmentId } : {}) },
+            ...(target ? { goal: target.goal.slice(0, 160) } : {}), id: item.id, name: item.name,
+            before, after, activated, effect: impactEffect(before, after) }
+          basis.update(canonicalJson([row, versions.get(item.id)]))
+          rows.push(row)
+        }
+      }
+    }
+    return { id: current.id, revision: current.revision, rows, reviewKey: basis.digest('hex') }
+  }
+
+  private async preview(tx: AsyncTx, value: unknown) {
+    const action = (value as { endpoint?: string } | null)?.endpoint as ReviewedAction | 'capability-request-review'
+    if (!reviewedActions.has(action)) throw new CoreError('INVALID_INPUT', 'Choose a capability access change.')
+    const fields = capabilityFields[action].filter(field => field !== 'commandId' && field !== 'instanceId' && field !== 'reviewKey')
+    const payload = checkedObject(value, ['endpoint', ...fields], 'access change')
+    identifier(payload.id, 'id')
+    if (action === 'capability-request-review') {
+      const record = await extensionReceipt(tx, payload.id)
+      if (!record || record.result.id !== payload.id || record.result.instanceId !== this.instanceId
+        || record.result.revision !== payload.expectedRevision) throw impactConflict()
+      return requestImpact(record.result, payload.approved)
+    }
+    const current = await tx.get<StoredCapability>('capability-definition', payload.id)
+    if (!current || current.id !== payload.id) throw new CoreError('NOT_FOUND', 'This capability was deleted.')
+    if (current.revision !== payload.expectedRevision) throw impactConflict()
+    const { result, change } = await this.reviewedChange(tx, current, action, payload)
+    return this.impact(tx, current, result, change)
   }
 
   async availableIn(tx: AsyncTx, request: CapabilityRuntimeScope) {
@@ -713,6 +894,7 @@ export class CapabilityLibrary {
           result = { ...current!, revision: current!.revision + 1, updatedAt: Date.now(), stages: { ...current!.stages } }
           if (action === 'capability-request-review') {
             if (typeof payload.approved !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose approval or rejection.')
+            if (payload.reviewKey !== undefined && requestImpact(current!, payload.approved).reviewKey !== payload.reviewKey) throw impactConflict()
             result.decision = payload.approved ? 'approved' : 'rejected'
           } else {
             if (payload.completed !== true || !['enablement', 'resourceGrant', 'actionGrant'].includes(String(payload.stage))) {
@@ -766,6 +948,15 @@ export class CapabilityLibrary {
       })
     }
     if (summaryOnly) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Capability administration requires the local product window.')
+    if (action === 'capability-mcp-history') return this.storage.transaction(this.instanceId, async tx => {
+      await this.assertHost(tx)
+      if (!this.visibleWork) throw new CoreError('UNAVAILABLE', 'MCP activity is unavailable.')
+      return mcpHistory(tx, await this.visibleWork(tx), payload)
+    })
+    if (action === 'capability-preview') return this.storage.transaction(this.instanceId, async tx => {
+      await this.assertHost(tx)
+      return this.preview(tx, payload.change)
+    })
     const { id, commandId, expectedRevision } = payload
     identifier(commandId, 'commandId')
     const create = action === 'capability-save' && id === undefined
@@ -819,53 +1010,12 @@ export class CapabilityLibrary {
         await tx.remove('capability-definition', current!.id)
         result = { id: current!.id, deleted: true }
       } else {
-        result = { ...current!, revision: expectedRevision + 1 }
-        if (action === 'capability-approve') {
-          if (typeof payload.approved !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose approval or revocation.')
-          result.approved = payload.approved
-          if (!payload.approved) delete result.selectedWorkItemIds
-        } else if (action === 'capability-select') {
-          const { workItemId, enabled } = payload
-          identifier(workItemId, 'workItemId')
-          if (typeof enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to select this capability.')
-          if (enabled && !await tx.get('work-item', workItemId)) throw new CoreError('NOT_FOUND', 'Choose an existing work item.')
-          const selected = (result.selectedWorkItemIds ?? []).filter(work => work !== workItemId)
-          if (enabled) selected.push(workItemId)
-          if (selected.length > bindingLimit) throw new CoreError('CAPABILITY_BUDGET', 'This capability has too many selected work items.')
-          result.selectedWorkItemIds = selected
-          change = { revision: result.revision, workItemId }
-        } else if (action === 'capability-policy') {
-          const policy = policyOf(payload.policy)
-          if (typeof payload.enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to enable the capability policy.')
-          const workId = policy.level === 'work' ? policy.targetId : policy.workItemId
-          if (payload.enabled && workId && !await tx.get('work-item', workId)) throw new CoreError('NOT_FOUND', 'Choose an existing work item.')
-          if (payload.enabled && (policy.level === 'workspace' || policy.level === 'project')
-            && (!policy.targetId?.startsWith(`${policy.level}-`) || !await tx.get('workspace-registry', policy.targetId))) {
-            throw new CoreError('NOT_FOUND', 'Choose an existing workspace or project.')
-          }
-          const next = (result.policies ?? []).filter(candidate => payload.enabled
-            ? candidate.level !== policy.level || candidate.targetId !== policy.targetId
-            : canonicalJson(candidate) !== canonicalJson(policy))
-          if (payload.enabled) next.push(policy)
-          if (next.length > 32) throw new CoreError('CAPABILITY_BUDGET', 'A capability can have at most 32 policies.')
-          result.policies = next
-          // A work-level task policy changes the allow-list for every other work item as well.
-          if (policy.level !== 'work' || policy.mode !== 'task' && !current?.policies?.some(previous =>
-            previous.level === 'work' && previous.targetId === policy.targetId && previous.mode === 'task')) {
-            change = { revision: result.revision, policy }
-          }
-        } else {
-          const scope = scopeOf(payload.scope)
-          if (typeof payload.enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to bind the capability.')
-          if (payload.enabled && result.definition.kind === 'mcp'
-            && (scope.role !== 'worker' || !(scope.workItemId || scope.environmentId))) {
-            throw new CoreError('INVALID_INPUT', 'Bind MCP to a Worker work item or Environment.')
-          }
-          const key = canonicalJson(scope)
-          result.bindings = result.bindings.filter(binding => canonicalJson(binding) !== key)
-          if (payload.enabled) result.bindings.push(scope)
-          change = { revision: result.revision, binding: scope }
-          if (result.bindings.length > bindingLimit) throw new CoreError('CAPABILITY_BUDGET', 'This capability has too many bindings.')
+        const edit = await this.reviewedChange(tx, current!, action, payload)
+        result = edit.result
+        change = edit.change
+        if (payload.reviewKey !== undefined) {
+          const preview = await this.impact(tx, current!, result, change)
+          if (preview.reviewKey !== payload.reviewKey) throw impactConflict()
         }
       }
       if (!('deleted' in result)) {

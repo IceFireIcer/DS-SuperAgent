@@ -1,3 +1,4 @@
+import { appearanceConflict, appearancePrompt, readAppearanceSuggestions } from './appearance-proposal.js'
 import { estimateContextTokens } from './context-window.js'
 import type { UsageBudgets } from './usage-budgets.js'
 import { createHash, randomUUID } from 'node:crypto'
@@ -15,6 +16,8 @@ export const auxiliaryFields = {
   'auxiliary-models': ['instanceId'],
   'auxiliary-model-save': ['instanceId', 'commandId', 'purpose', 'expectedRevision', 'enabled', 'source', 'provider', 'model', 'scopes'],
   'auxiliary-model-check': ['instanceId', 'purpose', 'expectedRevision'],
+  'appearance-propose': ['instanceId', 'requestId', 'provider', 'model', 'instruction', 'current'],
+  'appearance-proposal-cancel': ['instanceId', 'requestId'],
 } as const
 
 export const auxiliaryRecordKind = 'auxiliary-model' satisfies RecordKind
@@ -41,7 +44,8 @@ type Configuration = {
 } & ({ source: 'main' } | ({ source?: 'custom' } & Destination))
 
 type Route = Readonly<Destination & { purpose: AuxiliaryPurpose; revision: number; route: string }>
-type Binding = { target: Route; nonce: string | undefined }
+type CallTarget = Route | (Destination & { purpose: 'other'; route: string })
+type CallBinding = { target: CallTarget; nonce: string | undefined }
 export type AuxiliaryTarget = Route & { readonly scope: AuxiliaryScope }
 
 export interface AuxiliaryAccess {
@@ -138,6 +142,7 @@ function checkSignal(signal: AbortSignal) {
 export class AuxiliaryModels {
   // An enclosing caller of authorizeIn may roll back its transaction after a denial.
   private readonly invalidated = new Map<AuxiliaryPurpose, string>()
+  private readonly appearanceRequests = new Map<string, AbortController>()
 
   constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly context: Context,
     private readonly budgets?: UsageBudgets,
@@ -217,10 +222,14 @@ export class AuxiliaryModels {
     })
   }
 
-  private validate(endpoint: keyof typeof auxiliaryFields, payload: Record<string, unknown>) {
+  private validateFields(endpoint: keyof typeof auxiliaryFields, payload: Record<string, unknown>) {
     if (payload.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This model belongs to another Instance.')
     const fields: readonly string[] = auxiliaryFields[endpoint]
     if (Object.keys(payload).some(field => !fields.includes(field))) throw invalid('Unexpected auxiliary model field.')
+  }
+
+  private validate(endpoint: keyof typeof auxiliaryFields, payload: Record<string, unknown>) {
+    this.validateFields(endpoint, payload)
     if (endpoint === 'auxiliary-models') return
     const { expectedRevision } = payload
     if (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
@@ -231,9 +240,53 @@ export class AuxiliaryModels {
 
   async dispatch(endpoint: string, payload: Record<string, unknown>) {
     if (endpoint === 'auxiliary-model-save') return this.configure(payload)
+    if (endpoint === 'appearance-propose') return this.proposeAppearance(payload)
+    if (endpoint === 'appearance-proposal-cancel') return this.cancelAppearance(payload)
     if (endpoint !== 'auxiliary-model-check' && endpoint !== 'auxiliary-models') throw invalid('Unknown auxiliary model operation.')
     const check = this.validate(endpoint, payload)
     return check ? this.check(check.purpose, check.expectedRevision) : this.list()
+  }
+
+  private cancelAppearance(payload: Record<string, unknown>) {
+    this.validateFields('appearance-proposal-cancel', payload)
+    identifier(payload.requestId, 'requestId')
+    const controller = this.appearanceRequests.get(payload.requestId)
+    controller?.abort()
+    return { cancelled: Boolean(controller) }
+  }
+
+  private async proposeAppearance(payload: Record<string, unknown>) {
+    this.validateFields('appearance-propose', payload)
+    const { requestId, provider, model, instruction, current } = payload
+    identifier(requestId, 'requestId')
+    identifier(provider, 'Main provider')
+    identifier(model, 'Main model')
+    const prompt = appearancePrompt(instruction, current)
+    if (!prompt) return { suggestions: [], issues: ['sensitive'] }
+    if (this.appearanceRequests.has(requestId)) throw new CoreError('REQUEST_IN_PROGRESS', 'This proposal is already running.')
+    const controller = new AbortController()
+    this.appearanceRequests.set(requestId, controller)
+    const duration = 30_000
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(duration)])
+    try {
+      const target = { provider, model, purpose: 'other' as const, route: this.route({ provider, model }) }
+      const binding = { target, nonce: undefined }
+      const verifySelected = async () => {
+        const latest = await this.storage.transaction(this.instanceId, tx => this.main(tx))
+        checkSignal(signal)
+        if (!latest || latest.provider !== provider || latest.model !== model || this.route(latest) !== target.route) {
+          throw appearanceConflict()
+        }
+      }
+      await verifySelected()
+      const prepared = await this.prepare(binding, 256, signal)
+      checkSignal(signal)
+      const answer = await this.generate(binding, prepared, prompt.text, signal, { lane: 'foreground' }, duration, verifySelected)
+      await verifySelected()
+      return readAppearanceSuggestions(answer.text, prompt.available)
+    } finally {
+      this.appearanceRequests.delete(requestId)
+    }
   }
 
   async configure(payload: Record<string, unknown>) {
@@ -327,7 +380,8 @@ export class AuxiliaryModels {
     return { target, nonce: current.routeNonce }
   }
 
-  private async rejectChangedRoute(target: Route): Promise<never> {
+  private async rejectChangedRoute(target: CallTarget): Promise<never> {
+    if (target.purpose === 'other') throw appearanceConflict()
     await this.storage.transaction(this.instanceId, async tx => {
       const current = await tx.get<Configuration>(auxiliaryRecordKind, target.purpose)
       if (current && (current.checkedRoute ?? current.checkId) === target.route) await this.invalidate(tx, current, target.route)
@@ -335,7 +389,7 @@ export class AuxiliaryModels {
     throw unchecked()
   }
 
-  private async prepare({ target, nonce }: Binding, maxTokens: number, signal: AbortSignal) {
+  private async prepare({ target, nonce }: CallBinding, maxTokens: number, signal: AbortSignal) {
     const { provider, model } = target
     checkSignal(signal)
     if (this.route(target, nonce) !== target.route) return this.rejectChangedRoute(target)
@@ -414,7 +468,7 @@ export class AuxiliaryModels {
     return { ...target, ...result }
   }
 
-  private async generate({ target, nonce }: Binding, prepared: PreparedLlmCall, text: string, signal: AbortSignal, work: Attribution,
+  private async generate({ target, nonce }: CallBinding, prepared: PreparedLlmCall, text: string, signal: AbortSignal, work: Attribution,
     durationMs: number, beforeDispatch: () => Promise<unknown>) {
     using slot = await providerGate(this.context).admit({ provider: target.provider, signal })
     checkSignal(signal)

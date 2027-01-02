@@ -47,7 +47,8 @@ export async function builtinPlugins(context: Context) {
   try {
     const snapshot = await gateway.invoke({ namespace: 'pluginInventory', method: 'list', args: {}, peer })
     if (connection?.browserPeer !== peer || peer.signal?.aborted) throw unavailable()
-    return { entries: entriesOf(snapshot) }
+    return { entries: entriesOf(snapshot),
+      ...(typeof snapshot.managementAvailable === 'boolean' ? { managementAvailable: snapshot.managementAvailable } : {}) }
   } catch {
     throw unavailable()
   }

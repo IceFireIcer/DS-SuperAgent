@@ -78,6 +78,53 @@ const mainSummary = { instanceId: 'fixture-instance', commandId: 'summary-main',
 const summaryRequest = { purpose: 'summary', scope: 'main', allowForward: true, canForward: () => true,
   text: 'Private fixture notes', maxTokens: 32, lane: 'background' }
 
+const proposal = { instanceId: 'fixture-instance', requestId: 'display-1', provider: 'fixture-route', model: 'fixture-summary',
+  instruction: 'Use dark mode，字号调大一点', current: { colorMode: 'light', fontSize: 14 } }
+
+test('an appearance proposal uses only the selected Main model and returns editable, available display values', async () => {
+  const { models, calls, llm, records } = fixture({ resolveMain: async () => ({ ...proposal, instructions: 'Private role text' }) })
+  llm.answer = JSON.stringify({ suggestions: [
+    { key: 'colorMode', value: 'dark' }, { key: 'fontSize', value: 15 }, { key: 'motion', value: 'quiet' },
+    { key: 'apiKey', value: 'private' }, { key: 'unsupported', value: 3 }, { key: 'fontSize', value: 500 },
+  ], issues: ['ambiguous', 'private'] })
+  const result = await models.dispatch('appearance-propose', proposal)
+  assert.deepEqual(result.suggestions, [{ key: 'colorMode', value: 'dark' }, { key: 'fontSize', value: 15 }])
+  assert.deepEqual(new Set(result.issues), new Set(['unavailable', 'sensitive', 'unknown', 'invalid', 'ambiguous']))
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].model, 'fixture-summary')
+  assert.match(calls[0].text, /Use dark mode，字号调大一点/u)
+  assert.doesNotMatch(calls[0].text, /Private role text|fixture-route|fixture-instance|motion/u)
+  assert.equal(records.size, 1)
+  const [receipt] = records.values()
+  assert.equal(receipt.usage.totalTokens, 10)
+  assert.equal(receipt.lane, 'foreground')
+  assert.equal(receipt.purpose, 'other')
+  assert.doesNotMatch(JSON.stringify(receipt), /dark mode|Private role text/u)
+})
+
+test('appearance proposals reject extra data and recheck the chosen provider after preparation and cancellation', async () => {
+  let main = { provider: proposal.provider, model: proposal.model }
+  const { models, calls, llm } = fixture({ resolveMain: async () => main })
+  for (const extra of [{ current: { authorization: true } }, { current: { fontSize: '15' } }, { history: ['private'] }]) {
+    await assert.rejects(models.dispatch('appearance-propose', { ...proposal, ...extra }), { code: 'INVALID_INPUT' })
+  }
+  await assert.rejects(models.dispatch('appearance-propose', { ...proposal, model: 'different' }), { code: 'CONFIG_REVISION_CONFLICT' })
+  llm.onPrepare = () => { main = { ...main, provider: 'another-account' } }
+  await assert.rejects(models.dispatch('appearance-propose', proposal), { code: 'CONFIG_REVISION_CONFLICT' })
+  main = { provider: proposal.provider, model: proposal.model }
+  llm.onPrepare = () => models.dispatch('appearance-proposal-cancel', { instanceId: proposal.instanceId, requestId: proposal.requestId })
+  await assert.rejects(models.dispatch('appearance-propose', proposal), { code: 'AUXILIARY_ABORTED' })
+  assert.equal(calls.length, 0)
+  llm.onPrepare = undefined
+  assert.deepEqual(await models.dispatch('appearance-propose', { ...proposal, instruction: '更新密钥和权限' }),
+    { suggestions: [], issues: ['sensitive'] })
+  assert.equal(calls.length, 0)
+  llm.answer = 'invalid output'
+  assert.deepEqual(await models.dispatch('appearance-propose', { ...proposal, requestId: 'retry' }), { suggestions: [], issues: ['invalid'] })
+  llm.onDispatch = () => { main = { ...main, model: 'new-model' } }
+  await assert.rejects(models.dispatch('appearance-propose', { ...proposal, requestId: 'late' }), { code: 'CONFIG_REVISION_CONFLICT' })
+})
+
 test('Main can be enabled before setup and never borrows a target from the request', async () => {
   const { models, records, calls, list, check } = fixture()
   const initial = await list()

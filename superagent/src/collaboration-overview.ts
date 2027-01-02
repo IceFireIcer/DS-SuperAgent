@@ -22,7 +22,7 @@ export interface CollaborationOverviewRequest {
   instanceId: string
   conversationId?: string
   scope?: Scope
-  section?: Section
+  section?: Section | 'workers'
   after?: string
   limit?: number
 }
@@ -95,6 +95,29 @@ async function conversations(tx: AsyncTx, identity: string, options: Collaborati
 
 type Ticket = NonNullable<Awaited<ReturnType<typeof boardTicket>>>
 type Facts = Awaited<ReturnType<typeof boardFacts>>
+
+const workerOrder = ['decision', 'review', 'running', 'queued', 'internal', 'ended', 'unknown'] as const
+type WorkerGroup = typeof workerOrder[number]
+interface WorkerRow {
+  id: string
+  title: string
+  work: NonNullable<Row['work']> & { assignmentId?: string }
+  group: WorkerGroup
+  status: Facts['status']
+  reason?: string
+  result?: NonNullable<Row['result']>
+  createdAt: number
+}
+
+function workerGroup({ status, reason }: Facts, decisions: Decision[], result: Row['result']): WorkerGroup {
+  if (decisions.length) return 'decision'
+  if (result) return 'review'
+  if (status === 'reported' || status === 'ended' || status === 'failed' || status === 'stopped') return 'ended'
+  if (reason === 'slot-queued' || reason === 'slot-priority-waiting' || status === 'assigned' || status === 'accepted') return 'queued'
+  if (status === 'running' && reason === 'worker-running') return 'running'
+  if (status === 'blocked' || status === 'paused' || status === 'stopping' || reason === 'worker-background') return 'internal'
+  return 'unknown'
+}
 
 function accessFor(work: Ticket, options: CollaborationOverviewOptions): BoardAccess {
   const { actorId, sourceInstanceId } = options
@@ -186,6 +209,7 @@ const normalWait = new Set(['slot-queued', 'slot-priority-waiting', 'setup-pendi
 async function workRows(tx: AsyncTx, options: CollaborationOverviewOptions, origins: Map<string, MainConversationIndex>,
   scope: Scope, current: MainConversationIndex | undefined) {
   const rows: Row[] = []
+  const workers: WorkerRow[] = []
   const seen = new Set<string>()
   const approvals = await pendingApprovals(tx, options)
   for await (const { id, value: brief } of records<MainWorkBrief>(tx, 'work-brief')) {
@@ -213,17 +237,28 @@ async function workRows(tx: AsyncTx, options: CollaborationOverviewOptions, orig
       seen.add(itemId)
       const facts = await boardFacts(tx, brief, itemId, work, accessFor(work, options))
       const { status, reason, ticketId, directionVersion, generation } = facts
-      if (['ended', 'rejected', 'stopped'].includes(status)) continue
-      const decisions = await decisionsFor(tx, facts, project?.projectId, approvals)
-      const result = await pendingResult(tx, brief, work, facts, options.personal)
+      const ended = ['ended', 'rejected', 'stopped'].includes(status)
+      const decisions = ended ? [] : await decisionsFor(tx, facts, project?.projectId, approvals)
+      const result = ended ? undefined : await pendingResult(tx, brief, work, facts, options.personal)
+      const address = { instanceId: tx.instanceId, mainId: origin.mainId, conversationId: origin.conversationId, workBriefId: id,
+        workItemId: itemId, ticketId, directionVersion, generation }
+      const title = text(item?.goal ?? brief.goal)
+      if (scope === 'conversation' && ticketId && work.receipt?.status === 'accepted') {
+        // Only the current assignment may identify an execution. Activity can still refer to a replaced generation.
+        const assignment = generation && await tx.get<Assignment>('assignment', ticketId)
+        const assignmentId = assignment && assignment.ticketId === ticketId && assignment.generation === generation && assignment.id
+        workers.push({ id: itemId, title, work: { ...address, ...(assignmentId ? { assignmentId } : {}) },
+          group: workerGroup(facts, decisions, result), status, ...(reason ? { reason } : {}), ...(result ? { result } : {}),
+          createdAt: facts.observedAt ?? item?.createdAt ?? brief.createdAt ?? 0 })
+      }
+      if (ended) continue
       const blocked = ['failed', 'unknown', 'unconfirmed', 'paused'].includes(status)
         || status === 'blocked' && !normalWait.has(reason ?? '') || status === 'waiting' && !decisions.length
       if (status === 'reported' && !result && !decisions.length) continue
       const section = decisions.length ? 'decisions' : result ? 'review' : blocked ? 'blocked' : 'active'
-      rows.push({ id: `work:${itemId}`, section, title: text(item?.goal ?? brief.goal), decisions, blocked,
+      rows.push({ id: `work:${itemId}`, section, title, decisions, blocked,
         createdAt: decisions[0]?.createdAt ?? result?.createdAt ?? item?.createdAt ?? brief.createdAt ?? 0,
-        work: { instanceId: tx.instanceId, mainId: origin.mainId, conversationId: origin.conversationId, workBriefId: id,
-          workItemId: itemId, ticketId, directionVersion, generation }, conversationTitle: origin.title,
+        work: address, conversationTitle: origin.title,
         ...(project?.projectName ? { projectName: text(project.projectName) } : {}), ...(result ? { result } : {}),
         ...(facts.delivery === 'unknown' || facts.delivery === 'dropped' ? { delivery: facts.delivery } : {}),
         ...(facts.evidence ? { evidence: text(facts.evidence) } : {}), running: status === 'running' })
@@ -236,7 +271,7 @@ async function workRows(tx: AsyncTx, options: CollaborationOverviewOptions, orig
     const decision = approvalDecision(approval)
     rows.push({ id: decision.id, section: 'decisions', title: decision.title, createdAt: approval.createdAt, decisions: [decision] })
   }
-  return rows
+  return { rows, workers }
 }
 
 async function preparations(tx: AsyncTx, notices: readonly ProactiveRun[], now: number) {
@@ -268,11 +303,29 @@ function readOffset(after: string, digest: string) {
   return value.offset
 }
 
-function page(rows: Row[], id: Section, request: CollaborationOverviewRequest, identity: string) {
-  const sorted = rows.filter(row => row.section === id).sort(id === 'review' ? (a, b) => oldest(b, a) : oldest)
+function pageWindow(sorted: Row[] | WorkerRow[], id: Section | 'workers', request: CollaborationOverviewRequest, identity: string) {
   const digest = createHash('sha256').update(JSON.stringify([identity, id, sorted])).digest('hex')
   const offset = request.after ? readOffset(request.after, digest) : 0
   const limit = request.limit ?? 4
+  const next = (total: number) => {
+    if (offset && offset >= total) throw stale()
+    return total > offset + limit ? { cursor: Buffer.from(JSON.stringify({ digest, offset: offset + limit })).toString('base64url') } : {}
+  }
+  return { offset, limit, next }
+}
+
+function workerPage(workers: WorkerRow[], request: CollaborationOverviewRequest, identity: string) {
+  const counts = { decision: 0, review: 0, running: 0, queued: 0, internal: 0, ended: 0, unknown: 0 }
+  for (const row of workers) counts[row.group]++
+  workers.sort((a, b) => workerOrder.indexOf(a.group) - workerOrder.indexOf(b.group)
+    || (a.group === 'ended' ? oldest(b, a) : oldest(a, b)))
+  const { offset, limit, next } = pageWindow(workers, 'workers', request, identity)
+  return { counts, items: workers.slice(offset, offset + limit), ...next(workers.length) }
+}
+
+function page(rows: Row[], id: Section, request: CollaborationOverviewRequest, identity: string) {
+  const sorted = rows.filter(row => row.section === id).sort(id === 'review' ? (a, b) => oldest(b, a) : oldest)
+  const { offset, limit, next } = pageWindow(sorted, id, request, identity)
   const items: Row[] = []
   // Questions count against the page budget even when they share one work item.
   let index = 0
@@ -282,14 +335,13 @@ function page(rows: Row[], id: Section, request: CollaborationOverviewRequest, i
     if (index <= offset || start >= offset + limit) continue
     items.push({ ...row, decisions: row.decisions.slice(Math.max(0, offset - start), offset + limit - start) })
   }
-  if (offset && offset >= index) throw stale()
-  const cursor = index > offset + limit ? Buffer.from(JSON.stringify({ digest, offset: offset + limit })).toString('base64url') : undefined
-  return { id, total: sorted.length, items, ...(cursor ? { cursor } : {}) }
+  return { id, total: sorted.length, items, ...next(index) }
 }
 
 export async function readCollaborationOverview(request: CollaborationOverviewRequest, options: CollaborationOverviewOptions) {
   if (!request || request.scope !== undefined && !['conversation', 'project', 'all'].includes(request.scope)
-    || request.section !== undefined && !sections.includes(request.section)
+    || request.section === 'workers' && request.scope !== 'conversation'
+    || request.section !== undefined && request.section !== 'workers' && !sections.includes(request.section)
     || request.after !== undefined && (!request.section || typeof request.after !== 'string' || !request.after || request.after.length > 512)
     || request.limit !== undefined && (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 20)) throw invalid()
   identifier(request.instanceId, 'instanceId')
@@ -305,10 +357,12 @@ export async function readCollaborationOverview(request: CollaborationOverviewRe
     if (request.conversationId && !current && request.scope !== 'all') throw new CoreError('NOT_FOUND', 'This conversation is unavailable.')
     const scope = request.scope === 'all' ? 'all' : request.scope === 'conversation' || !current?.projectId ? 'conversation' : 'project'
     const position = (await tx.get<{ seq: number }>('client-journal', 'head'))?.seq ?? 0
-    const rows = await workRows(tx, options, origins, scope, current)
+    const { rows, workers } = await workRows(tx, options, origins, scope, current)
     if (scope === 'all' && options.preparations?.length) rows.push(...await preparations(tx, options.preparations, options.now?.() ?? Date.now()))
     const filter = JSON.stringify([identity, sourceInstanceId, personal?.userId, conversationId, current?.mainId, current?.projectId, scope])
-    const pages = (request.section ? [request.section] : sections).map(id => page(rows, id, request, filter)).filter(value => value.total)
+    const includeWorkers = scope === 'conversation' && (!request.section || request.section === 'workers')
+    const selected = request.section === 'workers' ? [] : request.section ? [request.section] : sections
+    const pages = selected.map(id => page(rows, id, request, filter)).filter(value => value.total)
     if (identity !== await navigationScope(tx, actorId, clientId)) throw stale()
     const counts = { workItems: rows.filter(row => row.work).length,
       questions: rows.reduce((count, row) => count + row.decisions.length, 0),
@@ -316,6 +370,6 @@ export async function readCollaborationOverview(request: CollaborationOverviewRe
       runningWorkers: new Set(rows.filter(row => row.running).map(row => JSON.stringify([row.work?.ticketId, row.work?.generation]))).size }
     return { instanceId: tx.instanceId, conversationId, scope, hasProject: Boolean(current?.projectId),
       ...(current?.projectId ? { projectId: current.projectId } : {}), ...(recentConversationId ? { recentConversationId } : {}),
-      position, counts, sections: pages }
+      position, counts, sections: pages, ...(includeWorkers ? { workers: workerPage(workers, request, filter) } : {}) }
   })
 }

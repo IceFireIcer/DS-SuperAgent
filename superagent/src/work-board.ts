@@ -206,12 +206,16 @@ function pageOf(rows: Row[], request: WorkBoardRequest, identity: string) {
     ...(last && start + items.length < sorted.length ? { cursor: token(last, 'next') } : {}) }
 }
 
-export async function reportWorkIn(tx: AsyncTx, options: BoardOptions, workspaceId: string, projectId: string) {
+export async function authorizedWorkIn(tx: AsyncTx, options: BoardOptions) {
   const request: WorkBoardRequest = { instanceId: tx.instanceId, scope: 'all' }
   const scope = await navigationScope(tx, options.actorId)
   const available = await origins(tx, scope, request, options)
-  const rows = await collect(tx, request, options, { actorId: options.actorId, sourceInstanceId: options.sourceInstanceId,
+  return collect(tx, request, options, { actorId: options.actorId, sourceInstanceId: options.sourceInstanceId,
     deliveries: options.deliveries, writable: false, canAnswer: false }, available)
+}
+
+export async function reportWorkIn(tx: AsyncTx, options: BoardOptions, workspaceId: string, projectId: string) {
+  const rows = await authorizedWorkIn(tx, options)
   return rows.filter(row => row.workspaceId === workspaceId && row.projectId === projectId)
 }
 

@@ -114,7 +114,7 @@ import { readSourceCenter, type SourceCenterRequest } from './source-center.js'
 import { createSourceCenterAccess, type SourceCenterChannels } from './source-center-access.js'
 import { preparationReviewNotices, type PreparationReviewGuard } from './preparation-review.js'
 import { readContextEvidenceChain, type ContextEvidenceChainRequest } from './context-evidence-chain.js'
-import { readWorkBoard, type WorkBoardRequest } from './work-board.js'
+import { authorizedWorkIn, readWorkBoard, type WorkBoardRequest } from './work-board.js'
 import { MainSourceHandoffs, type MainSourceDeliveryPage, type MainSourceDeliveryView, type MainSourceHandoff, type MainSourceView } from './main-source.js'
 import { ensureAutomation, linkAutomationTicketIn, requireAutomationIn, type AutomationGuard, type AutomationOwner } from './automation-main.js'
 import { automationTarget, type AutomationTarget } from './product-workspaces.js'
@@ -2930,7 +2930,12 @@ export class Engine {
     }
     this.assertAuthoringActor()
     if (this.capabilityLibrary) return this.capabilityLibrary
-    this.capabilityLibrary = new CapabilityLibrary(this.storage, this.instanceId, tx => this.assertHostAdmissionIn(tx), credentials, inventory, manager)
+    this.capabilityLibrary = new CapabilityLibrary(this.storage, this.instanceId, tx => this.assertHostAdmissionIn(tx), credentials, inventory, manager,
+      tx => {
+        this.checkNavigation(tx.instanceId)
+        this.assertAuthoringActor()
+        return authorizedWorkIn(tx, this.workBoardOptions())
+      })
     this.execution?.configureCapabilities(this.capabilityLibrary)
     return this.capabilityLibrary
   }
@@ -3036,7 +3041,7 @@ export class Engine {
     this.requireProductScheduleActor(); return this.schedules.get(request, family)
   }
   getScheduleSource(request: { instanceId: string }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.sourceState(request, family) }
-  setScheduleSource(request: { instanceId: string; commandId: string; enabled: boolean }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.setSource(request, family) }
+  setScheduleSource(request: { instanceId: string; commandId: string; enabled: boolean; expectedRevision?: number }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.setSource(request, family) }
   async tickSchedules(now?: number) {
     this.requireProductScheduleActor()
     if (!this.processingPaused && (await this.schedules.sourceState({ instanceId: this.instanceId })).enabled) {
@@ -4467,7 +4472,7 @@ export class Engine {
     return this.proactive.control()
   }
 
-  async setProactivePaused(command: { commandId: string; paused: boolean }) {
+  async setProactivePaused(command: { commandId: string; paused: boolean; expectedRevision?: number }) {
     if (!this.proactive) throw new CoreError('PROACTIVE_NOT_CONFIGURED', 'Configure a proactive root directory before pausing.')
     this.assertAuthoringActor()
     return this.proactive.setPaused(command)
@@ -4571,7 +4576,7 @@ export class Engine {
   }
 
 
-  abortProactiveRuns() { this.proactive?.abortActive() }
+  abortProactiveRuns(before?: { ruleRevision?: number; controlRevision?: number }) { this.proactive?.abortActive(before) }
 
   async abortProactiveSource(sourceInstanceId: string) {
     await this.proactive?.abortSource(sourceInstanceId)

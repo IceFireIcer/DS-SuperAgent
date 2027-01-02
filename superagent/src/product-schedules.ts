@@ -220,16 +220,23 @@ export class ProductSchedules {
 
   async sourceState(request: { instanceId: string }, family: ScheduleFamily = 'calendar') {
     this.authorize(request?.instanceId)
-    return this.storage.transaction(this.instanceId, async tx => ({ enabled:
-      (await tx.get<{ enabled: boolean }>('product-schedule-source', sourceKey(family)))?.enabled !== false }))
+    return this.storage.transaction(this.instanceId, async tx => {
+      const current = await sourceStateIn(tx, family)
+      return { enabled: current?.enabled !== false, revision: current?.revision ?? 0 }
+    })
   }
 
-  async setSource(command: { instanceId: string; commandId: string; enabled: boolean }, family: ScheduleFamily = 'calendar') {
-    if (!command || Object.keys(command).some(field => !['instanceId', 'commandId', 'enabled'].includes(field))
+  async setSource(command: { instanceId: string; commandId: string; enabled: boolean; expectedRevision?: number }, family: ScheduleFamily = 'calendar') {
+    if (!command || Object.keys(command).some(field => !['instanceId', 'commandId', 'enabled', 'expectedRevision'].includes(field))
       || typeof command.enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Schedule source control needs an enabled state.')
+    if (command.expectedRevision !== undefined && (!Number.isSafeInteger(command.expectedRevision) || command.expectedRevision < 0)) {
+      throw new CoreError('INVALID_INPUT', 'Schedule source revision must be a nonnegative integer.')
+    }
     this.authorize(command.instanceId); identifier(command.commandId, 'commandId')
     return commandTransaction(this.storage, this.instanceId, async tx => {
-      const fingerprint = createHash('sha256').update(canonicalJson(['schedule-source-v1', command.enabled])).digest('hex')
+      const identity = command.expectedRevision === undefined ? ['schedule-source-v1', command.enabled]
+        : ['schedule-source-v2', command.enabled, command.expectedRevision]
+      const fingerprint = createHash('sha256').update(canonicalJson(identity)).digest('hex')
       const receiptKey = `${family === 'task' ? 'task-source' : 'source'}:${command.commandId}`
       const prior = await tx.get<{ fingerprint: string; enabled: boolean }>('product-schedule-command', receiptKey)
       if (prior) {
@@ -237,6 +244,9 @@ export class ProductSchedules {
         return { enabled: prior.enabled }
       }
       const current = await sourceStateIn(tx, family)
+      if (command.expectedRevision !== undefined && command.expectedRevision !== (current?.revision ?? 0)) {
+        throw new CoreError('CONFIG_REVISION_CONFLICT', 'The schedule source changed after this update was prepared.')
+      }
       const revision = (current?.revision ?? 0) + Number((current?.enabled ?? true) !== command.enabled)
       const state = { enabled: command.enabled, revision, updatedAt: this.now() }
       if (!await tx.replace('product-schedule-source', sourceKey(family), state)) await tx.insert('product-schedule-source', sourceKey(family), state)

@@ -227,3 +227,41 @@ test('a single work item with many decisions stays bounded and stale approvals a
   assert.equal(next.sections[0].cursor, undefined)
   assert.equal((await read({}, { clientId: 'reader' })).counts.questions, 1)
 })
+
+test('conversation Workers use the current execution, prioritize decisions and keep ended work out of pending counts', async () => {
+  const { add, read, put } = fixture()
+  const pending = add('question', 7)
+  const question = pending.question(8)
+  pending.split.itemIds.push('question')
+  add('review', 6).report(9)
+  add('running', 1)
+  add('queue', 5).intent.reason = 'slot-queued'
+  add('device', 4).intent.reason = 'environment-waiting'
+  add('child', 3).intent.reason = 'worker-background'
+  const stopped = add('stopped', 2)
+  stopped.ticket.constraint = { kind: 'stopped', stopId: 'stop' }
+  put('stop-state', 'stop', { id: 'stop', instanceId, ticketId: stopped.ticket.id, state: 'stopped', cancellationConfirmedAt: 10 })
+  add('foreign', 1, 'other').question(1)
+  add('private', 1).trigger.source.actorId = 'elsewhere'
+  const request = { scope: 'conversation', limit: 3 }
+  const summary = await read(request)
+  assert.deepEqual(summary.workers.counts, { decision: 1, review: 1, running: 1, queued: 1, internal: 2, ended: 1, unknown: 0 })
+  assert.deepEqual(summary.workers.items.map(item => item.work.workItemId), ['question', 'review', 'running'])
+  assert.equal(summary.workers.items[0].work.assignmentId, 'assignment-question')
+  assert.equal(summary.workers.items[1].result.reportId, 'report-review')
+  assert.equal(summary.counts.workItems, 6)
+  const next = { ...request, section: 'workers', after: summary.workers.cursor }
+  const page = await read(next)
+  assert.deepEqual(page.workers.items.map(item => item.reason), ['slot-queued', 'worker-background', 'environment-waiting'])
+  assert.equal((await read({ ...next, after: page.workers.cursor })).workers.items[0].status, 'stopped')
+  question.status = 'answered'
+  delete pending.ticket.constraint
+  Object.assign(pending.assignment, { id: 'replacement', generation: 'g2' })
+  await assert.rejects(read(next), { code: 'WORK_VERSION_CHANGED' })
+  const fresh = await read({ scope: 'conversation', limit: 20 })
+  assert.equal(fresh.workers.counts.decision, 0)
+  assert.equal(fresh.workers.counts.running, 2)
+  assert.equal(fresh.workers.items.find(item => item.work.workItemId === 'question').work.generation, 'g2')
+  assert.doesNotMatch(JSON.stringify(fresh.workers), /private-|sessionId|assignment-question/u)
+  assert.equal((await read({ scope: 'all' })).workers, undefined)
+})

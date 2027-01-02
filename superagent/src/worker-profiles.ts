@@ -33,6 +33,13 @@ interface Receipt { digest: string; ref: WorkerProfileRef }
 const versionKey = (ref: WorkerProfileRef) => JSON.stringify([ref.profileId, ref.revision])
 const unavailable = () => new CoreError('PRESET_REVISION_CONFLICT', 'The selected Worker Profile revision is unavailable.')
 
+function requireWorkerEngine(engine: unknown) {
+  // Stored profiles from before engine selection use the native Worker.
+  if (engine !== undefined && engine !== 'dsh') {
+    throw new CoreError('UNAVAILABLE', 'This engine has no verified independent Worker admission. Inspect worker-engine-status for its public API blockers.')
+  }
+}
+
 function references(value: unknown) {
   if (!Array.isArray(value) || value.length > 20 || new Set(value).size !== value.length) {
     throw new CoreError('INVALID_INPUT', 'Choose up to 20 distinct capability references of each kind.')
@@ -51,7 +58,7 @@ function validateProfile(value: unknown): WorkerProfile {
     || requiredActions.some(action => !['read', 'write', 'command'].includes(action)))) {
     throw new CoreError('INVALID_INPUT', 'Select required Worker actions without granting them.')
   }
-  if (engine !== undefined && engine !== 'dsh') throw new CoreError('UNAVAILABLE', 'This engine has no verified independent Worker admission. Inspect worker-engine-status for its public API blockers.')
+  requireWorkerEngine(engine)
   if (!model || typeof model !== 'object' || Array.isArray(model)
     || !(model.mode === 'follow-worker' && Object.keys(model).length === 1
       || model.mode === 'fixed' && Object.keys(model).every(key => key === 'mode' || key === 'route')
@@ -85,6 +92,7 @@ export async function validateWorkerSelections(tx: AsyncTx, refs: WorkerSelectio
     identifier(ref.profileId, 'profileId')
     const entry = await tx.get<WorkerProfileEntry>('worker-profile', ref.profileId)
     if (!entry || entry.status !== 'active' || entry.revision !== ref.revision) throw unavailable()
+    requireWorkerEngine(entry.profile.engine)
   }
 }
 
@@ -96,10 +104,14 @@ async function versionIn(tx: AsyncTx, ref: WorkerProfileRef) {
 
 export async function selectedWorkerIn(tx: AsyncTx, workItemId: string) {
   const ref = await tx.get<WorkerProfileRef>('worker-profile-selection', workItemId)
-  if (ref) return versionIn(tx, ref)
+  if (!ref) return
+  const entry = await versionIn(tx, ref)
+  requireWorkerEngine(entry.profile.engine)
+  return entry
 }
 
 export function applyWorkerProfile(worker: RoleProfile, profile: WorkerProfile): RoleProfile {
+  requireWorkerEngine(profile.engine)
   return { ...worker, name: profile.name,
     ...(profile.model.mode === 'fixed' ? { model: profile.model.route, modelSource: 'custom' as const } : {}),
     instructions: [worker.instructions, profile.instructions].filter(Boolean).join('\n\n') }

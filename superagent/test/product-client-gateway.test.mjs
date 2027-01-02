@@ -165,6 +165,12 @@ test('read-only client routes cannot write, guessed routes cannot bypass product
   await client.connect({ address, instanceId: 'personal', credential: viewer.token })
   assert.deepEqual((await client.call('observe-list', { instanceId: 'personal' })).items, [])
   assert.equal((await client.call('execution-options', { instanceId: 'personal' })).policy.defaultTarget, 'local')
+  const voice = await client.call('voice-capabilities', { instanceId: 'personal', conversationId: 'main' })
+  assert.equal(voice.paired, true)
+  assert.equal(voice.authorized, false)
+  assert.equal(voice.ready, false)
+  assert.ok(voice.blockers.some(item => item.code === 'MAIN_COMMAND_REQUIRED'))
+  assert.equal((await direct(address, viewer.token, 'product/voice-capabilities', { instanceId: 'personal', audio: 'unexpected' })).status, 400)
   await assert.rejects(client.call('send', { instanceId: 'personal', commandId: 'blocked', text: 'No.' }), /not authorized/u)
   for (const endpoint of ['send', 'stop-main', 'work-stop', 'work-reconcile-stop',
     'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view', 'work-resume',
@@ -186,6 +192,7 @@ test('read-only client routes cannot write, guessed routes cannot bypass product
   const other = await fetch(`${address}/instances/other/product/snapshot`, { headers: { authorization: `Bearer ${viewer.token}` } })
   assert.equal(other.status, 403)
   await product.clients.revoke({ commandId: 'revoke-viewer', clientId: viewer.client.id, reason: 'Access withdrawn.' })
+  await assert.rejects(client.call('voice-capabilities', { instanceId: 'personal' }), error => error.code === 'CLIENT_REVOKED')
   assert.equal((await direct(address, viewer.token, 'product/snapshot')).status, 401)
   await assert.rejects(client.events(), error => error.code === 'CLIENT_REVOKED')
   assert.equal((await direct(address, viewer.token, 'product/send', { instanceId: 'personal', commandId: 'no' })).status, 401)

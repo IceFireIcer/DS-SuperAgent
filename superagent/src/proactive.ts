@@ -262,7 +262,7 @@ export class Proactive {
   private readonly guard: ProactiveOptions['guard']
   private readonly onPrepared: ProactiveOptions['onPrepared']
   private readonly pauseSourceInstanceId: string | undefined
-  private readonly controllers = new Map<string, AbortController>()
+  private readonly controllers = new Map<string, { controller: AbortController; ruleRevision: number; controlRevision: number }>()
   private readonly automationHost: AutomationHost | undefined
   private pendingCursor: string | undefined
   constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly options: ProactiveOptions) {
@@ -368,10 +368,14 @@ export class Proactive {
     })
   }
 
-  async setPaused(command: { commandId: string; paused: boolean }) {
+  async setPaused(command: { commandId: string; paused: boolean; expectedRevision?: number }) {
     identifier(command?.commandId, 'commandId')
     if (typeof command.paused !== 'boolean') throw new CoreError('INVALID_INPUT', 'A proactive pause needs a boolean value.')
-    const fingerprint = metric(JSON.stringify(['proactive-pause-v1', command.paused]))
+    if (command.expectedRevision !== undefined && (!Number.isSafeInteger(command.expectedRevision) || command.expectedRevision < 1)) {
+      throw new CoreError('INVALID_INPUT', 'A positive proactive control revision is required.')
+    }
+    const fingerprint = metric(JSON.stringify(command.expectedRevision === undefined ? ['proactive-pause-v1', command.paused]
+      : ['proactive-pause-v2', command.paused, command.expectedRevision]))
     const control = await this.storage.transaction(this.instanceId, async tx => {
       const key = `proactive-pause:${command.commandId}`
       const prior = await tx.get<{ fingerprint: string; control: { paused: boolean; revision: number } }>('work-command', key)
@@ -380,6 +384,9 @@ export class Proactive {
         return prior.control
       }
       const current = await tx.get<{ paused: boolean; revision: number }>('proactive-control', controlKey)
+      if (command.expectedRevision !== undefined && command.expectedRevision !== (current?.revision ?? 1)) {
+        throw new CoreError('CONFIG_REVISION_CONFLICT', 'Proactive control changed after this update was prepared.')
+      }
       const next = { paused: command.paused, revision: (current?.revision ?? 1) + 1 }
       if (!await tx.replace('proactive-control', controlKey, next)) await tx.insert('proactive-control', controlKey, next)
       if (command.paused) for (const run of await this.scanRuns(tx, runsPrefix)) {
@@ -390,7 +397,7 @@ export class Proactive {
       await tx.insert('work-command', key, { fingerprint, control: next })
       return next
     })
-    if (control.paused) for (const controller of this.controllers.values()) controller.abort()
+    if (control.paused) this.abortActive({ controlRevision: control.revision })
     return control
   }
 
@@ -720,7 +727,7 @@ export class Proactive {
       const base = reserved.run!
       let final: ProactiveRun
       const controller = new AbortController()
-      this.controllers.set(base.id, controller)
+      this.controllers.set(base.id, { controller, ruleRevision: base.ruleRevision, controlRevision: base.controlRevision ?? 1 })
       if (!this.prepare) final = { ...base, state: 'silent', reason: 'NO_PREPARATION_ADAPTER' }
       else {
         let timer: ReturnType<typeof setTimeout> | undefined
@@ -765,7 +772,7 @@ export class Proactive {
           } else final = { ...base, state: 'failed', reason: error instanceof CoreError ? error.code : 'PREPARATION_FAILED' }
         } finally { if (timer) clearTimeout(timer) }
       }
-      if (this.controllers.get(base.id) === controller) this.controllers.delete(base.id)
+      if (this.controllers.get(base.id)?.controller === controller) this.controllers.delete(base.id)
       const settled = await this.storage.transaction(this.instanceId, async tx => {
         const current = await tx.get<ProactiveRun>('proactive-run', base.id)
         if (!current || current.state !== 'running' || current.budgetRevision !== base.budgetRevision) {
@@ -1161,7 +1168,14 @@ export class Proactive {
     })
   }
 
-  abortActive() { for (const controller of this.controllers.values()) controller.abort() }
+  abortActive(before?: { ruleRevision?: number; controlRevision?: number }) {
+    // A replayed receipt must not cancel work authorized by the current or a newer revision.
+    for (const run of this.controllers.values()) {
+      if (before?.ruleRevision !== undefined && run.ruleRevision >= before.ruleRevision) continue
+      if (before?.controlRevision !== undefined && run.controlRevision >= before.controlRevision) continue
+      run.controller.abort()
+    }
+  }
 
   /** A source can stop before its runtime health changes. Exclude it while checking the other observations. */
   async abortSource(sourceInstanceId: string) {
@@ -1172,7 +1186,7 @@ export class Proactive {
     const abort = await this.storage.transaction(this.instanceId, async tx => {
       const rules = await tx.get<StoredRules>('proactive-rule', ruleKey)
       const revoked: AbortController[] = []
-      for (const [id, controller] of active) {
+      for (const [id, { controller }] of active) {
         const run = await tx.get<ProactiveRun>('proactive-run', id)
         if (!run || run.state !== 'running') continue
         if (run.incidentId && rules) {
@@ -1210,7 +1224,7 @@ export class Proactive {
       await tx.replace('proactive-run', current.id, stopped)
       return incidentRunView(tx, stopped, this.options)
     })
-    this.controllers.get(run.id)?.abort()
+    this.controllers.get(run.id)?.controller.abort()
     return run
   }
 

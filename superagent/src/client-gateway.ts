@@ -36,7 +36,7 @@ const productReads = new Set(['open', 'main-conversations', 'runtime-health', 'c
   'router-observation', 'worker-observation', 'main-conversation-search',
   'return-summary', 'activity-cursor', 'work-history', 'decision-center', 'source-center', 'preparation-review', 'preparation-review-list',
   'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'collaboration-summary', 'work-timeline', 'work-detail', 'work-control-read', 'delivery-review', 'work-members', 'work-question-read',
-  'providers', 'provider-plan', 'im-accounts', 'channel-receipts', 'capability-list', 'capability-resolve',
+  'providers', 'provider-plan', 'voice-capabilities', 'im-accounts', 'channel-receipts', 'capability-list', 'capability-resolve',
   'connector-registry', 'connector-auth', 'connector-service', 'connector-x', 'mailbox-account', 'mailbox-rule'])
 const productCommands = new Set(['send', 'main-conversation-rename', 'conversation-group', 'conversation-organize', 'main-conversation-fork', 'stop-main', 'work-stop', 'work-reconcile-stop',
   'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view',
@@ -147,7 +147,7 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
             const conversationId = endpoint === 'send' || endpoint === 'stop-main' ? String(body.conversationId ?? 'main') : undefined
             try { await access.recordReceipt(String(body.commandId ?? ''), result, client.id, true, conversationId) }
             catch { throw new CoreError('CLIENT_JOURNAL_UNAVAILABLE', 'The command committed but its client event was not recorded; retry the same command ID.') }
-          } else if (endpoint.startsWith('observe-') || ['main-conversation-export', 'history', 'main-conversations', 'runtime-health', 'channel-receipts',
+          } else if (endpoint.startsWith('observe-') || ['main-conversation-export', 'history', 'main-conversations', 'runtime-health', 'channel-receipts', 'voice-capabilities',
             'return-summary', 'activity-cursor', 'work-history', 'decision-center', 'source-center', 'preparation-review', 'preparation-review-list',
             'router-observation', 'worker-observation', 'main-conversation-search', 'work-board', 'collaboration-summary', 'work-timeline', 'work-detail', 'work-control-read', 'delivery-review', 'work-members', 'work-question-read', 'evidence'].includes(endpoint)) {
             await authorize(request, 'read')

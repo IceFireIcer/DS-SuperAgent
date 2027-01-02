@@ -120,7 +120,7 @@ export const recordKinds = [...coreRecordKinds, 'main-state', 'main-message', 'm
     'browser-resource', 'browser-command', 'browser-grant', 'browser-lease', 'browser-operation', 'browser-control',
     'browser-import', 'browser-import-command', 'browser-import-source',
   'product-feishu-credential', 'product-feishu-credential-command', 'product-github-credential', 'product-github-credential-command',
-  'product-mcp-selection', 'product-mcp-command', 'worker-mcp-call', 'worker-mcp-block', 'worker-mcp-denial',
+  'product-mcp-selection', 'product-mcp-command', 'worker-mcp-call', 'worker-mcp-block', 'worker-mcp-denial', 'worker-mcp-activity',
   'connector-services', 'connector-service-command',
   'role-preset', 'role-preset-version', 'role-preset-image', 'role-preset-command', 'role-preset-preview',
   'worker-profile', 'worker-profile-version', 'worker-profile-command', 'worker-profile-selection', 'worker-model-routing',
