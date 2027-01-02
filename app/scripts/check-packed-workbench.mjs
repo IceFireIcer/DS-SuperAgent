@@ -96,9 +96,15 @@ async function inspectSections(dialog, capture) {
 
 async function checkDraftAndPreferences(page, dialog, capture, theme, devtools) {
   await dialog.locator('button[data-group=roles]').press('Enter')
-  const draft = 'Preserve this unsaved role edit. '.repeat(14)
-  const main = await openRoleInstructions(dialog, 'main')
-  await main.fill(draft)
+  const drafts = []
+  for (const role of ['main', 'router', 'worker']) {
+    const field = await openRoleInstructions(dialog, role)
+    const text = ('Preserve this unsaved ' + role + ' edit. ').repeat(14)
+    await field.fill(text)
+    drafts.push({ field, text })
+  }
+  const main = drafts[0].field
+  await capture('role-drafts')
   const tour = dialog.locator('[data-part=roles] .bt-tour-start')
   await tour.press('Enter')
   await page.locator('.bt-product-tour[open] .bt-tour-ring:not([hidden])').waitFor()
@@ -154,12 +160,12 @@ async function checkDraftAndPreferences(page, dialog, capture, theme, devtools) 
   await input.and(page.locator(':focus')).waitFor()
   await page.keyboard.press('Escape')
   await palette.waitFor({ state: 'hidden' })
-  assert.equal(await main.inputValue(), draft)
+  for (const { field, text } of drafts) assert.equal(await field.inputValue(), text)
   await main.press('Escape')
   const confirm = dialog.locator('[role=alertdialog]')
   await confirm.waitFor()
   await page.keyboard.press('Escape')
-  assert.equal(await main.inputValue(), draft)
+  for (const { field, text } of drafts) assert.equal(await field.inputValue(), text)
   await dialog.locator('.bt-settings-close').click()
   await confirm.locator('.bt-danger').click()
   await dialog.waitFor({ state: 'hidden' })
@@ -233,6 +239,9 @@ export async function checkPackedWorkbench(port, windowState, directory) {
         const composer = page.locator('#main-message')
         const draft = 'Retain the unsent Main draft at ' + width
         await composer.fill(draft)
+        const checkFirstClose = await openSettings()
+        await dialog.locator('.bt-settings-close').press('Enter')
+        await checkFirstClose()
         const checkReturn = await openSettings()
         await dialog.locator('.bt-set-search').press('Enter')
         const input = dialog.locator('.bt-set-search-input')

@@ -33,9 +33,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const [given, option, nextExecutable, nextPayload] = process.argv.slice(2)
 const installUpgrade = option === '--upgrade-with'
 const updateFeed = option === '--update-feed'
+const rollback = option === '--rollback'
+const verifyWindowsUpdate = updateFeed || (rollback && process.platform === 'win32')
 const upgrade = option === '--upgrade-to' || installUpgrade || updateFeed
 const workbench = !option && process.env.DESKTOP_WORKBENCH_DIR
-const controls = option === '--controls' || Boolean(workbench)
+const controls = option === '--controls' || Boolean(workbench) || rollback
 const classic = option === '--classic'
 const coexistence = option === '--coexistence'
 const firstModel = option === '--first-model'
@@ -61,7 +63,9 @@ if (installUpgrade) {
     throw new Error('Run --upgrade-with only on the temporary Windows installation prepared for T55.')
   }
 }
-if (updateFeed && (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' || !nextPayload || !existsSync(nextPayload))) {
+if (rollback && (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted'
+  || !candidateSha || !process.env.NEXT_VERSION)) throw new Error('Rollback checks require the hosted workbench installation.')
+if (verifyWindowsUpdate && (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' || !nextPayload || !existsSync(nextPayload))) {
   throw new Error('Run --update-feed with the installed Windows fixture, update feed and next app.asar on a GitHub Actions runner.')
 }
 
@@ -141,7 +145,7 @@ function operationCodes() {
 }
 
 // An app that hangs, for example behind its error box, must not hold up CI.
-const watchdogMinutes = integrationBudget(8, upgrade ? 45 : 24)
+const watchdogMinutes = integrationBudget(8, upgrade || rollback ? 45 : 24)
 const watchdog = setTimeout(() => {
   console.error(`check-packed: FAILED: gave up after ${watchdogMinutes} minutes`)
   try { cleanup() } finally { process.exit(1) }
@@ -592,7 +596,10 @@ async function productFacts(cdp, prepare = false) {
       call('history', { instanceId }), call('schedule-source-read', { instanceId }), call('product-usage', { instanceId }),
       window.dsSuperagentApp.diagnostics(), window.dsSuperagentApp.backups.list(),
     ]);
-    return { binding, messages: history.messages.map(({ id, role, status, text }) => ({ id, role, status, text })), enabled: source.enabled,
+    const roles = ${rollback} ? (await call('settings', { instanceId, limit: 1 })).roles : undefined;
+    const works = history.works?.map(({ control, status, receipt }) => ({ status, ticket: receipt?.ticketId,
+      session: control?.assignment?.sessionId, generation: control?.assignment?.generation, report: control?.reportId }));
+    return { binding, roles, works, messages: history.messages.map(({ id, role, status, text }) => ({ id, role, status, text })), enabled: source.enabled,
       mainTokens: usage.roles.main.totalTokens, version: diagnostics.appVersion,
       upgradeBackups: backups.filter(backup => backup.purpose === 'upgrade'), events: diagnostics.events.map(event => event.code) };
   })()`, returnByValue: true, awaitPromise: true })
@@ -1236,7 +1243,7 @@ async function checkOperations(cdp, facts) {
 
 async function checkColdUpgrade(before, env) {
   let packedApp
-  if (updateFeed) {
+  if (verifyWindowsUpdate) {
     packedApp = resolve(executable)
     const installed = join(dirname(packedApp), 'resources', 'app.asar')
     const expected = await fingerprint(nextPayload)
@@ -1278,12 +1285,16 @@ async function checkColdUpgrade(before, env) {
     await checkRestoredMain(cdp)
     const after = await productFacts(cdp)
     assert.ok(isNewer(after.version, before.version), 'the next packaged version must be newer')
-    if (updateFeed) {
+    if (verifyWindowsUpdate) {
       assert.equal(after.version, nextVersion)
       assert.ok(after.events.includes('UPDATE_INSTALLED'), 'the reopened app confirms the downloaded update')
       assert.ok(after.events.includes('UPDATE_INSTALL_REQUESTED'), 'the old app launched the downloaded installer')
     }
     assert.deepEqual(after.binding, before.binding)
+    if (rollback) {
+      assert.deepEqual(after.roles, before.roles)
+      assert.deepEqual(after.works, before.works)
+    }
     assert.deepEqual(after.messages, before.messages)
     assert.equal(after.enabled, false)
     assert.equal(after.mainTokens, before.mainTokens)
@@ -1322,7 +1333,7 @@ function windowsInstallation(version) {
       ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } |
       Where-Object { $_.DisplayName -like 'DS SuperAgent*' } |
       Select-Object -First 1
-    $installer = Get-Process -Name 'DS-SuperAgent-${version}-win-x64' -ErrorAction SilentlyContinue
+    $installer = Get-Process -Name 'DS-SuperAgent-${version}-win-x64', '.rollback-*-DS-SuperAgent-${version}-win-x64' -ErrorAction SilentlyContinue
     @{ version = $entry.DisplayVersion; installerRunning = [bool]$installer } | ConvertTo-Json -Compress
   `
   const status = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
@@ -1363,11 +1374,11 @@ try {
     DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: modelUrl, DEEPSEEK_API_KEY: 'mock-key',
   })
   if (!preview) env.DS_SUPERAGENT_WORKSPACE = join(work, 'workspace')
-  if (updateFeed) {
+  if (verifyWindowsUpdate) {
     nextVersion = /^version:[ \t]*(\d+\.\d+\.\d+)[ \t]*\r?$/mu.exec(readFileSync(join(nextExecutable, 'latest.yml'), 'utf8'))?.[1]
     assert.ok(nextVersion, 'the fixture feed must have a next version')
     feed = await fileUpdateFeed(nextExecutable)
-    env.DS_SUPERAGENT_UPDATE_URL = feed.url
+    if (updateFeed) env.DS_SUPERAGENT_UPDATE_URL = feed.url
   }
   const former = join(work, 'former-product')
   const oldShell = join(former, 'shell')
@@ -1433,12 +1444,12 @@ try {
   if (controls) await checkWorkControls(cdp)
   if (workbench) await checkPackedWorkbench(port, windowState, workbench)
   if (classic) await checkClassicRoundTrip(cdp)
-  const before = upgrade ? await productFacts(cdp, true) : undefined
+  const before = upgrade || rollback ? await productFacts(cdp, true) : undefined
   if (before) {
     assert.ok(before.mainTokens > 0 && before.messages.length >= 2)
     assert.equal(before.enabled, false)
   }
-  if (feed) await waitForDownloadedUpdate(cdp, nextVersion, feed)
+  if (updateFeed) await waitForDownloadedUpdate(cdp, nextVersion, feed)
   const waitForVisibility = async visible => {
     const deadline = Date.now() + integrationBudget(4000, 30_000)
     while (Date.now() < deadline) {
@@ -1473,14 +1484,14 @@ try {
   console.log('check-packed: the window came back when the app was started again')
   // Stopping the Host closes its event stream; that expected shutdown is not a page failure.
   if (problems.length > 0) throw new Error(`page problems:\n  ${problems.join('\n  ')}`)
-  if (feed) {
+  if (updateFeed) {
     // Settings requests installation explicitly. Its renderer can exit before the IPC reply arrives.
     const request = await cdp.call('Runtime.evaluate', { expression: 'void window.dsSuperagentApp.updates.install()' })
     if (request.exceptionDetails) throw new Error(request.exceptionDetails.text)
   }
   cdp.close()
   main.close()
-  if (!feed) await browserClose(port)
+  if (!updateFeed) await browserClose(port)
   const outcome = await Promise.race([exited, sleep(integrationBudget(40_000), undefined, { ref: false })])
   if (outcome === undefined) {
     const codes = operationCodes()
@@ -1494,7 +1505,12 @@ try {
     assert.equal(existsSync(env.DS_BOT_WORKSPACE), false)
     console.log('check-packed: retained former data fixtures and ignored old environment overrides')
   }
-  if (before) await checkColdUpgrade(before, env)
+  if (rollback) {
+    const { checkPackedRollback } = await import('./check-packed-rollback.mjs')
+    await checkPackedRollback({ executable: packedApp, env, before, candidateSha, children, feed,
+      appPage, browserClose, devtools, productFacts, checkRestoredMain, windowsInstallation, fingerprint,
+      waitForDownloadedUpdate, checkColdUpgrade })
+  } else if (before) await checkColdUpgrade(before, env)
   console.log('check-packed: passed')
 } catch (error) {
   failed = true

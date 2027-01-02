@@ -6,7 +6,12 @@ on:
     paths:
       - .github/workflows/installed-workbench.yml
       - app/scripts/check-packed.mjs
+      - app/scripts/check-packed-rollback.mjs
+      - app/scripts/check-rollback-recovery.mjs
+      - app/scripts/rollback-fixture.mjs
       - app/scripts/check-packed-workbench.mjs
+      - app/scripts/check-packed-p0.mjs
+      - app/scripts/packed-settings.mjs
       - app/scripts/check-superagent-ui.mjs
   workflow_dispatch:
 
@@ -76,6 +81,16 @@ jobs:
           PLAYWRIGHT_CHANNEL: chrome
           SUPERAGENT_UI_EVIDENCE_DIR: ${{ runner.temp }}/installed-workbench/profile
         run: node scripts/check-superagent-profile.mjs --check-ui
+      - name: Reinstall the updated Windows package and verify rollback and re-upgrade
+        if: runner.os == 'Windows' && !cancelled() && env.NEXT_VERSION != ''
+        shell: pwsh
+        run: |
+          $installer = Get-Item "dist-next/DS-SuperAgent-$env:NEXT_VERSION-win-x64.exe"
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList '/currentuser /S' -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "The installer exited with $($setup.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\DS SuperAgent\DS SuperAgent.exe'
+          node scripts/check-packed.mjs $exe --rollback dist-next dist-next/win-unpacked/resources/app.asar
+          if ($LASTEXITCODE -ne 0) { throw 'The installed Windows rollback failed.' }
       - name: Verify and install the Mac archive
         if: runner.os == 'macOS'
         run: |
@@ -93,6 +108,30 @@ jobs:
           sudo apt-get install -y ./dist-pack/DS-SuperAgent-*-linux-amd64.deb
           xvfb-run -a node scripts/check-packed.mjs /opt/DS\ SuperAgent/ds-superagent
           xvfb-run -a node scripts/check-update.mjs /opt/DS\ SuperAgent/ds-superagent 99.0.0
+      - name: Package the next version with the same product data contract
+        if: runner.os != 'Windows'
+        id: next
+        env:
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          version=$(node -p "const [major, minor, patch] = require('./package.json').version.split('.').map(Number); [major,minor,patch+1].join('.')")
+          echo "NEXT_VERSION=$version" >> "$GITHUB_ENV"
+          npx electron-builder --publish never "-c.extraMetadata.version=$version" -c.directories.output=dist-next
+      - name: Verify guided installation of the previous signed Mac archive
+        if: runner.os == 'macOS'
+        run: |
+          mv '/Applications/DS SuperAgent.app' "$RUNNER_TEMP/workbench-original.app"
+          ditto -x -k dist-next/DS-SuperAgent-*-mac-arm64.zip /Applications
+          codesign --verify --deep --strict '/Applications/DS SuperAgent.app'
+          node scripts/check-packed.mjs '/Applications/DS SuperAgent.app/Contents/MacOS/DS SuperAgent' --rollback
+      - name: Verify AppImage replacement and restart
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node scripts/check-packed.mjs dist-next/DS-SuperAgent-*-linux-x86_64.AppImage --rollback
+      - name: Verify guided installation of the previous deb
+        if: runner.os == 'Linux' && !cancelled() && steps.next.outcome == 'success'
+        run: |
+          sudo apt-get install -y ./dist-next/DS-SuperAgent-*-linux-amd64.deb
+          xvfb-run -a node scripts/check-packed.mjs '/opt/DS SuperAgent/ds-superagent' --rollback
       - name: Keep the installed application evidence
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@v4
