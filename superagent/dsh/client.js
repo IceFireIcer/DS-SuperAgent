@@ -32357,7 +32357,7 @@ function CodeMode({ result, refresh }) {
         (0, import_react57.createElement)("th", { scope: "col" }, t("Code Mode availability"))
       )),
       (0, import_react57.createElement)("tbody", null, roles.map((item) => {
-        const model3 = item.model ?? item.configuredModel;
+        const model3 = item.configuredModel;
         return (0, import_react57.createElement)(
           "tr",
           { key: item.role },
@@ -32366,10 +32366,7 @@ function CodeMode({ result, refresh }) {
             "td",
             null,
             model3 ? model3.provider + "/" + model3.model : t("Unknown"),
-            model3 && (0, import_react57.createElement)("span", { className: "bt-ps-hint" }, [
-              t(item.model ? "Live session" : "Saved configuration"),
-              item.sessionId
-            ].filter(Boolean).join(" · "))
+            model3 && (0, import_react57.createElement)("span", { className: "bt-ps-hint" }, t("Saved configuration"))
           ),
           (0, import_react57.createElement)("td", null, (0, import_react57.createElement)(Admission, { value: item }))
         );
@@ -49245,6 +49242,11 @@ async function readSchedules(read, family, detail) {
   }
   return { rows: rows3, source: source2 };
 }
+function matchesSource(rule, sourceInstanceId, scheduled = false) {
+  const sources2 = rule.match.sourceInstanceIds;
+  if (!sourceInstanceId || (scheduled || rule.mode === "execute") && sources2?.length !== 1) return false;
+  return sources2 === void 0 || sources2.includes(sourceInstanceId);
+}
 async function readEvents(read, detail) {
   const snapshot = await read("proactive-rules");
   const rules = new Map(snapshot.rules.map((rule) => [rule.id, rule]));
@@ -49255,7 +49257,7 @@ async function readEvents(read, detail) {
     const page = await read("proactive-list", before ? { before } : {});
     for (const run2 of page.items) {
       const rule = rules.get(run2.ruleId);
-      if (!rule || run2.ruleRevision !== snapshot.revision || !sameWork(detail, run2.work) || !run2.sourceInstanceId || !rule.match.sourceInstanceIds?.includes(run2.sourceInstanceId)) continue;
+      if (!rule || run2.ruleRevision !== snapshot.revision || !sameWork(detail, run2.work) || !matchesSource(rule, run2.sourceInstanceId, !!run2.scheduleActorId)) continue;
       const current = latest.get(run2.ruleId);
       if (!current || run2.createdAt > current.createdAt || run2.createdAt === current.createdAt && run2.id.localeCompare(current.id) > 0) {
         latest.set(run2.ruleId, run2);
@@ -49395,9 +49397,9 @@ function EventRule({ rule, data, navigate, onViewWork, instanceId, call: call2, 
   const state = target?.stage ? execution[target.stage] : preparations[run2?.state];
   const trigger = [...rule.match.sourceInstanceIds ?? [], ...rule.match.actorKinds, ...rule.match.addressing, rule.match.textPattern].filter(Boolean).join(" · ");
   const context = impact(data, target?.ticketId ? [target.ticketId] : []);
-  const knownSource = snapshot.sources.some((source2) => rule.match.sourceInstanceIds?.includes(source2.sourceInstanceId));
+  const knownSource = snapshot.sources.some((source2) => matchesSource(rule, source2.sourceInstanceId, source2.kind === "schedule"));
   const canChange = Number.isSafeInteger(snapshot.revision) && typeof rule.enabled === "boolean" && (rule.enabled || knownSource);
-  const stoppable = canStop(run2) && knownSource;
+  const stoppable = canStop(run2) && snapshot.sources.some((source2) => source2.sourceInstanceId === run2.sourceInstanceId);
   return (0, import_react103.createElement)(
     "article",
     { "data-follow-rule": rule.id },
@@ -49530,12 +49532,14 @@ function FollowUpSummary({ instanceId, detail, call: call2, onViewWork, navigate
   const request = (0, import_react103.useRef)(null);
   const write = (0, import_react103.useRef)(null);
   const pending = (0, import_react103.useRef)(null);
+  const { ticketId, workBriefId, workItemId } = detail ?? {};
   const load = (0, import_react103.useCallback)(async () => {
     request.current?.abort();
     const controller = new window.AbortController();
     request.current = controller;
     try {
-      const result = await readSummary(call2, instanceId, detail, controller.signal);
+      const work = ticketId ? { ticketId, workBriefId, workItemId } : void 0;
+      const result = await readSummary(call2, instanceId, work, controller.signal);
       if (controller.signal.aborted) return;
       setData(result);
       setError(false);
@@ -49547,8 +49551,12 @@ function FollowUpSummary({ instanceId, detail, call: call2, onViewWork, navigate
       setData(null);
       setError(true);
     }
-  }, [call2, instanceId, detail, onRevoked]);
+  }, [call2, instanceId, ticketId, workBriefId, workItemId, onRevoked]);
   (0, import_react103.useEffect)(() => {
+    pending.current = null;
+    setBusy(false);
+    setFeedback("");
+    setData(null);
     const refresh = () => {
       if (!write.current) void load();
     };
@@ -49562,7 +49570,7 @@ function FollowUpSummary({ instanceId, detail, call: call2, onViewWork, navigate
       window.removeEventListener("online", refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [load]);
+  }, [load, readOnly]);
   async function run2({ endpoint, fields: fields9, run: selected, matches: matches7 }) {
     if (write.current || readOnly || !data) return;
     const controller = new window.AbortController();
@@ -49581,6 +49589,7 @@ function FollowUpSummary({ instanceId, detail, call: call2, onViewWork, navigate
       }
       if (!conflict && !controller.signal.aborted) await call2(endpoint, { instanceId, commandId, ...fields9 }, controller.signal);
     } catch (failure) {
+      if (controller.signal.aborted) return;
       if (accessErrors.has(failure.code)) {
         setData(null);
         setError(true);

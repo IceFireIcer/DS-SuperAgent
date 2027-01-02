@@ -43,6 +43,12 @@ async function readSchedules(read, family, detail) {
   return { rows, source }
 }
 
+function matchesSource(rule, sourceInstanceId, scheduled = false) {
+  const sources = rule.match.sourceInstanceIds
+  if (!sourceInstanceId || (scheduled || rule.mode === 'execute') && sources?.length !== 1) return false
+  return sources === undefined || sources.includes(sourceInstanceId)
+}
+
 async function readEvents(read, detail) {
   const snapshot = await read('proactive-rules')
   const rules = new Map(snapshot.rules.map(rule => [rule.id, rule]))
@@ -55,7 +61,7 @@ async function readEvents(read, detail) {
     for (const run of page.items) {
       const rule = rules.get(run.ruleId)
       if (!rule || run.ruleRevision !== snapshot.revision || !sameWork(detail, run.work)
-        || !run.sourceInstanceId || !rule.match.sourceInstanceIds?.includes(run.sourceInstanceId)) continue
+        || !matchesSource(rule, run.sourceInstanceId, !!run.scheduleActorId)) continue
       const current = latest.get(run.ruleId)
       if (!current || run.createdAt > current.createdAt || run.createdAt === current.createdAt && run.id.localeCompare(current.id) > 0) {
         latest.set(run.ruleId, run)
@@ -161,9 +167,9 @@ function EventRule({ rule, data, navigate, onViewWork, instanceId, call, actions
   const trigger = [...(rule.match.sourceInstanceIds ?? []), ...rule.match.actorKinds, ...rule.match.addressing, rule.match.textPattern]
     .filter(Boolean).join(' · ')
   const context = impact(data, target?.ticketId ? [target.ticketId] : [])
-  const knownSource = snapshot.sources.some(source => rule.match.sourceInstanceIds?.includes(source.sourceInstanceId))
+  const knownSource = snapshot.sources.some(source => matchesSource(rule, source.sourceInstanceId, source.kind === 'schedule'))
   const canChange = Number.isSafeInteger(snapshot.revision) && typeof rule.enabled === 'boolean' && (rule.enabled || knownSource)
-  const stoppable = canStop(run) && knownSource
+  const stoppable = canStop(run) && snapshot.sources.some(source => source.sourceInstanceId === run.sourceInstanceId)
   return h('article', { 'data-follow-rule': rule.id },
     h('strong', null, rule.name, ' · ', proactiveModeLabel(rule.mode)),
     h('p', null, t('Latest run'), ' · ', run ? timestamp(run.createdAt) + ' · ' + t(state ?? 'Work result unknown') : t('Not triggered yet'),
@@ -238,12 +244,14 @@ export function FollowUpSummary({ instanceId, detail, call, onViewWork, navigate
   const request = useRef(null)
   const write = useRef(null)
   const pending = useRef(null)
+  const { ticketId, workBriefId, workItemId } = detail ?? {}
   const load = useCallback(async () => {
     request.current?.abort()
     const controller = new window.AbortController()
     request.current = controller
     try {
-      const result = await readSummary(call, instanceId, detail, controller.signal)
+      const work = ticketId ? { ticketId, workBriefId, workItemId } : undefined
+      const result = await readSummary(call, instanceId, work, controller.signal)
       if (controller.signal.aborted) return
       setData(result)
       setError(false)
@@ -255,8 +263,13 @@ export function FollowUpSummary({ instanceId, detail, call, onViewWork, navigate
       setData(null)
       setError(true)
     }
-  }, [call, instanceId, detail, onRevoked])
+  }, [call, instanceId, ticketId, workBriefId, workItemId, onRevoked])
   useEffect(() => {
+    // The work panel polls with a fresh detail object even while a command is in flight.
+    pending.current = null
+    setBusy(false)
+    setFeedback('')
+    setData(null)
     const refresh = () => { if (!write.current) void load() }
     refresh()
     window.addEventListener('online', refresh)
@@ -268,7 +281,7 @@ export function FollowUpSummary({ instanceId, detail, call, onViewWork, navigate
       window.removeEventListener('online', refresh)
       window.removeEventListener('focus', refresh)
     }
-  }, [load])
+  }, [load, readOnly])
 
   async function run({ endpoint, fields, run: selected, matches }) {
     if (write.current || readOnly || !data) return
@@ -288,6 +301,7 @@ export function FollowUpSummary({ instanceId, detail, call, onViewWork, navigate
       }
       if (!conflict && !controller.signal.aborted) await call(endpoint, { instanceId, commandId, ...fields }, controller.signal)
     } catch (failure) {
+      if (controller.signal.aborted) return
       if (accessErrors.has(failure.code)) {
         setData(null)
         setError(true)

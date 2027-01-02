@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom'
 import { act, createElement as h } from 'react'
 import { AUTOMATION_SETTINGS_CSS, createAutomationSections } from '../src/client/automation-settings.js'
 import { automationSettingsZh, automationSettingsZhTW } from '../src/client/automation-settings-i18n.js'
+import { FollowUpSummary } from '../src/client/follow-up-summary.js'
 import { DICTIONARY } from '../src/client/i18n.js'
 import { SettingsShell } from '../src/client/settings-shell.js'
 import { searchSettings, settingsTarget } from '../src/client/settings-navigation.js'
@@ -304,6 +305,74 @@ test('follow-up summary joins current revisions across pages, shows zoned schedu
   await act(async () => window.dispatchEvent(new window.Event('online')))
   assert.equal(list.querySelector('[data-follow-rule=ci]'), ci)
   assert.match(ci.textContent, /Not triggered yet/u)
+})
+
+test('follow-up history accepts cross-source events but keeps scheduled events bound to a single source', async t => {
+  const { show, click, button, document } = await mount(t)
+  const rule = { id: 'general', name: 'Across sources', enabled: false, mode: 'prepare',
+    match: { actorKinds: ['bot'], addressing: ['direct'] } }
+  const run = { ruleId: rule.id, ruleRevision: 3, id: 'r3', sourceInstanceId: 'github:project', createdAt: 2,
+    state: 'silent', summary: 'Latest matching event' }
+  const call = async endpoint => {
+    if (endpoint === 'proactive-rules') return { revision: 3, control: { paused: false, revision: 1 },
+      sources: [{ sourceInstanceId: 'github:project' }, { sourceInstanceId: 'feishu:team' }], rules: [rule] }
+    if (endpoint === 'proactive-list') return { items: [
+      { ...run, id: 'schedule', createdAt: 4, sourceInstanceId: 'schedule:daily', scheduleActorId: 'owner', summary: 'Scheduled' },
+      { ...run, id: 'missing', createdAt: 3, sourceInstanceId: '', summary: 'Redacted' }, run,
+      { ...run, id: 'older', createdAt: 1, sourceInstanceId: 'feishu:team', summary: 'Earlier event' }] }
+    return responses[endpoint]
+  }
+  await show('scheduled-tasks', { call })
+  await click('Follow-up summary')
+  const row = document.querySelector('[data-follow-rule=general]')
+  assert.match(row.textContent, /Latest matching event/u)
+  assert.doesNotMatch(row.textContent, /Scheduled|Redacted|Earlier event|Source unavailable/u)
+  assert.ok(button('Enable rule', row))
+})
+
+test('polling the same work while stopping a preparation preserves the write and its readback', async t => {
+  const { render, click, button, document } = await mount(t)
+  const rule = { id: 'watch', name: 'Review', enabled: true, mode: 'prepare',
+    match: { sourceInstanceIds: ['github:project'], actorKinds: ['ci'], addressing: ['direct'] } }
+  const run = { id: 'live', ruleId: 'watch', ruleRevision: 1, eventId: 'event', createdAt: 2,
+    sourceInstanceId: 'github:project', state: 'running', work: { ticketId: 'ticket', stage: 'draft', control: { canStop: true } } }
+  const stopped = Promise.withResolvers()
+  const readback = Promise.withResolvers()
+  const writes = []
+  let readSignal
+  const call = async (endpoint, payload, signal) => {
+    if (endpoint === 'proactive-rules') return { revision: 1, control: { paused: false, revision: 1 },
+      sources: [{ sourceInstanceId: 'github:project' }], rules: [rule] }
+    if (endpoint === 'proactive-list') {
+      if (run.state === 'stopped' && !readSignal) { readSignal = signal; await readback.promise }
+      return { items: [structuredClone(run)] }
+    }
+    if (endpoint === 'proactive-read') return structuredClone(run)
+    if (endpoint === 'proactive-stop') {
+      writes.push(signal)
+      await stopped.promise
+      run.state = 'stopped'
+      run.work.stage = 'stopped'
+      return structuredClone(run)
+    }
+    return responses[endpoint]
+  }
+  const poll = (at, ticketId = 'ticket') => render(h(FollowUpSummary, { instanceId: 'local', call, readOnly: false,
+    detail: { ticketId, workItemId: 'item', workBriefId: 'brief', observedAt: at } }))
+  await poll(1)
+  await click('Stop this run')
+  await click('Confirm stop')
+  await poll(2)
+  assert.equal(writes[0].aborted, false)
+  await act(async () => stopped.resolve())
+  await poll(3)
+  assert.equal(readSignal.aborted, false)
+  await act(async () => readback.resolve())
+  assert.equal(writes.length, 1)
+  assert.equal(button('Refresh').disabled, false)
+  assert.match(document.body.textContent, /Follow-up updated.*Stopped work/u)
+  await poll(4, 'other')
+  assert.doesNotMatch(document.body.textContent, /Stopped work/u)
 })
 
 test('follow-up controls keep an accepted ticket separate from future deliveries and reconcile retries', async t => {

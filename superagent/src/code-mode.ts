@@ -7,7 +7,6 @@ const auditedVersion = '0.3.0-rc.1'
 const require = createRequire(import.meta.url)
 const roles = ['ordinary', 'main', 'router', 'worker', 'classic', 'external'] as const
 type Role = typeof roles[number]
-interface Route { provider: string; model: string }
 interface Runtime {
   language?: string
   isolation?: string
@@ -17,8 +16,6 @@ interface Runtime {
   run?: unknown
 }
 interface InspectableContext { get(name: string): unknown }
-interface Agent { ctx?: InspectableContext; model?: { current(): Route | undefined } }
-interface Use { role: string; sessionId: string }
 interface Budget { level: string; targetId?: string; remaining: Partial<Record<string, number>> }
 interface HostEvidence {
   runner?: string | undefined
@@ -34,11 +31,11 @@ function packageVersion(name: string) {
   } catch { return undefined }
 }
 
-function inspectRuntime(context: InspectableContext, versionOf: typeof packageVersion, agent?: Agent) {
+function inspectRuntime(context: InspectableContext, versionOf: typeof packageVersion) {
   const runtime = context.get('ptcRuntime') as Runtime | undefined
-  const tools = context.get('tools') as { get(name: string, scope?: Agent): { name: string } | undefined } | undefined
+  const tools = context.get('tools') as { get(name: string): { name: string } | undefined } | undefined
   let entryAvailable = false
-  try { entryAvailable = tools?.get('run_code', agent)?.name === 'run_code' }
+  try { entryAvailable = tools?.get('run_code')?.name === 'run_code' }
   catch { /* An unloaded selected root fails discovery until its original provider returns. */ }
   const version = versionOf('@deepseek-ai/dsh-ptc-runtime') ?? null
   const execution = typeof runtime?.resolve === 'function' && typeof runtime?.run === 'function'
@@ -87,32 +84,25 @@ function budgetAvailable(role: Role, budgets?: Budget[]) {
     && Object.values(rule.remaining).some(value => value === 0))
 }
 
-export function codeModeStatus(context: Context, configured: RoleConfig, uses: readonly Use[] = [], versionOf = packageVersion,
+export function codeModeStatus(context: Context, configured: RoleConfig, versionOf = packageVersion,
   evidence: HostEvidence = {}) {
-  const agents = context.get('agents') as { get(id: string): Agent | undefined } | undefined
   const runtime = inspectRuntime(context, versionOf)
   return { auditedVersion, assessment: { method: 'public-api-inspection', launches: 0 },
     runtime: { ...runtime, runner: evidence.runner ?? null, enforcement: evidence.enforcement ?? null },
     roles: roles.map(role => {
       const saved = role === 'main' || role === 'router' || role === 'worker' ? configured[role]?.model : undefined
-      const use = uses.find(item => item.role === role)
-      const agent = use && agents?.get(use.sessionId)
-      const selection = agent?.model?.current()
-      const current = agent?.ctx ? inspectRuntime(agent.ctx, versionOf, agent) : runtime
-      // DSH's file-effect policy cannot attest that program reads, network and subprocesses stay
-      // inside an Assignment. No model advertises that guarantee through its route metadata.
-      const admission = assessCodeMode({ ...current, preference: evidence.preference, enforcement: evidence.enforcement,
-        live: !!selection, modelVerified: false, taskIsolation: false, productAuthority: false, roleVerified: false,
+      // Instance settings have no conversation or Assignment identity to scope a live session.
+      const admission = assessCodeMode({ ...runtime, preference: evidence.preference, enforcement: evidence.enforcement,
+        live: false, modelVerified: false, taskIsolation: false, productAuthority: false, roleVerified: false,
         withinBudget: budgetAvailable(role, evidence.budgets) })
-      return { role, ...admission, entryAvailable: agent ? current.entryAvailable : null,
+      return { role, ...admission, entryAvailable: null,
         preference: evidence.preference === false ? 'disabled' : 'unknown',
         ...(saved ? { configuredModel: { provider: saved.provider, model: saved.model } } : {}),
-        ...(selection ? { model: { provider: selection.provider, model: selection.model }, sessionId: use?.sessionId } : {}),
-        source: agent ? 'live-session' : saved ? 'saved-role' : 'unverified-session' }
+        source: saved ? 'saved-role' : 'unverified-session' }
     }) }
 }
 
-export async function inspectCodeMode(context: Context, configured: RoleConfig, uses: readonly Use[], budgets: Pick<UsageBudgets, 'list'>,
+export async function inspectCodeMode(context: Context, configured: RoleConfig, budgets: Pick<UsageBudgets, 'list'>,
   versionOf = packageVersion) {
   const manager = context.get('pluginManager') as { listPlugins(): Promise<{ moduleName: string; enabled: unknown }[]> } | undefined
   const [sandbox, plugins, usage] = await Promise.allSettled([
@@ -123,7 +113,7 @@ export async function inspectCodeMode(context: Context, configured: RoleConfig, 
   const backend = sandbox.status === 'fulfilled' ? sandbox.value : undefined
   const disabled = plugins.status === 'fulfilled' && plugins.value?.some(item => item.enabled === false
     && ['@deepseek-ai/dsh-tool-registry-ptc', '@deepseek-ai/dsh-ptc-runtime-node'].includes(item.moduleName))
-  return codeModeStatus(context, configured, uses, versionOf, {
+  return codeModeStatus(context, configured, versionOf, {
     runner: backend?.runner, enforcement: backend?.enforcement, preference: disabled ? false : undefined,
     budgets: usage.status === 'fulfilled' ? usage.value.budgets : undefined,
   })

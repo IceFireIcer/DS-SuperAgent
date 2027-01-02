@@ -18,7 +18,7 @@
 
 ## Code Mode
 
-本地设置通过 `code-mode-status` 读取已保存的模型、近期角色使用记录对应的活跃会话、工具入口、文件策略、后端执行完整度、显式停用及预算余量。普通模型会话、Classic 和外部引擎缺少本产品核实过的独立执行授权。Main 与 Router 各自使用自身的受限工具。Worker 还须将每个操作绑定到工作、执行代次、批准、资源修订和用量记录。资格检查只读取公开描述，保留普通工具入口。
+本地设置通过 `code-mode-status` 读取已保存的角色模型、Host 工具入口、文件策略、后端执行完整度、显式停用及预算余量。实例设置缺少当前对话与 Assignment 身份，因此会话资格显示为待核验。普通模型会话、Classic 和外部引擎缺少本产品核实过的独立执行授权。Main 与 Router 各自使用自身的受限工具。Worker 还须将每个操作绑定到工作、执行代次、批准、资源修订和用量记录。资格检查只读取公开描述，保留普通工具入口。
 
 公开 `PtcToolRegistry` 支持作用域内工具绑定与 SDK 声明，`PtcRuntime.resolve/run` 支持结构化结果、超时、取消和文件策略。运行时的 `isolation` 描述执行载体，`sandbox.describe()` 只报告文件策略后端。Windows ACL 的完整度为 `partial`。即使后端报告 `full`，公开的 `SandboxExecutionPolicy` 也只约束文件写入范围，无法证明模型代码的读取、网络和进程能力受本次授权限制。Node 运行时的 `disableNodeApi` 仅限制接口表面。#668 需要可证明的逐任务隔离，#669 的开关与实际用量对照等待真实执行。 [工具注册表](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/core/tool-registry-ptc/README.md) · [PTC 请求](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/ptc-runtime/ptc-runtime/src/types.ts) · [Node 后端](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/ptc-runtime/ptc-runtime-node/README.md) · [沙箱边界](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/sandbox/sandbox/README.md#known-limitations-and-deferred-work)
 

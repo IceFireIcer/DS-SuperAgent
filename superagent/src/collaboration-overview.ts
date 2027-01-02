@@ -98,7 +98,7 @@ type Facts = Awaited<ReturnType<typeof boardFacts>>
 
 const workerOrder = ['decision', 'review', 'running', 'queued', 'internal', 'ended', 'unknown'] as const
 type WorkerGroup = typeof workerOrder[number]
-interface WorkerRow {
+export interface WorkerRow {
   id: string
   title: string
   work: NonNullable<Row['work']> & { assignmentId?: string }

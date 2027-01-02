@@ -10,7 +10,7 @@ test('Code Mode discovery reads public descriptors and preserves unverified role
   const services = { ptcRuntime: { language: 'typescript', isolation: 'process', sandboxMode: 'workspace-write',
     timeout: { defaultMs: 1000, maxMs: 2000 }, run: assert.fail, resolve: assert.fail },
   tools: { get: name => name === 'run_code' ? { name } : undefined } }
-  const result = codeModeStatus({ get: name => services[name] }, { main: role, router: role, worker: role }, [], version)
+  const result = codeModeStatus({ get: name => services[name] }, { main: role, router: role, worker: role }, version)
   assert.equal(result.runtime.version, '0.3.0-rc.1')
   assert.equal(result.runtime.isolation, 'process')
   assert.equal(result.assessment.launches, 0)
@@ -22,28 +22,44 @@ test('Code Mode discovery reads public descriptors and preserves unverified role
   assert.ok(result.roles.find(item => item.role === 'main').blockers.some(item => item.code === 'ROLE_CODE_MODE_UNVERIFIED'))
 })
 
+test('instance settings never take a model or a session ID from concurrent conversations', async () => {
+  const agents = new Map(['first', 'second'].map(id => [id, { model: { current: () => ({ provider: 'other', model: id }) } }]))
+  const lookups = []
+  const context = { get: name => name === 'agents' ? { get(id) { lookups.push(id); return agents.get(id) } } : undefined }
+  const roles = { main: role, router: role, worker: role }
+  const budgets = { list: async () => ({ budgets: [] }) }
+  const status = await inspectCodeMode(context, roles, budgets, version)
+  assert.deepEqual(lookups, [])
+  for (const item of status.roles) {
+    assert.equal('sessionId' in item, false)
+    assert.equal('model' in item, false)
+    assert.ok(item.blockers.some(reason => reason.code === 'CODE_MODE_SESSION_UNVERIFIED'))
+    if (Object.hasOwn(roles, item.role)) {
+      assert.equal(item.source, 'saved-role')
+      assert.deepEqual(item.configuredModel, role.model)
+    } else assert.equal(item.source, 'unverified-session')
+  }
+})
+
 test('Code Mode qualifications change with runtime, role, model, explicit registry selection and API version', () => {
   let entry = { name: 'run_code' }
   const selected = { provider: 'mock', model: 'current' }
   const runtime = { language: 'typescript', isolation: 'process', sandboxMode: 'workspace-write',
     timeout: { defaultMs: 1000, maxMs: 2000 } }
-  const agent = { model: { current: () => selected }, ctx: { get: name => name === 'ptcRuntime' ? runtime
-    : name === 'tools' ? { get: () => entry } : undefined } }
-  const context = { get: name => name === 'agents' ? { get: () => agent } : undefined }
-  const roles = { main: role, router: role, worker: role }
-  const uses = [{ role: 'worker', sessionId: 'worker-session' }]
-  const read = (v = version) => codeModeStatus(context, roles, uses, v).roles.find(item => item.role === 'worker')
-  assert.deepEqual(read().model, selected)
-  assert.equal(read().entryAvailable, true)
+  const context = { get: name => name === 'ptcRuntime' ? runtime : name === 'tools' ? { get: () => entry } : undefined }
+  const roles = { main: role, router: role, worker: { model: selected } }
+  const read = (v = version) => codeModeStatus(context, roles, v).roles.find(item => item.role === 'worker')
+  assert.deepEqual(read().configuredModel, selected)
+  assert.equal(codeModeStatus(context, roles, version).runtime.entryAvailable, true)
   entry = undefined
-  assert.equal(read().entryAvailable, false)
+  assert.equal(codeModeStatus(context, roles, version).runtime.entryAvailable, false)
   assert.ok(read().blockers.some(item => item.code === 'CODE_MODE_ENTRY_UNAVAILABLE'))
   runtime.sandboxMode = undefined
   assert.ok(read().blockers.some(item => item.code === 'CODE_MODE_ISOLATION_UNVERIFIED'))
   runtime.timeout.maxMs = Infinity
   assert.ok(read().blockers.some(item => item.code === 'CODE_MODE_LIMIT_UNAVAILABLE'))
   selected.model = 'changed'
-  assert.equal(read().model.model, 'changed')
+  assert.equal(read().configuredModel.model, 'changed')
   assert.ok(read(() => 'future').blockers.some(item => item.code === 'UNVERIFIED_API_VERSION'))
 })
 
@@ -75,7 +91,7 @@ test('the public Host reports file-only enforcement, disabled PTC and exhausted 
     pluginManager: { listPlugins: async () => [{ moduleName: '@deepseek-ai/dsh-tool-registry-ptc', enabled: false }] },
   }
   const budgets = { list: async () => ({ budgets: [{ level: 'purpose', targetId: 'execution', remaining: { calls: 0 } }] }) }
-  const status = await inspectCodeMode({ get: name => services[name] }, { main: role, router: role, worker: role }, [], budgets, version)
+  const status = await inspectCodeMode({ get: name => services[name] }, { main: role, router: role, worker: role }, budgets, version)
   assert.equal(status.runtime.runner, 'windows-acl')
   assert.equal(status.runtime.enforcement, 'partial')
   assert.equal(status.runtime.execution, true)

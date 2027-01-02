@@ -2287,8 +2287,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'worker-engine-status' || endpoint === 'code-mode-status') {
           await engine!.assertProductAdmission()
           if (endpoint === 'worker-engine-status') return inspectExecutionEngines(context, config.subagents?.pi)
-          const [current, uses] = await Promise.all([engine!.getRoleConfig(), engine!.getRecentRoleConfigUses(50)])
-          return inspectCodeMode(context, current.roles, uses, usageBudgets)
+          const current = await engine!.getRoleConfig()
+          return inspectCodeMode(context, current.roles, usageBudgets)
         }
         if (endpoint === 'worker-profile-models') return engine!.workerModelCatalog(instanceId)
         if (endpoint === 'worker-profile-create') return engine!.createWorkerProfile({ instanceId, commandId: payload.commandId as string, profile: payload.profile })

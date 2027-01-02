@@ -174,6 +174,7 @@ test('Code Mode qualification is on demand and leaves native role settings intac
   const { click, document, findButton, requests } = await mountProduct(context, { responses: {
     'code-mode-status': () => ({ runtime: { version: '0.3.0-rc.1', registryVersion: '0.3.0-rc.1', isolation: 'process' },
       roles: ['ordinary', 'main', 'router', 'worker', 'classic', 'external'].map(role => ({ role, status: 'blocked',
+        model: { provider: 'unrelated', model: 'other-chat' }, sessionId: 'other-conversation-id',
         configuredModel: { provider: 'mock', model: 'chat' }, blockers: [{ code: 'PRODUCT_CODE_MODE_UNVERIFIED' }] })) }),
   } })
   await click(findButton('Settings'))
@@ -182,6 +183,8 @@ test('Code Mode qualification is on demand and leaves native role settings intac
   await click(findButton('Code Mode availability'))
   const result = document.querySelector('.bt-code-mode-status')
   assert.equal(result.querySelector('tbody').rows.length, 6)
+  assert.ok(result.textContent.includes('mock/chat'))
+  assert.doesNotMatch(result.textContent, /other-chat|other-conversation-id|Live session/u)
   assert.ok(result.textContent.includes('0.3.0-rc.1'))
   assert.match(result.textContent, /Product authorization and usage integration needs verification/u)
   assert.equal(requests.filter(row => row.endpoint === 'code-mode-status').length, 1)

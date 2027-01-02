@@ -71,12 +71,11 @@ function CodeMode({ result, refresh }) {
       h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('Role')), h('th', { scope: 'col' }, t('Model source')),
         h('th', { scope: 'col' }, t('Code Mode availability')))),
       h('tbody', null, roles.map(item => {
-        const model = item.model ?? item.configuredModel
+        const model = item.configuredModel
         return h('tr', { key: item.role },
           h('th', { scope: 'row' }, Object.hasOwn(names, item.role) ? t(names[item.role]) : roleName(item.role)),
           h('td', null, model ? model.provider + '/' + model.model : t('Unknown'),
-            model && h('span', { className: 'bt-ps-hint' }, [t(item.model ? 'Live session' : 'Saved configuration'),
-              item.sessionId].filter(Boolean).join(' · '))),
+            model && h('span', { className: 'bt-ps-hint' }, t('Saved configuration'))),
           h('td', null, h(Admission, { value: item })))
       }))))
 }
@@ -244,4 +243,3 @@ export function AgentEngines({ instanceId, call, ctx, revision, catalogGeneratio
       selected: external.includes(panel) ? panel : null, select, onDirty: setDirty,
     })))
 }
-
