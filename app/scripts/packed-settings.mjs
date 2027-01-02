@@ -8,10 +8,20 @@ export function mainModelTrigger(page) {
 
 export async function showSettingsLauncher(page) {
   const launcher = page.locator('[data-superagent-settings-trigger]:not([inert] *):visible').first()
-  const toggle = page.locator('button[data-sidebar-toggle]:visible, [data-slot="shell.leading"] button:visible').first()
-  await launcher.or(toggle).first().waitFor()
-  if (!await launcher.isVisible()) await toggle.press('Enter')
-  await launcher.waitFor()
+  const toggle = page.locator('button[data-sidebar-toggle]:visible:not([inert] *), [data-slot="shell.leading"] button:visible:not([inert] *)').first()
+  const ready = async () => {
+    const bounds = await launcher.boundingBox({ timeout: 1000 }).catch(() => null)
+    return bounds && bounds.x >= 0 && bounds.width > 0
+  }
+  const deadline = Date.now() + integrationBudget(5000, 30_000)
+  while (!await ready()) {
+    if (Date.now() > deadline) throw new Error('The native sidebar did not reveal the settings launcher.')
+    if (await toggle.isVisible()) await toggle.click({ timeout: integrationBudget(3000) })
+    await page.waitForFunction(() => {
+      const button = document.querySelector('[data-superagent-settings-trigger]:not([inert] *)')
+      return button?.getClientRects().length && button.getBoundingClientRect().left >= 0
+    }, null, { timeout: 1500 }).catch(() => {})
+  }
   return launcher
 }
 

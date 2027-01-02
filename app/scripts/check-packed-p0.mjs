@@ -194,6 +194,7 @@ export async function checkPackedP0(port, windowState, output) {
       }
     }
     await windowState(`(win.setSize(${original.size.join(', ')}), win.webContents.setZoomFactor(${original.zoom}))`)
+    await page.waitForFunction(dpr => Math.abs(devicePixelRatio - dpr) < 0.03, evidence.baseDpr * original.zoom, interaction)
     await showSettingsLauncher(page)
     await launcher.press('Enter')
     await dialog.waitFor(interaction)
@@ -218,7 +219,7 @@ export async function checkPackedP0(port, windowState, output) {
     await status.waitFor(interaction)
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
-    assert.ok(await launcher.evaluate(element => element === document.activeElement))
+    await launcher.and(page.locator(':focus')).waitFor(interaction)
     evidence.roleDraft = 'passed'
   } finally {
     try {

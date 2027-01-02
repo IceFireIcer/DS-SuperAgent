@@ -151,7 +151,9 @@ async function checkDraftAndPreferences(page, dialog, capture, theme, devtools) 
   await page.locator('body[data-bt-motion=quiet]').waitFor()
   await palette.locator('[data-display-action=undo]:enabled').click()
   await page.locator('body[data-bt-motion=normal]').waitFor()
+  await input.and(page.locator(':focus')).waitFor()
   await page.keyboard.press('Escape')
+  await palette.waitFor({ state: 'hidden' })
   assert.equal(await main.inputValue(), draft)
   await main.press('Escape')
   const confirm = dialog.locator('[role=alertdialog]')
@@ -189,9 +191,12 @@ async function checkWork(page, openSettings, capture) {
   await page.keyboard.press('Shift+End')
   await tabs.last().and(page.locator('[aria-selected=true]')).waitFor()
   await capture('two-works')
-  await openSettings()
+  const checkReturn = await openSettings()
   await page.keyboard.press('Escape')
+  await checkReturn()
   await page.locator('[data-work-detail="' + ids[1] + '"]').waitFor()
+  await tabs.last().press('Escape')
+  await page.locator('[data-work-detail]').waitFor({ state: 'hidden' })
 }
 
 export async function checkPackedWorkbench(port, windowState, directory) {
@@ -204,15 +209,21 @@ export async function checkPackedWorkbench(port, windowState, directory) {
     const dialog = page.locator('.bt-superagent-settings')
     const openSettings = async () => {
       const trigger = await showSettingsLauncher(page)
+      const drawer = await trigger.evaluate(button => Boolean(button.closest('[role=dialog]')))
       await trigger.press('Enter')
       await dialog.waitFor()
+      return async () => {
+        await dialog.waitFor({ state: 'hidden' })
+        await trigger.and(page.locator(':focus')).waitFor()
+        if (drawer) await trigger.press('Escape')
+      }
     }
     for (const [width, height, theme] of [[1440, 900, 'light'], [1000, 800, 'dark']]) {
       const output = join(directory, String(width))
       await mkdir(output, { recursive: true })
       const capture = async name => {
         await page.screenshot({ path: join(output, name + '.png'), animations: 'disabled',
-          mask: [page.locator('input[type=password],input[autocomplete=one-time-code],[data-private],.bt-settings-qr,.bt-account-id')],
+          mask: [page.locator('input[type=password],input[autocomplete=one-time-code],[data-private],.bt-settings-qr,.bt-account-id,.bt-sidebar-directory')],
         })
       }
       try {
@@ -222,7 +233,7 @@ export async function checkPackedWorkbench(port, windowState, directory) {
         const composer = page.locator('#main-message')
         const draft = 'Retain the unsent Main draft at ' + width
         await composer.fill(draft)
-        await openSettings()
+        const checkReturn = await openSettings()
         await dialog.locator('.bt-set-search').press('Enter')
         const input = dialog.locator('.bt-set-search-input')
         await input.fill('color mode')
@@ -235,6 +246,7 @@ export async function checkPackedWorkbench(port, windowState, directory) {
         await writeFile(join(output, 'catalogue.json'), JSON.stringify({ revision: process.env.GITHUB_SHA,
           width, height, theme, electron: native.version, platform: process.platform, ...catalogue }, null, 2))
         await checkDraftAndPreferences(page, dialog, capture, theme, devtools)
+        await checkReturn()
         assert.equal(await composer.inputValue(), draft)
         const devices = page.getByRole('button', { name: /^(Check voice devices|检查语音设备|檢查語音裝置)$/u })
         await devices.click()

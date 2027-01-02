@@ -14397,6 +14397,11 @@ function PreferenceProposal({ editor, proposal, busy }) {
   );
 }
 function AppearanceUndo({ editor, state }) {
+  const undo = (event) => {
+    const palette = event.currentTarget.closest(".bt-set-palette");
+    palette?.querySelector(".bt-set-search-input")?.focus({ preventScroll: true });
+    void editor.undo();
+  };
   if (!state.undo.length && !state.undoIssues.length) return null;
   return (0, import_react10.createElement)(
     "div",
@@ -14409,9 +14414,7 @@ function AppearanceUndo({ editor, state }) {
         className: "bt-soft bt-soft-sm",
         "data-display-action": "undo",
         disabled: state.busy || Boolean(Object.keys(state.pending).length),
-        onClick: () => {
-          void editor.undo();
-        }
+        onClick: undo
       },
       t(state.undoIssues.length ? "Retry undo" : "Undo")
     ) : null

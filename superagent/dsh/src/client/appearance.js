@@ -86,12 +86,18 @@ function PreferenceProposal({ editor, proposal, busy }) {
 }
 
 function AppearanceUndo({ editor, state }) {
+  const undo = event => {
+    // A successful undo removes its own button. Keep the next Escape inside the palette.
+    const palette = event.currentTarget.closest('.bt-set-palette')
+    palette?.querySelector('.bt-set-search-input')?.focus({ preventScroll: true })
+    void editor.undo()
+  }
   if (!state.undo.length && !state.undoIssues.length) return null
   return h('div', { className: 'bt-actions bt-appearance-undo' },
     state.undoIssues.map(({ key, status }) => h('span', { key, role: 'alert' }, t(status === 'conflict'
       ? '{setting} changed elsewhere. The newer value was kept.' : 'Could not restore {setting}.', { setting: t(DISPLAY_PREFERENCES[key].label) }))),
     state.undo.length ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'data-display-action': 'undo',
-      disabled: state.busy || Boolean(Object.keys(state.pending).length), onClick: () => { void editor.undo() } },
+      disabled: state.busy || Boolean(Object.keys(state.pending).length), onClick: undo },
     t(state.undoIssues.length ? 'Retry undo' : 'Undo')) : null)
 }
 
