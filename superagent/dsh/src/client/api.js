@@ -3,7 +3,7 @@ import { createUpstreamAdapter } from './product-api-upstream.js'
 import { getAppearance, setAppearance } from './appearance.js'
 
 const productEndpoints = new Set(`
-  open runtime-health history send stop-main evidence observe-list observe-read observe-detail
+  open runtime-health history send stop-main evidence observe-list observe-read observe-detail voice-capabilities
   main-conversations main-conversation-create main-conversation-rename main-conversation-export main-conversation-fork
   conversation-group conversation-organize conversation-reading
   work-stop work-reconcile-stop work-handoff-prepare work-handoff-verify work-handoff work-retry work-resume
@@ -23,6 +23,7 @@ const productEndpoints = new Set(`
   operation-receipt-list operation-receipt-decide
   observe-context observe-context-evidence
   workspace-list workspace-save workspace-project-save auxiliary-models auxiliary-model-save auxiliary-model-check
+  appearance-propose appearance-proposal-cancel
   remote-environment-pair remote-environment-pair-read remote-environment-pair-abandon remote-environment-revoke
   artifact-read attachment-read attachment-upload attachment-revoke product-status product-usage
   clients-list client-gateway-status client-enroll client-revoke feishu-status feishu-start feishu-stop github-status github-start github-stop
@@ -48,8 +49,8 @@ const productEndpoints = new Set(`
   scheduled-task-list scheduled-task-read scheduled-task-create scheduled-task-cancel scheduled-task-source-read scheduled-task-source-set
   usage-breakdown
   phone-status phone-set phone-pair phone-pair-cancel phone-remove
-  capability-list capability-resolve capability-save capability-delete capability-approve capability-bind capability-policy capability-select
-  worker-engine-status worker-profile-list worker-profile-create worker-profile-update capability-request-list
+  capability-list capability-resolve capability-preview capability-mcp-history capability-save capability-delete capability-approve capability-bind capability-policy capability-select
+  worker-engine-status code-mode-status worker-profile-list worker-profile-create worker-profile-update capability-request-list
   capability-request-review capability-request-install capability-request-verify capability-request-enable
   operation-policy-list operation-policy-save operation-policy-delete operation-authorization
   operation-approval-list operation-approval-decide operation-approval-revoke

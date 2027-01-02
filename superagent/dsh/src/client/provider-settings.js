@@ -98,7 +98,8 @@ const roleNames = roles => roles.map(role => roleName(role.id)).join(' · ')
 
 function UsedBy({ roles }) {
   if (roles.length === 0) return null
-  return h('span', { className: 'bt-provider-role' }, roleNames(roles))
+  return h('span', { className: 'bt-provider-role' }, roles.map(role =>
+    h('span', { key: role.id, title: roleRef(role) }, roleName(role.id), ' · ', role.model.model)))
 }
 
 export function ProviderSettingsPage(props) {
@@ -106,7 +107,7 @@ export function ProviderSettingsPage(props) {
 }
 
 function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged, initialProvider, onChooseMain, mainRef,
-  catalogGeneration, signIn, readOnly }) {
+  catalogGeneration, signIn, readOnly, leaveRequest }) {
   const [view, setView] = useState(null)
   const [open, setOpen] = useState(initialProvider ?? null)
   const [adding, setAdding] = useState(false)
@@ -116,6 +117,15 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged,
   const [savedPendingRead, setSavedPendingRead] = useState(false)
   const [readFailed, setReadFailed] = useState(false)
   const [revoked, setRevoked] = useState(false)
+  const list = useRef(null)
+  const returnToList = useRef(false)
+  useEffect(() => {
+    if (!route && !adding && !busy && returnToList.current) {
+      const target = list.current?.querySelector('.bt-provider-summary[aria-expanded=true]') ?? list.current?.querySelector('.bt-provider-section-head .bt-with-icon')
+      target?.focus()
+      returnToList.current = false
+    }
+  }, [route, adding, busy])
   const active = useRef(true)
   const writing = useRef(false)
   const refreshAfterWrite = useRef(false)
@@ -261,7 +271,11 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged,
     }
     return h('div', { className: 'bt-ps-content bt-provider-settings' },
       h('div', { className: 'bt-ps-actions' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-        onClick: () => { setRoute(null); setError('') } }, t('Back to providers'))),
+        onClick: event => {
+          const back = () => { returnToList.current = true; setRoute(null); setError('') }
+          if (leaveRequest?.current) leaveRequest.current(back, event.currentTarget)
+          else back()
+        } }, t('Back to providers'))),
       error ? h(InlineNotice, { tone: 'danger' }, t(error)) : null,
       h('fieldset', { className: 'bt-provider-controls', disabled: busy, 'aria-busy': busy }, h(ProviderPage, { route, actions: pageActions })))
   }
@@ -272,7 +286,7 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged,
     onClick: signIn }, t('Sign in to DeepSeek'))
   const addBtn = adding ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon',
     onClick: () => { setOpen(null); if (view.editor) setRoute('add'); else setAdding(true); setError('') } }, h(PlusIcon), t('Add a provider'))
-  return h('div', { className: 'bt-ps-content bt-provider-settings' },
+  return h('div', { ref: list, className: 'bt-ps-content bt-provider-settings' },
     readError,
     error ? h(InlineNotice, { tone: 'danger' }, t(error)) : null,
     view.recovery?.reason && h(InlineNotice, { tone: 'danger', action: retry }, hostText(view.recovery.reason)),
@@ -296,6 +310,7 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged,
               } }))
             : h('p', { className: 'bt-ps-empty' }, t('No providers yet')),
           adding ? h(AddProvider, { key: 'add', view, apply, actions, onDone: provider => {
+            returnToList.current = true
             setAdding(false)
             if (provider) setOpen(provider)
           } }) : null),
@@ -719,7 +734,7 @@ ${PLAN_SETTINGS_CSS}
 .bt-provider-summary{width:100%;cursor:pointer}
 .bt-provider-chevron{flex:none;color:var(--bt-ink-2)}
 .bt-provider-summary[aria-expanded=true] .bt-provider-chevron{transform:rotate(180deg);color:var(--bt-accent-text)}
-.bt-provider-summary .bt-set-control{gap:12px}
+.bt-provider-summary .bt-set-control{gap:12px;min-width:0;max-width:60%;flex-wrap:wrap;justify-content:flex-end}
 .bt-provider-title{display:flex;align-items:center;gap:8px;min-width:0;font-weight:500}
 .bt-provider .bt-set-hint[data-error]{color:var(--bt-danger)}
 .bt-provider-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
@@ -732,12 +747,12 @@ ${PLAN_SETTINGS_CSS}
 .bt-provider-settings [data-key-idle]:not(:focus-within) .bt-provider-destination{display:none}
 .bt-provider-check{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .bt-provider-check .bt-choice{min-width:0;max-width:100%;flex:1 1 180px}
-.bt-provider-role{color:var(--bt-ink-2);font-size:var(--bt-ps-small);line-height:18px;overflow-wrap:anywhere}
+.bt-provider-role{display:grid;gap:2px;min-width:0;text-align:end;color:var(--bt-ink-2);font-size:var(--bt-ps-small);line-height:18px;overflow-wrap:anywhere}
 .bt-provider-key-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bt-provider-key-row .bt-secret-field{flex:1 1 260px;min-width:0;display:flex;align-items:center;gap:8px;min-height:32px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:var(--bt-radius-input);background:var(--bt-card)}
 .bt-provider-key-row .bt-secret-input{border:0;padding:0;background:none}
 .bt-provider-models{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.bt-provider-models .bt-tag{max-width:220px}
+.bt-provider-models .bt-tag{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .bt-provider-models-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .bt-provider-add{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border-top:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-hover) 35%,transparent);animation:bt-page-up ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards}
 .bt-provider-add>.bt-seg{align-self:flex-start}

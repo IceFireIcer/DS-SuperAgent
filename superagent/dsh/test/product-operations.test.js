@@ -58,6 +58,8 @@ test('the existing operations page installs, backs up and restores without sendi
   try {
     await render()
     const button = label => [...dom.window.document.querySelectorAll('button')].find(item => item.textContent === label)
+    assert.match(dom.window.document.body.textContent, /Installed version0[.]2[.]5.*Plugin version/u)
+    assert.match(dom.window.document.body.textContent, /Available version0[.]2[.]6/u)
     await React.act(async () => button('Install and restart').click())
     await React.act(async () => button('Create backup').click())
     await React.act(async () => button('Restore').click())
@@ -67,6 +69,48 @@ test('the existing operations page installs, backs up and restores without sendi
     assert.deepEqual(backupCalls, ['install', 'create', 'restore:backup-1'])
     assert.deepEqual([...new Set(calls)].sort(), ['product-status', 'usage-breakdown'])
     assert.match(dom.window.document.body.textContent, /recent Main, Router and Worker Sessions/u)
+
+    let historyRequests = 0
+    let compatible = false
+    let checks = 0
+    app.updates.preflight = async version => {
+      checks++
+      return { id: 'choice-1', version, sourceVersion: '0.2.5', state: compatible ? 'compatible' : 'unknown',
+        storage: 'jsonl', sessionVersion: 4, schema: 2, dshVersion: '0.3.0-rc.1', backups: [backup] }
+    }
+    app.updates.prepareRollback = async request => {
+      backupCalls.push('prepare:' + request.version)
+      return { ...request, state: 'prepared', backup: { id: 'snapshot-a' } }
+    }
+    app.updates.history = async () => {
+      if (++historyRequests === 1) throw new Error('offline')
+      return { current: '0.2.5', channel: 'stable', platform: 'darwin', arch: 'arm64', format: 'ZIP', manual: true,
+        versions: [{ version: '0.2.4', filename: 'DS-SuperAgent-0.2.4-mac-arm64.zip' }] }
+    }
+    await render('status')
+    assert.equal(historyRequests, 0)
+    await React.act(async () => button('Earlier versions').click())
+    assert.match(dom.window.document.body.textContent, /Could not load earlier versions/u)
+    await React.act(async () => button('Try again').click())
+    await chooseMenu(dom.window.document.querySelector('button[aria-label^="Target version"]'), '0.2.4',
+      node => React.act(async () => { node.focus(); node.click() }))
+    assert.match(dom.window.document.body.textContent, /DS-SuperAgent-0\.2\.4-mac-arm64\.zip/u)
+    assert.match(dom.window.document.body.textContent, /Manual installation/u)
+    await React.act(async () => button('Check compatibility').click())
+    assert.equal(checks, 1)
+    assert.match(dom.window.document.body.textContent, /Compatibility unknown/u)
+    assert.equal(button('Create pre-rollback backup'), undefined)
+    assert.deepEqual(backupCalls, ['install', 'create', 'restore:backup-1'])
+    compatible = true
+    await React.act(async () => button('Check compatibility again').click())
+    await React.act(async () => button('Create pre-rollback backup').click())
+    assert.deepEqual(backupCalls, ['install', 'create', 'restore:backup-1', 'prepare:0.2.4'])
+    assert.match(dom.window.document.body.textContent, /snapshot-a/u)
+    await React.act(async () => button('Refresh versions').click())
+    assert.doesNotMatch(dom.window.document.body.textContent, /snapshot-a|Compatibility unknown/u)
+    await render('status', { readOnly: true })
+    assert.equal(button('Earlier versions'), undefined)
+    assert.doesNotMatch(dom.window.document.body.textContent, /mac-arm64\.zip/u)
 
     calls.length = 0
     await render('usage')
@@ -167,6 +211,7 @@ test('the existing operations page installs, backs up and restores without sendi
     assert.equal(button(resetApp), undefined)
     await render('status', { app: null })
     assert.equal(button(resetApp), undefined)
+    assert.doesNotMatch(document.body.textContent, /0[.]2[.]6|Update ready/u)
   } finally {
     await React.act(async () => root.unmount())
     dom.window.close()

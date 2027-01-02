@@ -1,6 +1,10 @@
 export const RESULT_PREVIEW_CSS = `
 .bt-result-preview{box-sizing:border-box;width:min(960px,calc(100vw - 48px));max-width:none;max-height:calc(100vh - 48px);padding:0;margin:auto;background:var(--bt-card);color:var(--bt-ink);border:1px solid var(--bt-line);border-radius:12px;font:14px/1.55 var(--bt-font);font-variant-numeric:tabular-nums;overflow:hidden;overflow-wrap:anywhere}
 .bt-result-preview[open]{display:flex;flex-direction:column}
+.bt-detail-page>section.bt-result-preview{display:flex;min-height:0;flex:1;flex-direction:column;width:100%;max-height:none;border:0;border-radius:0;margin:0}
+.bt-detail-page>section.bt-result-preview>header{gap:6px 8px;padding:10px 14px}
+.bt-detail-page>section.bt-result-preview h3{flex-basis:100%}
+.bt-detail-page>section.bt-result-preview .bt-preview-body{padding:12px 14px 16px}
 .bt-result-preview::backdrop{background:color-mix(in srgb,var(--bt-ink) 26%,transparent)}
 .bt-result-preview[data-full=true]{width:calc(100vw - 24px);height:calc(100vh - 24px);max-height:none}
 .bt-result-preview>header,.bt-preview-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}

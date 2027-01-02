@@ -25,6 +25,9 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
   const [feishu, setFeishu] = useState(null)
   const [github, setGithub] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
+  const launcher = useRef(null)
+  const detail = useRef(null)
+  const [reload, setReload] = useState(0)
   const [label, setLabel] = useState('')
   const [value, setValue] = useState('')
   const [rotationValue, setRotationValue] = useState('')
@@ -152,7 +155,7 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
     },
       failure => { if (live) setError(failure.message) })
     return () => { live = false }
-  }, [call, instanceId, canPickExport])
+  }, [call, instanceId, canPickExport, reload])
 
   useEffect(() => () => {
     const pendingId = pendingCredentialPreview.current
@@ -197,8 +200,22 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
     }, 'Credential resource saved.')
   }
   const selected = resources?.find(resource => resource.id === selectedId)
-  const choose = resource => {
-    if (selectedId !== resource.id) setRotationValue('')
+  useEffect(() => {
+    if (selected?.status === 'active') detail.current?.focus()
+  }, [selected?.id])
+  const close = () => {
+    setRotationValue(''); setRename(''); setSelectedId(null)
+    launcher.current?.focus()
+    launcher.current = null
+  }
+  const choose = (resource, trigger) => {
+    if (selectedId !== resource.id) {
+      setRotationValue('')
+      setWorkItemId(''); setEnvironmentId('')
+      setRole('worker'); setPurpose('tool')
+      setSourceInstanceId(feishu?.sourceInstanceId || github?.sourceInstanceId || '')
+    }
+    launcher.current = trigger
     setSelectedId(resource.id); setRename(resource.label); setError(null); setNotice(null)
   }
   const finishRotation = result => {
@@ -399,6 +416,28 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
   return h(Card, { title: t('Credential resources') },
     h('p', { className: 'bt-product-resource-note' },
       t('Authorize Feishu and GitHub sources separately. Feishu delivery and MCP tools used by {role} each need their own approval.', { role: roleName('worker') })),
+    error ? h(InlineNotice, { tone: 'danger', action: !resources && h('button', { type: 'button', className: 'bt-soft',
+      onClick: () => { setError(null); setReload(value => value + 1) } }, t('Retry')) }, error) : null,
+    notice ? h('p', { className: 'bt-main-status', role: 'status' }, notice) : null,
+    requestError ? h('div', { className: 'bt-product-resource-row' },
+      h('p', { className: 'bt-main-error', role: 'alert' }, requestError),
+      h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy),
+        onClick: () => { void refresh().catch(failure => setError(failure.message)) } }, t('Retry request list'))) : null,
+    rotationAttempt ? h('div', { className: 'bt-product-resource-row', role: 'status' },
+      h('span', null, t(rotationResult?.status === 'pending'
+        ? 'Rotation pending. Retry with the same value or check its status.'
+        : 'Rotation command saved. Check its status before starting another rotation.')),
+      h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy),
+        onClick: () => { void checkRotation(rotationAttempt) } }, t('Check rotation'))) : null,
+    resources === null ? !error && h('p', { role: 'status' }, t('Loading…')) : resources.length === 0
+      ? h('p', { className: 'bt-main-status' }, t('No credential resources yet.'))
+      : h('div', { className: 'bt-product-resource-list' }, resources.map(resource => h('div', { className: 'bt-product-resource-row', key: resource.id },
+        h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy),
+          'aria-pressed': selectedId === resource.id, onClick: event => choose(resource, event.currentTarget) }, resource.label),
+        h('span', { role: 'status' }, `${resource.status} · v${resource.revision}`),
+        resource.cleanupPending ? h('span', { className: 'bt-main-error' }, t('Vault cleanup pending.')) : null,
+        h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy), onClick: () => remove(resource) },
+          t(resource.status === 'deleted' ? 'Retry cleanup' : 'Delete resource'))))),
     h('section', { className: 'bt-product-credential-import', 'aria-label': t('Import credential resources') },
       h('h3', null, t('Import credential resources')),
       h('p', { className: 'bt-product-resource-note' }, canPickExport
@@ -478,18 +517,6 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
         ? resources?.find(item => item.id === github.resourceId)?.label ?? t('Unavailable resource')
         : t('No GitHub resource selected')} · ${github.state}${github.lastError ? ` · ${github.lastError}` : ''}`),
       github.resourceId ? h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy), onClick: () => selectGithub(null) }, t('Clear GitHub selection')) : null) : null,
-    error ? h(InlineNotice, { tone: 'danger' }, error) : null,
-    notice ? h('p', { className: 'bt-main-status', role: 'status' }, notice) : null,
-    requestError ? h('div', { className: 'bt-product-resource-row' },
-      h('p', { className: 'bt-main-error', role: 'alert' }, requestError),
-      h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy),
-        onClick: () => { void refresh().catch(failure => setError(failure.message)) } }, t('Retry request list'))) : null,
-    rotationAttempt ? h('div', { className: 'bt-product-resource-row', role: 'status' },
-      h('span', null, t(rotationResult?.status === 'pending'
-        ? 'Rotation pending. Retry with the same value or check its status.'
-        : 'Rotation command saved. Check its status before starting another rotation.')),
-      h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy),
-        onClick: () => { void checkRotation(rotationAttempt) } }, t('Check rotation'))) : null,
     h('form', { className: 'bt-product-resource-create', onSubmit: create },
       h(Row, { label: t('Resource name') }, h('input', { className: 'bt-bs-input', value: label, maxLength: 128,
         disabled: Boolean(busy), onChange: event => { setLabel(event.target.value); pendingCreate.current = null } })),
@@ -497,17 +524,16 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
         autoComplete: 'new-password', disabled: Boolean(busy), onChange: event => { setValue(event.target.value); pendingCreate.current = null } })),
       h('button', { className: 'bt-soft', type: 'submit', disabled: Boolean(busy) || !label.trim() || !value.trim() },
         busy === 'create' ? t('Saving…') : t('Save resource'))),
-    resources === null ? h('p', { role: 'status' }, t('Loading…')) : resources.length === 0
-      ? h('p', { className: 'bt-main-status' }, t('No credential resources yet.'))
-      : h('div', { className: 'bt-product-resource-list' }, resources.map(resource => h('div', { className: 'bt-product-resource-row', key: resource.id },
-        h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy),
-          'aria-pressed': selectedId === resource.id, onClick: () => choose(resource) }, resource.label),
-        h('span', { role: 'status' }, `${resource.status} · v${resource.revision}`),
-        resource.cleanupPending ? h('span', { className: 'bt-main-error' }, t('Vault cleanup pending.')) : null,
-        h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy), onClick: () => remove(resource) },
-          t(resource.status === 'deleted' ? 'Retry cleanup' : 'Delete resource'))))),
-    selected?.status === 'active' ? h('div', { className: 'bt-product-resource-selected' },
-      h('h3', null, selected.label),
+    selected?.status === 'active' ? h('section', { className: 'bt-product-resource-selected', 'aria-label': selected.label,
+      ref: detail, tabIndex: -1, onKeyDown: event => {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+        event.preventDefault(); event.stopPropagation()
+        if (!busy) close()
+      } },
+      h('div', { className: 'bt-ps-actions' }, h('h3', null, selected.label),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy), onClick: close }, t('Close details'))),
+      h('p', { className: 'bt-product-resource-note' }, t('Role'), ' · ',
+        [...new Set(selected.grants.map(grant => roleName(grant.scope.role)))].join(', ') || t('None')),
       feishu?.credentialMode === 'managed' ? h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy),
         onClick: () => selectFeishu(selected.id) }, t(feishu.resourceId === selected.id ? 'Reconnect Feishu with this resource' : 'Use for Feishu')) : null,
       github?.credentialMode === 'managed' ? h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy),
@@ -568,7 +594,8 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
 
 export const PRODUCT_CREDENTIAL_CSS = `
 .bt-product-resource-note{margin:0 0 10px;color:var(--bt-ink-2);font-size:var(--bt-ps-small);line-height:18px}
-.bt-product-resource-create,.bt-product-resource-selected{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin:12px 0}
+.bt-product-resource-create,.bt-product-resource-selected{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin:12px 0;min-width:0;overflow-wrap:anywhere}
+.bt-product-resource-selected:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-product-resource-list{display:flex;flex-direction:column;gap:6px;margin:12px 0;max-height:220px;overflow:auto}
 .bt-product-resource-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:6px 0;border-bottom:1px solid var(--bt-line-2);font-size:var(--bt-ps-small)}
 .bt-product-resource-row>span{min-width:0;overflow-wrap:anywhere;color:var(--bt-ink-2)}

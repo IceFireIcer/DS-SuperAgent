@@ -67,10 +67,10 @@ async function withShell(run) {
   }
 }
 
-test('all 33 destinations resolve and rank first by ID and by their English and Chinese titles', () => {
+test('all destinations resolve and rank first by ID and by their English and Chinese titles', () => {
   const groups = {
     account: ['overview', 'general', 'appearance'], models: ['providers', 'auxiliary-models'], roles: ['roles', 'presets'],
-    tools: ['capabilities', 'built-in-plugins', 'browser-resources', 'browser-plugin', 'computer'],
+    tools: ['capabilities', 'extensions', 'built-in-plugins', 'browser-resources', 'browser-plugin', 'computer'],
     workspaces: ['workspaces', 'execution', 'remote-clients'], connect: ['connectors', 'im', 'phone'],
     work: ['calendar', 'scheduled-tasks', 'execution-pauses', 'source-classification', 'preparations', 'supervision'],
     memory: ['memory'], privacy: ['operation-policy', 'chat-secrets', 'credential-resources'],
@@ -141,7 +141,8 @@ test('targeted queries rank the authorized control without changing its section 
     ['邮箱', 'connectors', 'mailbox'], ['信箱', 'connectors', 'mailbox'], ['mailbox', 'connectors', 'mailbox'],
     ['动画', 'appearance', 'animation'], ['動效', 'appearance', 'animation'], ['Animation', 'appearance', 'animation'],
     ['Worker 模型', 'roles', 'worker-model'], ['worker_model', 'roles', 'worker-model'], ['Worker', 'roles', 'worker-model'],
-    ['Claude Code', 'roles', 'agent-engines'], ['codex', 'roles', 'agent-engines'], ['引擎状态', 'roles', 'agent-engines'],
+    ['Claude Code', 'roles', 'engine-claude-code'], ['codex', 'roles', 'engine-codex'], ['引擎状态', 'roles', 'agent-engines'],
+    ['Code Mode', 'roles', 'code-mode'], ['代码模式', 'roles', 'code-mode'],
   ]) {
     const found = searchSettings(query)
     assert.equal(found[0]?.id, section, query)
@@ -151,13 +152,372 @@ test('targeted queries rank the authorized control without changing its section 
   }
 })
 
+test('search edits live display preferences while keeping the source page and its draft', async context => {
+  let theme = { preference: 'system', fontSizes: { text: 14 } }
+  const { click, document, emit, fill, findButton, key, window } = await mountProduct(context, {
+    remotes: { theme: {
+      overrideTokens: () => () => {},
+      getTheme: () => theme,
+      setTheme: preference => { theme = { ...theme, preference } },
+      setFontSize: (role, size) => { theme = { ...theme, fontSizes: { [role]: size } } },
+    } },
+  })
+  await click(findButton('Settings'))
+  const dialog = document.querySelector('.bt-superagent-settings')
+  await click(dialog.querySelector('[data-group=roles]'))
+  const draft = dialog.querySelector('[aria-label="Main instructions"]')
+  await click(draft.closest('details').querySelector('summary'))
+  await fill(draft, 'Keep my instructions')
+  const input = dialog.querySelector('.bt-set-search-input')
+  await click(input)
+  const search = dialog.querySelector('.bt-set-palette')
+  await fill(input, '动画')
+  await click(findButton('Quiet', search))
+  assert.equal(input.value, '动画')
+  assert.equal(document.body.dataset.btMotion, 'quiet')
+  assert.equal(JSON.parse(window.localStorage.getItem('ds-superagent:appearance')).motion, 'quiet')
+  await fill(input, '深色')
+  await click(findButton('Dark mode', search))
+  assert.equal(theme.preference, 'dark')
+  assert.equal(findButton('Dark mode', search).getAttribute('aria-pressed'), 'true')
+  theme = { ...theme, preference: 'light' }
+  await emit('theme/change')
+  assert.equal(findButton('Light mode', search).getAttribute('aria-pressed'), 'true')
+  await fill(input, '字号')
+  await fill(search.querySelector('input[type=range]'), '16')
+  assert.equal(theme.fontSizes.text, 16)
+  await fill(input, 'API key')
+  assert.equal(search.querySelector('input[type=range], [data-choice]'), null)
+  await key(input, 'Escape')
+  assert.equal(draft.value, 'Keep my instructions')
+  assert.ok(draft.isConnected)
+  await click(input)
+  await fill(input, 'font size')
+  await key(input, 'Enter')
+  assert.ok(document.querySelector('[role=alertdialog]'))
+  await click(findButton('Discard changes'))
+  assert.equal(document.activeElement.type, 'range')
+  assert.equal(document.activeElement.value, '16')
+  assert.equal(findButton('Quiet', dialog).getAttribute('aria-pressed'), 'true')
+})
+
+test('display search reads back failed writes, retries and follows later host and storage changes', async context => {
+  let theme = { preference: 'system', fontSizes: { text: 14 } }
+  let failed = true
+  const calls = []
+  let release
+  const { act, click, document, emit, fill, findButton, window } = await mountProduct(context, {
+    remotes: { theme: {
+      getTheme: () => theme,
+      setTheme(preference) {
+        calls.push(preference)
+        if (failed) throw new Error('Host preference failed')
+        if (release === null) return new Promise(resolve => { release = () => { theme = { ...theme, preference }; resolve() } })
+        theme = { ...theme, preference }
+      },
+    } },
+  })
+  await click(findButton('Settings'))
+  const input = document.querySelector('.bt-set-search-input')
+  await click(input)
+  const palette = document.querySelector('.bt-set-palette')
+  await fill(input, 'dark')
+  await click(findButton('Dark mode', palette))
+  assert.equal(findButton('Follow system', palette).getAttribute('aria-pressed'), 'true')
+  assert.match(palette.querySelector('[role=alert]').textContent, /Could not save Color mode/u)
+  failed = false
+  await click(findButton('Retry', palette))
+  assert.equal(findButton('Dark mode', palette).getAttribute('aria-pressed'), 'true')
+  assert.equal(palette.querySelector('[role=alert]'), null)
+  release = null
+  await click(findButton('Light mode', palette))
+  await click(findButton('Follow system', palette))
+  assert.equal(findButton('Follow system', palette).getAttribute('aria-pressed'), 'true')
+  await act(async () => release())
+  assert.equal(theme.preference, 'system')
+  assert.deepEqual(calls, ['dark', 'dark', 'light', 'system'])
+  theme = { ...theme, preference: 'light' }
+  await emit('theme/change')
+  assert.equal(findButton('Light mode', palette).getAttribute('aria-pressed'), 'true')
+  await fill(input, '动画')
+  await click(findButton('Quiet', palette))
+  await act(async () => {
+    window.localStorage.setItem('ds-superagent:appearance', JSON.stringify({ motion: 'lively' }))
+    window.dispatchEvent(new window.StorageEvent('storage', { key: 'ds-superagent:appearance' }))
+  })
+  assert.equal(findButton('Lively', palette).getAttribute('aria-pressed'), 'true')
+  const original = window.Storage.prototype.setItem
+  window.Storage.prototype.setItem = () => { throw new Error('Storage write failed') }
+  try {
+    await click(findButton('Normal', palette))
+    assert.equal(findButton('Lively', palette).getAttribute('aria-pressed'), 'true')
+    assert.match(palette.querySelector('[role=alert]').textContent, /Could not save Animation/u)
+  } finally { window.Storage.prototype.setItem = original }
+  await click(findButton('Retry', palette))
+  assert.equal(JSON.parse(window.localStorage.getItem('ds-superagent:appearance')).motion, 'normal')
+  await fill(input, 'font size')
+  assert.equal(palette.querySelector('input[type=range]'), null)
+  assert.match(palette.textContent, /This setting is unavailable here/u)
+})
+
+test('a display review merges edits, excludes unchecked items and retries only failed writes', async context => {
+  let theme = { preference: 'system', fontSizes: { text: 14 } }
+  const calls = []
+  let failed = true
+  const { act, click, document, fill, findButton } = await mountProduct(context, { remotes: { theme: {
+    getTheme: () => theme,
+    setTheme(preference) {
+      calls.push(preference)
+      if (failed) throw new Error('Cannot save mode')
+      theme = { ...theme, preference }
+    },
+    setFontSize(role, size) { calls.push(size); theme = { ...theme, fontSizes: { [role]: size } } },
+  } } })
+  await click(findButton('Settings'))
+  const input = document.querySelector('.bt-set-search-input')
+  await click(input)
+  const palette = document.querySelector('.bt-set-palette')
+  await fill(input, 'dark mode')
+  await click(findButton('Edit together', palette))
+  await click(findButton('Light mode', palette))
+  await click(findButton('Dark mode', palette))
+  const rows = () => palette.querySelectorAll('[data-preference]')
+  assert.equal(rows().length, 1)
+  assert.match(rows()[0].textContent, /Follow system/u)
+  assert.match(rows()[0].textContent, /Host theme/u)
+  await fill(input, 'animation')
+  await click(findButton('Quiet', palette))
+  await click(findButton('Normal', palette))
+  assert.equal(rows().length, 1)
+  await click(findButton('Quiet', palette))
+  await fill(input, 'font size')
+  await fill(palette.querySelector('input[type=range]'), '16')
+  await click(rows()[2].querySelector('input[type=checkbox]'))
+  assert.equal(rows().length, 3)
+  assert.equal(document.body.dataset.btMotion, 'normal')
+  assert.deepEqual(calls, [])
+  const apply = findButton('Apply selected', palette)
+  await act(async () => { apply.click(); apply.click() })
+  assert.equal(document.body.dataset.btMotion, 'quiet')
+  assert.deepEqual(calls, ['dark'])
+  assert.match(rows()[0].textContent, /Failed/u)
+  assert.match(rows()[1].textContent, /Saved/u)
+  assert.match(rows()[2].textContent, /Not selected/u)
+  failed = false
+  await click(findButton('Retry failed', palette))
+  assert.deepEqual(calls, ['dark', 'dark'])
+  assert.equal(theme.preference, 'dark')
+  await click(findButton('Done', palette))
+  assert.equal(rows().length, 0)
+  await click(findButton('Edit together', palette))
+  await fill(palette.querySelector('input[type=range]'), '18')
+  theme = { ...theme, fontSizes: { text: 15 } }
+  await click(findButton('Apply selected', palette))
+  assert.equal(theme.fontSizes.text, 15)
+  assert.match(rows()[0].textContent, /Conflict/u)
+  await click(findButton('Discard changes', palette))
+  assert.equal(rows().length, 0)
+})
+
+test('undo only restores successful display writes within this visit and protects newer edits', async context => {
+  let theme = { preference: 'system', fontSizes: { text: 14 } }
+  const calls = []
+  const { act, click, document, fill, findButton, key, window } = await mountProduct(context, { remotes: { theme: {
+    getTheme: () => theme,
+    setTheme(preference) { calls.push(preference); theme = { ...theme, preference } },
+    setFontSize(role, size) { calls.push(size); throw new Error('Unavailable') },
+  } } })
+  await click(findButton('Settings'))
+  const input = document.querySelector('.bt-set-search-input')
+  await click(input)
+  const palette = document.querySelector('.bt-set-palette')
+  await fill(input, 'dark')
+  await click(findButton('Edit together', palette))
+  await click(findButton('Dark mode', palette))
+  await fill(input, 'motion')
+  await click(findButton('Quiet', palette))
+  await fill(input, 'font')
+  await fill(palette.querySelector('input[type=range]'), '16')
+  await act(async () => findButton('Apply selected', palette).click())
+  assert.equal(theme.preference, 'dark')
+  assert.equal(document.body.dataset.btMotion, 'quiet')
+  theme = { ...theme, preference: 'light' }
+  const undo = findButton('Undo', palette)
+  await act(async () => { undo.click(); undo.click() })
+  assert.equal(theme.preference, 'light')
+  assert.deepEqual(calls, ['dark', 16])
+  assert.equal(document.body.dataset.btMotion, 'normal')
+  assert.equal(findButton('Undo', palette), undefined)
+  assert.match(palette.textContent, /Color mode changed elsewhere/u)
+  await fill(input, 'motion')
+  await click(findButton('Lively', palette))
+  const original = window.Storage.prototype.setItem
+  window.Storage.prototype.setItem = () => { throw new Error('Cannot undo') }
+  try { await click(findButton('Undo', palette)) } finally { window.Storage.prototype.setItem = original }
+  assert.equal(document.body.dataset.btMotion, 'lively')
+  await click(findButton('Retry undo', palette))
+  assert.equal(document.body.dataset.btMotion, 'normal')
+  await click(findButton('Quiet', palette))
+  await key(input, 'Escape')
+  await key(document.querySelector('.bt-superagent-settings'), 'Escape')
+  await click(findButton('Settings'))
+  const nextSearch = document.querySelector('.bt-set-search-input')
+  await click(nextSearch)
+  await fill(nextSearch, 'motion')
+  assert.equal(findButton('Undo', document.querySelector('.bt-set-palette')), undefined)
+  assert.equal(findButton('Quiet').getAttribute('aria-pressed'), 'true')
+})
+
+test('a model proposal requires a saved source and turns only valid display suggestions into editable changes', async context => {
+  let theme = { preference: 'system', fontSizes: { text: 14 } }
+  const { click, document, fill, findButton, requests, window } = await mountProduct(context, {
+    remotes: { theme: {
+      getTheme: () => theme,
+      setTheme(preference) { theme = { ...theme, preference } },
+      setFontSize(role, size) { theme = { ...theme, fontSizes: { [role]: size } } },
+    } },
+    responses: { 'appearance-propose': () => ({ suggestions: [
+      { key: 'motion', value: 'quiet' }, { key: 'colorMode', value: 'dark' }, { key: 'fontSize', value: 32 },
+      { key: 'permissions', value: true }, { key: 'other', value: 'Injected content' },
+    ], issues: ['sensitive', 'ambiguous'] }) },
+  })
+  await click(findButton('Settings'))
+  const input = document.querySelector('.bt-set-search-input')
+  await click(input)
+  await fill(input, 'motion')
+  const palette = document.querySelector('.bt-set-palette')
+  await click(findButton('Suggest changes', palette))
+  const instruction = palette.querySelector('textarea')
+  assert.equal(instruction.maxLength, 500)
+  await fill(instruction, '切深色，use quiet motion')
+  const proposals = () => requests.filter(row => row.endpoint === 'appearance-propose')
+  assert.equal(proposals().length, 0)
+  assert.equal(findButton('Review and continue', palette).disabled, true)
+  const consent = palette.querySelector('input[type=checkbox]')
+  assert.match(consent.closest('label').textContent, /deepseek-official.*chat/u)
+  await click(consent)
+  await click(findButton('Review and continue', palette))
+  await click(findButton('Confirm and generate', palette))
+  assert.equal(proposals().length, 1)
+  const payload = proposals()[0].payload
+  assert.deepEqual(payload, { instanceId: 'fixture', requestId: payload.requestId, instruction: '切深色，use quiet motion',
+    provider: 'deepseek-official', model: 'chat', current: { motion: 'normal', colorMode: 'system', fontSize: 14 } })
+  assert.match(payload.requestId, /^[a-f0-9-]{36}$/u)
+  assert.equal(document.body.dataset.btMotion, 'normal')
+  assert.equal(theme.preference, 'system')
+  assert.equal(palette.querySelectorAll('[data-preference]').length, 2)
+  assert.equal(palette.textContent.includes('Injected content'), false)
+  assert.match(palette.textContent, /Unrecognized preference/iu)
+  assert.match(palette.textContent, /sensitive/iu)
+  assert.match(palette.textContent, /ambiguous/iu)
+  const mode = palette.querySelector('[data-preference=colorMode] select')
+  await act(async () => { mode.value = 'light'; mode.dispatchEvent(new window.Event('change', { bubbles: true })) })
+  await click(findButton('Apply selected', palette))
+  assert.equal(theme.preference, 'light')
+  assert.equal(document.body.dataset.btMotion, 'quiet')
+})
+
+test('cancelling a proposal retains the instruction and ignores the old model response', async context => {
+  let finish
+  const { act, click, document, fill, findButton, requests } = await mountProduct(context, { responses: {
+    'appearance-propose': () => new Promise(resolve => { finish = resolve }),
+    'appearance-proposal-cancel': () => ({ cancelled: true }),
+  } })
+  await click(findButton('Settings'))
+  const input = document.querySelector('.bt-set-search-input')
+  await click(input)
+  await fill(input, 'motion')
+  const palette = document.querySelector('.bt-set-palette')
+  await click(findButton('Suggest changes', palette))
+  const instruction = palette.querySelector('textarea')
+  await fill(instruction, 'quiet')
+  await click(palette.querySelector('input[type=checkbox]'))
+  await click(findButton('Review and continue', palette))
+  await click(findButton('Confirm and generate', palette))
+  await click(findButton('Cancel', palette))
+  const [sent, cancelled] = requests.filter(row => row.endpoint.startsWith('appearance-propos'))
+  assert.equal(cancelled.endpoint, 'appearance-proposal-cancel')
+  assert.deepEqual(cancelled.payload, { instanceId: 'fixture', requestId: sent.payload.requestId })
+  await act(async () => finish({ suggestions: [{ key: 'motion', value: 'quiet' }], issues: [] }))
+  assert.equal(instruction.value, 'quiet')
+  assert.equal(palette.querySelector('[data-preference]'), null)
+  assert.equal(document.body.dataset.btMotion, 'normal')
+})
+
+test('a proposal rechecks the selected Main model and keeps changes made during generation', async () => withShell(async ({ clickLabel, document, fill, render }) => {
+  let model = { provider: 'configured', model: 'first', effort: 'high' }
+  let theme = { preference: 'system', fontSizes: { text: 14 } }
+  const service = {
+    getTheme: () => theme,
+    setTheme: preference => { theme = { ...theme, preference } },
+  }
+  const ctx = { get: () => service, on: () => () => {} }
+  let finish
+  let received
+  const props = { sections: readySections(), appearanceContext: ctx, appearanceInstanceId: 'fixture',
+    appearanceCall(endpoint, payload, signal) {
+      received = { endpoint, payload, signal }
+      return new Promise(resolve => { finish = resolve })
+    },
+  }
+  await render({ ...props, appearanceMainModel: model })
+  await clickLabel('Search', '.bt-settings-rail')
+  await fill(document.querySelector('.bt-set-search-input'), 'font size')
+  await clickLabel('Suggest changes')
+  const palette = document.querySelector('.bt-set-palette')
+  const consent = () => palette.querySelector('input[type=checkbox]')
+  await fill(palette.querySelector('textarea'), 'Dark mode')
+  await act(async () => consent().click())
+  await clickLabel('Review and continue')
+  model = { provider: 'configured', model: 'second', effort: 'high' }
+  await render({ ...props, appearanceMainModel: model })
+  assert.equal([...palette.querySelectorAll('button')].some(button => button.textContent === 'Confirm and generate'), false)
+  assert.equal(received, undefined)
+  assert.equal(consent().checked, false)
+  assert.equal(palette.querySelector('textarea').value, 'Dark mode')
+  assert.match(palette.textContent, /configured\/second/u)
+  await act(async () => consent().click())
+  await clickLabel('Review and continue')
+  await clickLabel('Confirm and generate')
+  assert.equal(received.payload.model, 'second')
+  assert.equal(Object.hasOwn(received.payload, 'effort'), false)
+  assert.equal(received.signal.aborted, false)
+  theme = { ...theme, preference: 'light' }
+  await act(async () => finish({ suggestions: [{ key: 'colorMode', value: 'dark' }], issues: [] }))
+  await clickLabel('Apply selected')
+  assert.match(palette.querySelector('[data-preference=colorMode]').textContent, /Conflict/u)
+  assert.equal(theme.preference, 'light')
+}))
+
+test('an empty proposal can be dismissed and does not start an empty review', async () => withShell(async ({ clickLabel, document, fill, render }) => {
+  const ctx = { get: () => ({ getTheme: () => ({ preference: 'system', fontSizes: { text: 14 } }) }), on: () => () => {} }
+  await render({ sections: readySections(), appearanceContext: ctx, appearanceInstanceId: 'fixture',
+    appearanceMainModel: { provider: 'provider', model: 'model' }, appearanceCall: async () => ({
+      suggestions: [{ key: 'fontSize', value: 32 }, { key: 'permission', value: 'write' }], issues: ['sensitive'],
+    }) })
+  await clickLabel('Search', '.bt-settings-rail')
+  await fill(document.querySelector('.bt-set-search-input'), 'font size')
+  await clickLabel('Suggest changes')
+  const palette = document.querySelector('.bt-set-palette')
+  await fill(palette.querySelector('textarea'), 'Increase the font size')
+  await act(async () => palette.querySelector('input[type=checkbox]').click())
+  await clickLabel('Review and continue')
+  await clickLabel('Confirm and generate')
+  assert.match(palette.textContent, /No valid display changes were suggested/u)
+  assert.ok(palette.querySelector('[role=alert]'))
+  await clickLabel('Keep searching')
+  assert.equal(palette.querySelector('textarea'), null)
+  await fill(document.querySelector('.bt-set-search-input'), 'deepseek')
+  assert.ok(palette.querySelector('[role=option]'))
+}))
+
 test('the visible settings search opens the mailbox and focuses the live animation and Worker model controls', async context => {
   const theme = { preference: 'light', fontSizes: { text: 14 } }
   const { click, document, fill, findButton, key, requests } = await mountProduct(context, {
     remotes: { theme: { getTheme: () => theme, overrideTokens: () => () => {} } },
     responses: {
       'mailbox-account': () => ({ items: [], canStoreCredentials: true }),
-      'worker-engine-status': () => ({ engines: [] }),
+      'worker-engine-status': () => ({ engines: [{ engine: 'claude-code' }, { engine: 'codex' }] }),
     },
   })
   await click(findButton('Settings'))
@@ -179,9 +539,12 @@ test('the visible settings search opens the mailbox and focuses the live animati
   const worker = await navigate('Worker 模型', 'worker-model')
   assert.equal(worker.getAttribute('aria-expanded'), 'false')
   assert.equal(worker.closest('[data-role]').dataset.role, 'worker')
-  const engines = await navigate('Claude Code', 'agent-engines')
-  assert.equal(engines.getAttribute('aria-expanded'), 'true')
-  await navigate('Codex', 'agent-engines')
+  const claude = await navigate('Claude Code', 'engine-claude-code')
+  assert.equal(claude.getAttribute('aria-expanded'), 'true')
+  assert.ok(document.querySelector('[data-engine-detail=claude-code]'))
+  await navigate('Codex', 'engine-codex')
+  assert.ok(document.querySelector('[data-engine-detail=codex]'))
+  assert.equal(document.querySelector('[data-engine-detail=claude-code]'), null)
   assert.equal(requests.filter(row => row.endpoint === 'worker-engine-status').length, 1)
   assert.ok(requests.every(row => row.endpoint !== 'settings-save'))
 })
@@ -254,6 +617,53 @@ test('the modal wraps focus and the backdrop shares the close button draft guard
   await clickLabel('Discard changes')
   assert.equal(closed, 1)
   assert.equal(roleDraft.dirty, false)
+}))
+
+test('settings keeps the workbench blocked until exit and ignores a cancelled close', async () => withShell(async ({ document, window, render, clickLabel, keyDown }) => {
+  window.matchMedia = () => ({ matches: false })
+  const animations = []
+  window.HTMLElement.prototype.animate = () => {
+    const animation = { cancel() { this.cancelled = true } }
+    animations.push(animation)
+    return animation
+  }
+  const leaveRequest = { current: null }
+  let closed = 0
+  const props = { sections: readySections(), leaveRequest, onClose: () => { closed++ } }
+  await render(props)
+  await clickLabel('Back to workbench')
+  const first = animations[0]
+  assert.ok(first, 'Closing uses a browser exit animation')
+  const finish = first.onfinish
+  assert.equal(closed, 0)
+  assert.ok(document.querySelector('.bt-superagent-settings[inert]'))
+  await keyDown(document.querySelector('.bt-settings-close'), 'Escape')
+  assert.equal(animations.length, 1)
+  await act(async () => leaveRequest.current('appearance'))
+  assert.ok(document.querySelector('.bt-superagent-settings:not([inert]) [data-section=appearance]'))
+  assert.equal(first.cancelled, true)
+  await act(async () => finish())
+  assert.equal(closed, 0)
+  await clickLabel('Back to workbench')
+  const complete = animations.at(-1).onfinish
+  await act(async () => complete())
+  await act(async () => complete())
+  assert.equal(closed, 1)
+}))
+
+test('unmounting settings cancels an exit without running its old close action', async () => withShell(async ({ window, render, clickLabel }) => {
+  window.matchMedia = () => ({ matches: false })
+  let animation
+  window.HTMLElement.prototype.animate = () => (animation = { cancel() { this.cancelled = true } })
+  let closed = 0
+  await render({ sections: readySections(), onClose: () => { closed++ } })
+  await clickLabel('Back to workbench')
+  assert.ok(animation)
+  const finish = animation.onfinish
+  await render({ open: false })
+  assert.equal(animation.cancelled, true)
+  await act(async () => finish())
+  assert.equal(closed, 0)
 }))
 
 test('a Traditional Chinese shortcut opens the translated entry and Back restores the launcher', async () => {
@@ -383,7 +793,7 @@ test('packed checks reach visible settings sections through the rail', async () 
     }, part, part === 'overview' ? '.bt-ov-page' : `[data-section="${part}"]`)
     assert.equal(document.querySelector(selector).closest('[hidden]'), null)
   }
-  assert.equal(SETTINGS_SECTIONS.length, 33)
+  assert.equal(SETTINGS_SECTIONS.length, 34)
   for (const { id } of SETTINGS_SECTIONS) await visit(id)
   assert.ok(clicks.some(button => button.matches('[data-group="advanced"]')))
   assert.equal(document.querySelector('.bt-settings-nav').hidden, false)

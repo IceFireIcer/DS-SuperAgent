@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { SectionCard, FieldRow, InlineNotice } from './product-settings-components.js'
 import { t } from './i18n.js'
+import { roleName } from './roles.js'
 
 export const KeyIcon = () => h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
   strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
@@ -24,7 +25,8 @@ function CredentialCard({ request, resource, decide, busy }) {
   return h('article', { className: 'bt-q bt-secret', 'aria-label': t('Credential request') },
     h('div', { className: 'bt-q-head' }, h(KeyIcon), h('div', { className: 'bt-q-text' },
       h('p', { className: 'bt-q-title' }, t('Allow this work to use {name}?', { name: resource?.label ?? t('Credential resource') })),
-      h('p', { className: 'bt-q-detail' }, [request.scope.workItemId, request.scope.environmentId, t(request.purpose)].filter(Boolean).join(' · ')))),
+      h('p', { className: 'bt-q-detail' }, [roleName(request.scope.role), request.scope.workItemId, request.scope.environmentId,
+        request.scope.sourceInstanceId, t(request.purpose), !resource && t('Unavailable resource')].filter(Boolean).join(' · ')))),
     h('div', { className: 'bt-q-foot' },
       h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: () => decide(request, resource, false) }, t('Cancel')),
       h('button', { type: 'button', className: 'bt-q-submit', disabled: busy || resource?.status !== 'active',
@@ -34,6 +36,8 @@ function CredentialCard({ request, resource, decide, busy }) {
 export function ChatSecrets({ binding, call, settings = false }) {
   const instanceId = binding?.instanceId
   const [items, setItems] = useState([])
+  const [readState, setReadState] = useState('loading')
+  const [refresh, setRefresh] = useState(0)
   const [resources, setResources] = useState(new Map())
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -60,14 +64,19 @@ export function ChatSecrets({ binding, call, settings = false }) {
         const visible = pending.slice(0, 25)
         const entries = await Promise.all([...new Set(visible.map(item => item.resourceId))].map(async resourceId =>
           [resourceId, await call('resource-read', { instanceId, resourceId }).catch(() => null)]))
-        if (live && request === revision.current) { setItems(visible); setResources(new Map(entries)) }
-      } catch (failure) {
-        if (live && settings && request === revision.current) setError(failure.message)
+        if (live && request === revision.current) {
+          setItems(visible); setResources(new Map(entries))
+          setReadState(after || pending.length > visible.length || entries.some(([, item]) => !item) ? 'partial' : 'ready')
+        }
+      } catch {
+        if (live && request === revision.current) {
+          setItems([]); setResources(new Map()); setReadState('failed')
+        }
       } finally { if (live) timer = setTimeout(load, 4000) }
     }
     void load()
     return () => { live = false; clearTimeout(timer) }
-  }, [call, instanceId, settings])
+  }, [call, instanceId, settings, refresh])
 
   const run = async action => {
     if (running.current) return
@@ -94,14 +103,18 @@ export function ChatSecrets({ binding, call, settings = false }) {
   })
   if (!settings && !items.length && !error) return null
   return h('div', { className: 'bt-ps-content' },
+    error ? h(InlineNotice, { tone: 'danger' }, t(error)) : null,
+    settings && readState === 'loading' && h('p', { role: 'status' }, t('Loading…')),
+    settings && ['partial', 'failed'].includes(readState) && h(InlineNotice, { tone: readState === 'failed' ? 'danger' : 'warn',
+      action: h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: () => setRefresh(value => value + 1) }, t('Retry')) },
+    t(readState === 'failed' ? 'Could not load this setting.' : 'Some credential requests are unavailable.')),
+    settings && readState === 'ready' && !items.length ? h('p', { role: 'status' }, t('No pending credential requests.')) : null,
+    items.map(request => h(CredentialCard, { key: request.id, request, resource: resources.get(request.resourceId), decide, busy })),
     settings ? h(SectionCard, { title: t('Add credential') },
       h(FieldRow, { label: t('Name'), control: h('input', { className: 'bt-bs-input', value: label, maxLength: 128,
         onChange: event => setLabel(event.target.value) }) }),
       h(FieldRow, { label: t('Value'), control: h(MaskedInput, { label: t('Paste or type the key'), value, onChange: setValue, disabled: busy, onEnter: save }) }),
-      h(FieldRow, { label: t('Actions'), control: h('button', { type: 'button', disabled: busy || !value.trim() || !label.trim(), className: 'bt-soft', onClick: save }, t('Save')) })) : null,
-    error ? h(InlineNotice, { tone: 'danger' }, t(error)) : null,
-    settings && !items.length ? h('p', { role: 'status' }, t('No pending credential requests.')) : null,
-    items.map(request => h(CredentialCard, { key: request.id, request, resource: resources.get(request.resourceId), decide, busy })))
+      h(FieldRow, { label: t('Actions'), control: h('button', { type: 'button', disabled: busy || !value.trim() || !label.trim(), className: 'bt-soft', onClick: save }, t('Save')) })) : null)
 }
 
 export const CHAT_SECRET_CSS = `.bt-secret-input{min-width:0;width:100%;font:inherit;color:var(--bt-ink);background:var(--bt-card);border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);padding:8px 12px}.bt-secret-input[data-masked]{-webkit-text-security:disc}`

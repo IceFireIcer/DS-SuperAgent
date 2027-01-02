@@ -70,7 +70,7 @@ function FeedbackForm({ instanceId, identity, call, onNavigate, remote, app }) {
   }
   useEffect(() => {
     const controller = new window.AbortController()
-    const desktop = typeof app?.diagnostics === 'function'
+    const desktop = !remote && typeof app?.diagnostics === 'function'
     setSummary(null)
     clearCopy()
     void Promise.allSettled([
@@ -105,7 +105,7 @@ function FeedbackForm({ instanceId, identity, call, onNavigate, remote, app }) {
         maxLength: 4000, value: description, onChange: event => { clearCopy(); setDescription(event.target.value) } }) }),
       h(FieldRow, { label: t('GitHub issue'), hint: t('The issue opens blank. Paste only what you want to share.'),
         control: h('div', { className: 'bt-ps-actions' },
-          h('button', { type: 'button', className: 'bt-soft', disabled: !description.trim(),
+          h('button', { type: 'button', className: 'bt-soft bt-send', disabled: !description.trim(),
             onClick: () => void copy(description, 'Feedback draft', 'Feedback draft copied.') }, t('Copy draft')),
           h('a', { href: issueLink, target: '_blank', rel: 'noopener noreferrer' }, t('Report on GitHub'))) })),
     h(SectionCard, { title: t('Diagnostics') },
@@ -113,7 +113,12 @@ function FeedbackForm({ instanceId, identity, call, onNavigate, remote, app }) {
       summary?.hostUnavailable ? h(InlineNotice, { tone: 'warn' }, t('Host diagnostics are unavailable.')) : null,
       summary?.desktopState === 'absent' ? h(InlineNotice, { tone: 'neutral' }, t('Desktop diagnostics are available in the desktop app.')) : null,
       summary?.desktopState === 'error' ? h(InlineNotice, { tone: 'warn' }, t('Desktop diagnostics could not be loaded.')) : null,
-      text ? h('details', null, h('summary', null, t('Review diagnostic summary')),
+      text ? h('details', { onKeyDown: event => {
+        if (!event.currentTarget.open || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+        event.preventDefault(); event.stopPropagation()
+        event.currentTarget.open = false
+        event.currentTarget.querySelector('summary').focus()
+      } }, h('summary', null, t('Review diagnostic summary')),
         h(DetailList, { items: [
           { label: t('Plugin version'), value: summary.report.pluginVersion },
           ...(summary.report.appVersion ? [{ label: t('Installed version'), value: summary.report.appVersion }] : []),

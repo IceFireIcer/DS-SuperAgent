@@ -40,6 +40,7 @@ test('the signed-in account leads the collapsed list even with a missing officia
   const rows = [...page.querySelectorAll('button[aria-expanded]')]
   assert.match(rows[0].textContent, /DeepSeek Account.*2 models/u)
   assert.match(rows[1].textContent, /DeepSeek API.*Not configured/u)
+  assert.ok(rows[2].textContent.includes('Main · family/reply'))
   assert.ok(rows.every(row => row.getAttribute('aria-expanded') === 'false'))
   assert.doesNotMatch(page.textContent, /deepseek-official|deepseek-account|A model is available|Needs an API key|Check the provider API key|https:/u)
   assert.ok(!rows[1].querySelector('[data-error]'))

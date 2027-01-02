@@ -4,6 +4,7 @@ import { hostText, t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
 import { useSettingsEdit } from './settings-edits.js'
 import { roleName } from './roles.js'
+import { McpActivity } from './mcp-activity.js'
 
 export function McpResourceField({ instanceId, call, resourceId, disabled, onChange, onResolved, autoFocus }) {
   const [resources, setResources] = useState(null)
@@ -51,7 +52,7 @@ export function ProductMcpSettings(props) {
   return props.readOnly ? null : h(HostMcpTool, { ...props, key: props.binding.instanceId })
 }
 
-function HostMcpTool({ binding, call, onConfigured, onEditing, onBusy }) {
+function HostMcpTool({ binding, call, onConfigured, onEditing, onBusy, onOpenWork }) {
   const instanceId = binding.instanceId
   const [status, setStatus] = useState(null)
   const [resourceId, setResourceId] = useState(null)
@@ -179,7 +180,7 @@ function HostMcpTool({ binding, call, onConfigured, onEditing, onBusy }) {
       control: h(Fragment, null,
         h(StatusChip, { tone: status.approved ? 'success' : 'neutral' }, t(status.approved ? 'Approved' : 'Needs approval')),
         h('span', { role: 'status' }, `${t('MCP state')}: ${t(status.state)} · v${status.revision}`),
-        editing ? null : h('button', { ref: edit, className: 'bt-soft', type: 'button', disabled: locked,
+        editing ? null : h('button', { ref: edit, 'data-host-mcp-edit': '', className: 'bt-soft', type: 'button', disabled: locked,
           'aria-label': t('Edit {name}', { name }), onClick: () => {
             setResourceId(status.resourceId); setNotice(null); setError(null); onEditing?.(true)
           } }, t('Edit'))) }),
@@ -198,5 +199,6 @@ function HostMcpTool({ binding, call, onConfigured, onEditing, onBusy }) {
         h('button', { type: 'button', className: 'bt-soft', disabled: locked || !status.connected && !canConnect,
           onClick: () => void execute(status.connected ? 'mcp-disconnect' : 'mcp-connect') }, t(status.connected ? 'Disconnect' : 'Connect')),
         h('button', { type: 'button', className: 'bt-soft', disabled: locked || !canConnect,
-          onClick: () => void execute('mcp-retry') }, t('Try again'))))
+          onClick: () => void execute('mcp-retry') }, t('Try again'))),
+    !editing && onOpenWork ? h(McpActivity, { key: status.revision, host: true, instanceId, call, onOpenWork }) : null)
 }

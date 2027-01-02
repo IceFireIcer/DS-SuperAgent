@@ -26,7 +26,8 @@ export function ConnectorPage({ component, localOnly, ...props }) {
   const readOnly = Boolean(remote || props.readOnly || binding?.readOnly)
   if (!binding?.instanceId || readOnly && localOnly) return h('p', { role: 'status' }, t('Open these settings on the Host to continue.'))
   const key = JSON.stringify([binding.instanceId, binding.clientId, binding.conversationId, remote, readOnly,
-    props.initialSection, props.platform, props.scopeKey ?? props.scope])
+    props.initialSection, props.platform, props.initialService, props.initialProvider, props.initialAccount, props.addCustom,
+    props.scopeKey ?? props.scope])
   return h(AuthorizedPage, { ...props, key, component, localOnly, readOnly, instanceId: binding.instanceId })
 }
 
@@ -124,6 +125,14 @@ export function takeSecret(field) {
 export const CONNECTOR_SETTINGS_CSS = `
 ${CHANNEL_RECEIPTS_CSS}
 .bt-connector-page{min-width:0;max-width:100%;overflow-wrap:anywhere;color:var(--bt-ink)}
+.bt-extension-list>.bt-ps-actions{flex-wrap:wrap}
+.bt-extension-list .bt-app-search{min-width:160px;flex:1 1 200px}
+.bt-extension-list .bt-extension-row{width:100%;text-align:start;cursor:pointer;border:0;background:transparent;color:inherit;font:inherit;gap:12px}
+.bt-extension-row:not(:disabled):is(:hover,[aria-pressed=true]){background:var(--bt-hover)}
+.bt-extension-row:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
+.bt-extension-row .bt-set-copy,.bt-extension-list h3{min-width:0;overflow-wrap:anywhere}
+.bt-extension-row .bt-set-copy{flex:1}
+.bt-extension-row>svg{width:16px;height:16px;color:var(--bt-ink-2);flex:none}
 .bt-connector-page :is(.bt-ps-actions,.bt-product-resource-row){flex-wrap:wrap;row-gap:6px}
 .bt-connector-page :is(select,input,textarea,img,.bt-soft){max-width:100%;box-sizing:border-box}
 .bt-connector-page .bt-soft{height:auto;min-height:32px;white-space:normal}

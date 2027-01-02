@@ -199,7 +199,7 @@ export function DeviceInventory({ call, instanceId, targets }) {
   const environments = workspaceEnvironments(targets, snapshot?.environments ?? [])
   return h(SectionCard, { title: t('Devices and Environments') },
     snapshot?.failed ? h(InlineNotice, { tone: 'warn' }, t('Could not read device permissions and capabilities.')) : null,
-    h(DeviceGroups, { environments }),
+    snapshot && !snapshot.failed ? h(DeviceGroups, { environments }) : null,
     !snapshot ? h(InlineNotice, { tone: 'neutral' }, t('Loading…')) : null,
     h('div', { className: 'bt-ps-actions bt-device-actions' },
       snapshot && !snapshot.failed && !environments.length ? h('span', { className: 'bt-ps-description' }, t('No execution environments.')) : null,
@@ -213,7 +213,8 @@ export function DeviceSettings(props) {
   return h(Fragment, null,
     h(HostConnectionSummary, { instanceId, connection, runtime, openConnection }),
     instanceId && call && canReadDevices(connection, instanceId) ? h(DeviceInventory, {
-      key: deviceScopeKey(props), call, instanceId, targets }) : null)
+      key: deviceScopeKey(props), call, instanceId, targets })
+      : connection?.connected ? h(InlineNotice, { tone: 'warn' }, t('Access denied.')) : null)
 }
 
 const styles = `

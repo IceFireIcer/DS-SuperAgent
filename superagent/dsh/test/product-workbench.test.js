@@ -81,6 +81,37 @@ test('the island opens Dashboard and clears pending work and health indicators o
   }
 })
 
+test('the Work inbox checks question and assignment identity and returns to the original Main question', async context => {
+  const control = { ticketId: 'ticket', workItemId: 'item', ticketVersion: 1, permissions: { canAnswer: true },
+    assignment: { id: 'assignment', generation: 'one', sessionId: 'worker', state: 'ended' },
+    attention: { id: 'question', version: 1, status: 'waiting', question: 'Keep this file?', read: false } }
+  const item = { id: 'question:question', revision: 'v1', kind: 'question', title: 'Keep this file?', goal: 'Build', question: control,
+    work: { instanceId: 'fixture', conversationId: 'main', mainId: 'main', workBriefId: 'brief', workItemId: 'item',
+      ticketId: 'ticket', generation: 'one', directionVersion: 1 } }
+  const other = { ...item, id: 'question:other', work: { ...item.work, conversationId: 'other' } }
+  const approval = { ...item, id: 'approval:publish', kind: 'approval', approvalId: 'publish', operation: { action: 'Publish' } }
+  const result = { ...item, id: 'review:report:v1', kind: 'review', reportId: 'report', resultVersion: 'v1' }
+  let visible = [item, item, approval, result, other, { ...item, id: 'question:invalid', incomplete: true }]
+  const { act, click, document, fill, requests, window } = await mountProduct(context, { responses: {
+    history: () => ({ mainSessionId: 'main-fixture', messages: [], works: [{ brief: { id: 'brief', workItemId: 'item', goal: 'Build' },
+      receipt: { status: 'accepted', ticketId: 'ticket' }, status: 'waiting', control }], health: { state: 'ready' } }),
+    'decision-center': () => ({ instanceId: 'fixture', items: visible }),
+  } })
+  await fill(document.querySelector('#main-message'), 'unsent')
+  const badge = () => document.querySelector('[data-pending-work]')
+  const rows = () => [...document.querySelectorAll('[data-work-inbox] button')]
+  assert.equal(badge().textContent, '3')
+  await click(badge())
+  visible = [item]
+  await click(rows()[1])
+  assert.equal(badge().textContent, '1')
+  await click(rows()[0])
+  await act(async () => new Promise(resolve => window.requestAnimationFrame(resolve)))
+  assert.equal(document.activeElement, document.querySelector('[data-main-question=question] .bt-question-header'))
+  assert.equal(document.querySelector('#main-message').value, 'unsent')
+  assert.equal(requests.some(({ endpoint }) => ['work-answer', 'operation-approval-decide', 'work-stop', 'work-retry'].includes(endpoint)), false)
+})
+
 test('the island retains the Activity pin across pages and closes just the keyboard menu', async context => {
   const { click, document, key, act, window } = await mountProduct(context)
   const activity = () => page(document, 'activity')

@@ -86,7 +86,7 @@ test('memory side query selects a role, searches, and reads bounded pages throug
     if (endpoint === 'memory-access-read') return { revision: 0, enabled: true }
     if (endpoint === 'memory-side-query') {
       if (payload.query === 'stale') return new Promise(resolve => { resolvePendingSideQuery = resolve })
-      return [{ id: 'fictional-memory', scope: { kind: 'work', workItemId: 'item-a' }, snippet: 'fictional note' }]
+      return [{ id: 'fictional-memory', scope: { kind: 'work', workItemId: 'item-a' }, snippet: 'fictional note token=sample-private' }]
     }
     if (endpoint === 'memory-side-read') return payload.after
       ? { id: payload.id, text: ' end', pagination: { truncated: false } }
@@ -111,6 +111,7 @@ test('memory side query selects a role, searches, and reads bounded pages throug
     await select('Work', 'item-a', dialog)
     await change('Side query', 'fictional')
     await click('Search')
+    assert.equal(dialog.querySelector('.bt-mem-entry-text').textContent, 'fictional note token=[redacted]')
     assert.deepEqual(JSON.parse(JSON.stringify(calls.find(([endpoint]) => endpoint === 'memory-side-query')?.[1])),
       { instanceId: 'fictional-instance', target: { kind: 'work', workItemId: 'item-a' }, query: 'fictional' })
     await click('View full detail')
@@ -183,7 +184,7 @@ test('memory settings show source evidence, review proposals and edit only the c
     if (endpoint === 'memory-forget') { entry = null; return { status: 'forgotten' } }
     throw new Error(`Unexpected endpoint: ${endpoint}`)
   }
-  await withMemorySettings(call, async ({ doc, click, change, render }) => {
+  await withMemorySettings(call, async ({ doc, click, change, render, React: { act } }) => {
     const retrieval = [...doc.querySelectorAll('details')].find(item => item.textContent.includes(retrievalDescription))
     assert.ok(retrieval, 'review retrieval scope and context cost on demand')
     assert.equal(retrieval.open, false)
@@ -194,9 +195,35 @@ test('memory settings show source evidence, review proposals and edit only the c
       [['review', true], ['reject', false]])
     await click('View full detail')
     const detail = () => doc.querySelector('.bt-product-memory-detail')
+    assert.equal(doc.activeElement, detail())
+    let outerKeys = 0
+    doc.body.addEventListener('keydown', () => { outerKeys++ })
+    const escape = () => doc.activeElement.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await act(async () => escape())
+    assert.equal(detail(), null)
+    assert.equal(doc.activeElement.textContent, 'View full detail')
+    assert.equal(outerKeys, 0)
+    await click('View full detail')
     for (const label of ['Verified', 'Checked report', 'approved-learning', 'brief-release', 'other', 'fact-route']) {
       assert.ok(detail().textContent.includes(label), label)
     }
+    const mainReader = [...detail().querySelectorAll('input[type=checkbox]')]
+      .find(input => input.parentElement.textContent === 'Main')
+    assert.equal(mainReader.checked, false)
+    await act(async () => { mainReader.focus(); mainReader.click() })
+    assert.equal(mainReader.checked, true)
+    await act(async () => escape())
+    assert.equal(mainReader.checked, false)
+    assert.equal(doc.activeElement, mainReader)
+    assert.ok(detail())
+    assert.equal(outerKeys, 0)
+    const savedReader = [...detail().querySelectorAll('input[type=checkbox]')]
+      .find(input => input.parentElement.textContent.includes('other'))
+    await act(async () => { savedReader.focus(); savedReader.click() })
+    assert.equal(savedReader.checked, false)
+    await act(async () => escape())
+    assert.equal(savedReader.checked, true)
+    assert.equal(doc.activeElement, savedReader)
     await click('View evidence')
     assert.match(detail().textContent, /Route tests passed/u)
     assert.deepEqual(calls.find(([name]) => name === 'project-index-read')[1], { instanceId: 'fictional-instance',
@@ -207,6 +234,13 @@ test('memory settings show source evidence, review proposals and edit only the c
     assert.deepEqual(shares.map(value => [value.expectedRevision, value.main, value.conversationIds, value.workItemIds]),
       [[1, false, ['other'], ['item-a']], [2, false, [], []]])
     assert.doesNotMatch(detail().textContent, /Route tests passed/u)
+    await click('Correct memory')
+    assert.equal(doc.activeElement.getAttribute('aria-label'), 'Corrected memory')
+    await act(async () => escape())
+    assert.ok(detail())
+    assert.equal(doc.querySelector('[aria-label="Corrected memory"]'), null)
+    assert.equal(doc.activeElement.textContent, 'Correct memory')
+    assert.equal(outerKeys, 0)
     await click('Correct memory')
     await change('Corrected memory', 'Replacement fact')
     await change('Correction reason', 'Manual review')
@@ -479,7 +513,7 @@ test('a lost save reply retains its command identity and the current conversatio
     if (endpoint === 'memory-save') {
       writes.push(JSON.parse(JSON.stringify(payload)))
       saved ??= { id: 'saved-once', scope: payload.scope, text: payload.text, revision: 1, createdAt: 1, updatedAt: 1 }
-      if (writes.length === 1) throw Object.assign(new Error('Fixture reply lost'), { code: 'NETWORK' })
+      if (writes.length === 1) throw Object.assign(new Error('Fixture reply lost · Bearer sample-private'), { code: 'NETWORK' })
       return { id: saved.id, status: 'saved', revision: 1 }
     }
     throw new Error(`Unexpected endpoint: ${endpoint}`)
@@ -490,6 +524,7 @@ test('a lost save reply retains its command identity and the current conversatio
     assert.equal(edits.size, 1)
     await click('Save')
     assert.match(doc.body.textContent, /Fixture reply lost/u)
+    assert.doesNotMatch(doc.body.textContent, /sample-private/u)
     assert.equal(doc.querySelector('[aria-label="Memory text"]').value, 'Fixture lasting note')
     await click('Save')
     assert.equal(writes.length, 2)

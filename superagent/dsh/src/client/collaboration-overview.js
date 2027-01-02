@@ -1,6 +1,7 @@
 import { createElement as h, useId, useLayoutEffect, useRef, useState } from 'react'
 import { COLLABORATION_OVERVIEW_CSS as overviewStyles } from './collaboration-overview-styles.js'
 import { ChatsIcon, CheckIcon, ChevronRightIcon, ClockIcon, GaugeIcon, InfoIcon } from './icons.js'
+import { workStatusCopy } from './work-feedback.js'
 import { dateLocale, t } from './i18n.js'
 import { activityAccessError, ReturnSummary, RETURN_SUMMARY_CSS } from './return-summary.js'
 import { roleName } from './roles.js'
@@ -14,6 +15,40 @@ const headings = {
 }
 const sectionIcons = { decisions: ChatsIcon, review: CheckIcon, blocked: InfoIcon, active: GaugeIcon, preparations: ClockIcon }
 const scopes = { project: 'Current project', conversation: 'Current conversation', all: 'All projects' }
+const workerGroups = { decision: 'Needs your decision', review: 'Ready for acceptance', running: 'Running work',
+  queued: 'Queued', internal: 'Internal wait', ended: 'Ended', unknown: 'Status unconfirmed' }
+const workerReasons = { 'worker-background': 'Waiting for background work', 'environment-waiting': 'Waiting for an execution environment',
+  'setup-pending': 'Preparing', 'recovery-pending': 'Waiting for recovery', 'handoff-pending': 'Handoff requested' }
+
+function workerStatus(row) {
+  if (row.group === 'internal' && Object.hasOwn(workerReasons, row.reason)) return t(workerReasons[row.reason])
+  if (row.group === 'internal' && row.status === 'paused') return t('Paused')
+  if (row.group === 'ended' && ['stopped', 'failed'].includes(row.status)) return workStatusCopy(row.status)
+  return t(workerGroups[row.group])
+}
+
+function validWorkers(workers, binding) {
+  return workers?.counts && Array.isArray(workers.items) && workers.items.every(({ id, work, group }) =>
+    id && id === work?.workItemId && work.ticketId && work.instanceId === binding.instanceId
+    && work.conversationId === (binding.conversationId ?? 'main') && work.mainId === binding.mainId
+    && Object.hasOwn(workerGroups, group))
+}
+
+function WorkerSummary({ workers, binding, onOpen, loading, failed, onMore }) {
+  const entries = Object.entries(workerGroups)
+  return h('section', { className: 'bt-collab-workers', 'aria-label': t('Current conversation Workers'), 'data-worker-summary': '', 'aria-busy': loading },
+    h('h2', null, t('Current conversation Workers')),
+    !validWorkers(workers, binding) ? h('p', { role: 'status' }, t('Worker summary unavailable.')) : h('div', null,
+      h('p', { className: 'bt-collab-worker-counts' }, entries.filter(([key]) => workers.counts[key] > 0)
+        .map(([key, label]) => h('span', { key }, t(label), ' · ', workers.counts[key]))),
+      workers.items.length ? h('ul', null, workers.items.map(row => h('li', { key: row.id },
+        h('button', { type: 'button', className: 'bt-soft', 'data-open-work': row.work.workItemId, disabled: loading || failed,
+          onClick: event => onOpen({ ...row.work, instanceId: binding.instanceId, kind: row.result ? 'result' : 'work',
+            ...(row.result ? { reportId: row.result.reportId, resultVersion: row.result.resultVersion } : {}) }, event.currentTarget) },
+        h('strong', { title: row.title }, row.title), h('span', null, workerStatus(row))))))
+        : h('p', null, t('No active work')),
+      workers.cursor && h('button', { type: 'button', className: 'bt-soft', disabled: loading || failed, onClick: onMore }, t('More workers'))))
+}
 
 export function collaborationLanding({ reason, target, summary }) {
   if (target) return { route: 'target', target }
@@ -153,7 +188,13 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
         || response.scope !== requested && !(requested === 'project' && !response.hasProject && response.scope === 'conversation')) {
         throw new Error('Invalid collaboration scope')
       }
-      if (section) {
+      if (section?.id === 'workers') {
+        if (!validWorkers(response.workers, binding) || response.scope !== 'conversation') throw new Error('Invalid worker page')
+        const items = new Map(summary.workers.items.map(item => [item.id, item]))
+        for (const item of response.workers.items) items.set(item.id, item)
+        restore.current = { worker: response.workers.items[0]?.work.workItemId }
+        setSummary({ ...summary, workers: { ...response.workers, items: [...items.values()] } })
+      } else if (section) {
         const page = response.sections.find(value => value.id === section.id)
         if (!page || response.scope !== summary.scope || response.projectId !== summary.projectId) throw new Error('Invalid collaboration page')
         const merged = appendSection(section, page)
@@ -207,9 +248,11 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
     }
     if (refreshPending.current && !loading) foreground()
     owner.defaultView?.addEventListener('focus', foreground)
+    owner.defaultView?.addEventListener('online', foreground)
     owner.addEventListener('visibilitychange', foreground)
     return () => {
       owner.defaultView?.removeEventListener('focus', foreground)
+      owner.defaultView?.removeEventListener('online', foreground)
       owner.removeEventListener('visibilitychange', foreground)
     }
   }, [refreshKey, loading, scope, call])
@@ -217,6 +260,13 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
     const pending = restore.current
     restore.current = null
     if (!pending || !summary) return
+    if (pending.worker) {
+      const target = [...list.current.querySelectorAll('[data-worker-summary] [data-open-work]')]
+        .find(node => node.dataset.openWork === pending.worker)
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView?.({ block: 'nearest' })
+      return
+    }
     const active = list.current.ownerDocument.activeElement
     if (active !== list.current.ownerDocument.body && active?.dataset?.collabMore !== pending.trigger) return
     const row = [...list.current.querySelectorAll('[data-collab-item]')].find(node => node.dataset.collabItem === pending.id)
@@ -244,6 +294,8 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
     h(activity ? ReturnSummary : 'div', activity ? {
       key: JSON.stringify([scope, summary.projectId]), summary, call, onOpen, onRevoked: clearAccess, list, loading, refresh, updates,
     } : { className: 'bt-collab-list', ref: list, 'aria-busy': loading },
+      summary && scope === 'conversation' && h(WorkerSummary, { workers: summary.workers, binding, onOpen, loading,
+        failed: Boolean(failure || updates), onMore: () => void load(scope, { id: 'workers', cursor: summary.workers.cursor }) }),
       summary?.sections.length === 0 && h('p', { className: 'bt-empty' }, t('No pending work in this scope.')),
       summary?.sections.length > 0 && h('div', { className: 'bt-collab-groups' }, summary.sections.map(section =>
         h('section', { key: section.id, 'data-collab-section': section.id, 'aria-label': t(headings[section.id]) },

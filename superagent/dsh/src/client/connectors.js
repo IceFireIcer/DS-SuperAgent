@@ -473,7 +473,7 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
     if (connector.auth?.kind === 'oauth') return connector.auth.client?.id || !connector.auth.token ? signIn() : setForm('token')
     return undefined
   }
-  const button = (label, onClick) => h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: () => { if (!readOnly) onClick() } }, label)
+  const button = (label, onClick) => h('button', { key: label, type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: () => { if (!readOnly) onClick() } }, label)
   let actionsNode = null
   if (pending || form || connector.state === 'needs-client') actionsNode = null
   else if (installingCli) actionsNode = button(t('Cancel'), () => void run(actions.connectorCancel(connector.id)))

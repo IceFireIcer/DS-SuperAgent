@@ -96,9 +96,11 @@ test('product settings save scoped rules and review and stop a prepared result',
       const githubRule = calls.filter(([endpoint]) => endpoint === 'proactive-save').at(-1)[1].rules[0]
       assert.deepEqual(githubRule.match.sourceInstanceIds, ['github:acme/repo'])
       assert.deepEqual(Array.from(githubRule.match.actorKinds), ['ci'])
+      assert.match(document.querySelector('.bt-product-preparations').textContent, /GitHub acme.*CI events/u)
       const toggle = document.querySelector('[role="switch"]')
       await click(toggle)
       assert.equal(calls.find(([endpoint]) => endpoint === 'proactive-pause')[1].paused, true)
+      assert.match(document.querySelector('.bt-product-preparations').textContent, /Paused · Prepare/u)
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Review'))
       assert.match(document.body.textContent, /Verified source event/u)
       assert.match(document.body.textContent, /ticket-one/u)

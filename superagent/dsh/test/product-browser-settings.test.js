@@ -229,6 +229,14 @@ test('product browser settings manage isolated resources, work grants and unknow
       const latest = dom.window.document.querySelector('.bt-product-browser-resource')
       assert.match(latest.textContent, /In use · Project/u)
       assert.doesNotMatch(latest.textContent, /Available|v9/u)
+      await click(latest.querySelector('button').textContent)
+      assert.ok(dom.window.document.querySelector('.bt-product-resource-selected'))
+      await React.act(async () => root.render(React.createElement(ProductBrowserSettings, {
+        ...props, works: [], call: async () => { throw new Error('private diagnostic') },
+      })))
+      assert.match(dom.window.document.body.textContent, /Could not load this setting/u)
+      assert.doesNotMatch(dom.window.document.body.textContent, /private diagnostic/u)
+      assert.equal(dom.window.document.querySelector('.bt-product-resource-selected'), null)
       await React.act(async () => root.unmount())
       root = createRoot(dom.window.document.querySelector('#root'))
       dom.window.sessionStorage.clear()

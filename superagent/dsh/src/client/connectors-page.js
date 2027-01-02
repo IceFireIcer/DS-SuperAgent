@@ -115,15 +115,18 @@ function AppTile({ app, actions, onOpen, readOnly = false }) {
     signIn ? h(SignInPanel, { connector: app, actions, run }) : null)
 }
 
+export function catalogEntries(catalog) {
+  // The service dispatcher addresses the first matching ID, never a display name.
+  const entries = new Map()
+  for (const entry of catalog) if (!entries.has(entry.id)) entries.set(entry.id, entry)
+  return [...entries.values()]
+}
+
 function catalogGroups(catalog) {
   const attention = []
   const connected = []
   const available = []
-  const seen = new Set()
-  for (const entry of catalog) {
-    // The service dispatcher addresses the first matching ID, never a display name.
-    if (seen.has(entry.id)) continue
-    seen.add(entry.id)
+  for (const entry of catalogEntries(catalog)) {
     const app = entry.id === 'mail' ? { ...entry, name: t('Mailbox'), category: 'work' }
       : entry.id === 'amap' ? { ...entry, name: t('Amap') } : entry
     if (app.pending || ['error', 'needs-client', 'needs-sign-in', 'connecting'].includes(app.state)) attention.push(app)
@@ -163,10 +166,10 @@ function ConnectedSummary({ apps, count, onClick }) {
     h('span', null, t('{count} connected', { count })), h(ChevronRightIcon))
 }
 
-export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
+export function ConnectorsPage({ catalog, actions, readOnly, detail, initialService, addCustom, onBack }) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
-  const [view, setView] = useState(null)
+  const [view, setView] = useState(() => initialService ? { app: initialService } : addCustom && !readOnly ? 'custom' : null)
   const [editing, setEditing] = useState(false)
   const [error, setError] = useState(null)
   const rootRef = useRef(null)
@@ -203,6 +206,7 @@ export function ConnectorsPage({ catalog, actions, readOnly, detail }) {
   const apps = [...attention, ...connected, ...available]
   const open = (id, initialError = null) => enterView({ app: id, ...(typeof initialError === 'string' && initialError !== '' ? { initialError } : {}) })
   const back = () => {
+    if (onBack) return onBack()
     scrollIntent.current = { kind: 'restore', top: savedScroll.current }
     savedScroll.current = null
     setView(null)

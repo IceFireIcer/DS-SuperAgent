@@ -3,7 +3,7 @@ import { ClockIcon, PlusIcon, TrashIcon } from './icons.js'
 import { Segmented } from './motion.js'
 import { SwitchRow } from './product-card.js'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
-import { t } from './i18n.js'
+import { dateLocale, t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
 import { roleName } from './roles.js'
 import { timingText } from './schedule-timing.js'
@@ -20,18 +20,30 @@ const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const kinds = [['at', 'Once'], ['daily', 'Every day'], ['weekly', 'Every week'], ['every', 'Repeat']]
 function whenText(rule) {
   const when = rule.when
-  return timingText({ kind: when.kind, scheduledAt: new Date(when.at ?? rule.nextAt ?? rule.createdAt).toISOString(),
-    everySeconds: when.minutes * 60, time: when.time, timeZone: rule.timezone, weekdays: when.weekdays })
+  if (when.kind === 'at') return t('Once')
+  return timingText({ kind: when.kind, everySeconds: when.minutes * 60, time: when.time, weekdays: when.weekdays })
 }
 
-function occurrenceText(occurrence) {
+function ScheduleTime({ at, zone, next = false }) {
+  const value = new Date(at)
+  if (!Number.isFinite(at) || !Number.isFinite(value.getTime())) return t('Unavailable')
+  let time
+  try {
+    time = value.toLocaleString(dateLocale(), { timeZone: zone }) + ' · ' + (zone || localZone())
+  } catch {
+    time = value.toLocaleString(dateLocale(), { timeZone: 'UTC' }) + ' · UTC'
+  }
+  return h('time', { dateTime: value.toISOString() }, next ? t('Next: {time}', { time }) : time)
+}
+
+function occurrenceText(occurrence, zone) {
   const state = { delegated: 'Delegated to Main', accepted: 'Accepted by work', pending: 'Pending delivery',
-    blocked: 'Blocked', cancelled: 'Cancelled', missed: 'Missed', failed: 'Delivery failed' }[occurrence.status] ?? occurrence.status
+    waiting: 'Waiting', blocked: 'Blocked', cancelled: 'Cancelled', missed: 'Missed', failed: 'Delivery failed' }[occurrence.status] ?? 'Unknown'
   const reason = { SCHEDULE_CANCELLED: 'This task was cancelled.', SCHEDULE_SOURCE_CLOSED: 'The schedule source is paused. Resume it to continue.',
     TICKET_STOPPED: 'This work is stopped. Resume it before scheduling more work.',
     SOURCE_NOT_AUTHORIZED: 'This schedule no longer has access to the work.',
     SOURCE_NOT_CURRENT: 'The source request is no longer current.' }[occurrence.reason] ?? 'This scheduled delivery could not complete. Check the work status.'
-  return `${new Date(occurrence.dueAt).toLocaleString()} · ${t(state)}${occurrence.reason ? ` · ${t(reason)}` : ''}`
+  return h(Fragment, null, h(ScheduleTime, { at: occurrence.dueAt, zone }), ' · ', t(state), occurrence.reason && ' · ' + t(reason))
 }
 function executionText(status) {
   const label = { stopped: 'Stopped work', 'waiting-human': 'Waiting for an answer', success: 'Work complete',
@@ -63,7 +75,7 @@ function ScheduleImpact({ impact, ticketIds = [], ruleId, workBriefId }) {
   return labels.size ? h('span', { className: 'bt-set-hint' }, [...labels].join(' · ')) : null
 }
 
-function occurrenceHistory(occurrences, visibleOccurrences, loadEarlier, onViewWork, impact) {
+function occurrenceHistory(occurrences, visibleOccurrences, loadEarlier, onViewWork, impact, zone) {
   if (!occurrences.length) return h('p', { className: 'bt-set-hint' }, t('No occurrences yet.'))
   const rows = visibleOccurrences.map(occurrence => {
     const tickets = occurrence.ticketIds?.map(ticketId => h('p', { key: ticketId, className: 'bt-set-hint' }, t('Ticket {id}', { id: ticketId })))
@@ -71,7 +83,7 @@ function occurrenceHistory(occurrences, visibleOccurrences, loadEarlier, onViewW
       ? occurrence.ticketIds.map(ticketId => h(AutomationWorkLink, { key: `view:${ticketId}`, ticketId, workBriefId: occurrence.workBriefId, onViewWork }))
       : h(AutomationWorkLink, { workBriefId: occurrence.workBriefId, onViewWork })
     return h('div', { key: occurrence.dueAt, className: 'bt-product-schedule-occurrence' },
-      h('p', { className: 'bt-task-prompt' }, occurrenceText(occurrence)),
+      h('p', { className: 'bt-task-prompt' }, occurrenceText(occurrence, zone)),
       occurrence.executionStatus ? h('p', { className: 'bt-task-prompt', role: 'status' }, executionText(occurrence.executionStatus)) : null,
       occurrence.workBriefId ? h('p', { className: 'bt-set-hint' }, t('Work brief {id}', { id: occurrence.workBriefId })) : null,
       h(ScheduleImpact, { impact, ticketIds: occurrence.ticketIds, workBriefId: occurrence.workBriefId }), tickets, workButtons)
@@ -83,7 +95,7 @@ function occurrenceHistory(occurrences, visibleOccurrences, loadEarlier, onViewW
     h('div', { className: 'bt-product-schedule-history-list' }, rows), loadEarlierButton)
 }
 
-export function ProductScheduleSettings({ binding, works = [], call, onViewWork, onNavigate, readOnly, taskMode = false }) {
+export function ProductScheduleSettings({ binding, works = [], call, onViewWork, onNavigate, readOnly, taskMode = false, followRevision }) {
   const family = taskMode ? 'scheduled-task' : 'schedule'
   const [rules, setRules] = useState(null)
   const [sourceEnabled, setSourceEnabled] = useState(null)
@@ -133,7 +145,7 @@ export function ProductScheduleSettings({ binding, works = [], call, onViewWork,
     void refresh()
     const timer = setInterval(() => { void refresh() }, 15_000)
     return () => { request.current++; clearInterval(timer) }
-  }, [binding.instanceId, family, call])
+  }, [binding.instanceId, family, call, followRevision])
   useEffect(() => {
     if (!confirming) return undefined
     const timer = setTimeout(() => setConfirming(null), 3_000)
@@ -190,13 +202,16 @@ export function ProductScheduleSettings({ binding, works = [], call, onViewWork,
     finally { setBusy(false) }
   }
 
+  const today = new Date()
   return h('section', { className: 'bt-ps-content bt-product-schedules', 'aria-label': t(taskMode ? 'Scheduled tasks' : 'Calendar') },
+    h('time', { className: 'bt-ps-description', dateTime: today.toISOString(), 'aria-current': 'date' },
+      t('Today'), ' · ', today.toLocaleDateString(dateLocale(), { dateStyle: 'full' }), ' · ', localZone()),
     h(SectionCard, null, h(SwitchRow, { label: t('Schedule source'),
       hint: sourceEnabled === false ? t('Scheduled tasks are paused; existing work continues.')
         : t('Changes apply to future deliveries from this source.'),
       on: sourceEnabled === true, disabled: readOnly || busy || sourceEnabled === null, onChange: value => { void setSource(value) } })),
     h('div', { className: 'bt-actions' }, !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon',
-      onClick: () => setAdding(value => !value) }, h(PlusIcon), t('New task')) : null,
+      disabled: busy, onClick: () => setAdding(value => !value) }, h(PlusIcon), t('New task')) : null,
     onNavigate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('execution-pauses') }, t('Execution pauses')) : null,
     onNavigate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('usage-budgets') }, t('Usage budgets')) : null),
     impact && (!impact.pauses || !impact.budgets || impact.pauses.truncated)
@@ -207,7 +222,7 @@ export function ProductScheduleSettings({ binding, works = [], call, onViewWork,
         options: [{ value: 'main', label: roleName('main') }, ...available.map(({ brief }) => ({
           value: brief.workItemId, label: brief.goal,
         }))] }) }),
-      h(FieldRow, { label: t('Name'), control: h('input', { className: 'bt-bs-input', value: title, maxLength: 120,
+      h(FieldRow, { label: t('Name'), control: h('input', { className: 'bt-bs-input', value: title, maxLength: 120, autoFocus: true,
         required: true, onChange: event => setTitle(event.target.value) }) }),
       h(FieldRow, { label: t('What to do'), layout: 'stack', control: h('textarea', { className: 'bt-bs-input bt-bs-area', value: text,
         maxLength: 32768, required: true, rows: 3, onChange: event => setText(event.target.value) }) }),
@@ -242,20 +257,23 @@ export function ProductScheduleSettings({ binding, works = [], call, onViewWork,
           const visibleCount = Math.min(occurrences.length, historyCounts[rule.ruleId] ?? 20)
           const visibleOccurrences = occurrences.slice(-visibleCount)
           const history = details[rule.ruleId] ? occurrenceHistory(occurrences, visibleOccurrences, () => setHistoryCounts(current => ({ ...current,
-            [rule.ruleId]: Math.min(occurrences.length, (current[rule.ruleId] ?? 20) + 20) })), onViewWork, impact)
+            [rule.ruleId]: Math.min(occurrences.length, (current[rule.ruleId] ?? 20) + 20) })), onViewWork, impact, rule.timezone)
             : h(InlineNotice, { tone: 'warn' }, t('Occurrence history unavailable.'))
           const work = available.find(item => item.brief.workItemId === rule.target.workItemId)
           const target = rule.target.kind === 'main' ? roleName('main') : rule.target.kind === 'proactive'
             ? t('Proactive preparation') : work?.brief.goal ?? rule.target.ticketId
           return h('div', { key: rule.ruleId, className: 'bt-set-row bt-task bt-product-schedule-row' },
             h(ClockIcon), h('span', { className: 'bt-set-copy' },
-              h('strong', { className: 'bt-task-title' }, rule.title),
-              h('span', { className: 'bt-set-hint' }, `${whenText(rule)} · ${rule.timezone} · ${target}`),
+              h('strong', { className: 'bt-task-title', tabIndex: -1, 'data-settings-target': 'follow-' + encodeURIComponent(rule.ruleId) }, rule.title),
+              h('span', { className: 'bt-set-hint' }, whenText(rule), ' · ', rule.timezone, ' · ', target),
+              rule.status !== 'active' && rule.when.kind === 'at' ? h(ScheduleTime, { at: rule.when.at, zone: rule.timezone }) : null,
               h(ScheduleImpact, { impact, ruleId: rule.ruleId, ticketIds: rule.target.ticketId ? [rule.target.ticketId] : [] }),
               rule.target.ticketId && !last?.ticketIds?.includes(rule.target.ticketId)
                 ? h(AutomationWorkLink, { onViewWork, ticketId: rule.target.ticketId }) : null,
               h('span', { className: 'bt-task-prompt' }, rule.text),
-              last ? h('span', { className: 'bt-task-prompt', role: 'status' }, occurrenceText(last),
+              last ? h('span', { className: 'bt-task-prompt', role: 'status',
+                'data-error': ['failed', 'blocked', 'missed'].includes(last.status) || last.executionStatus === 'failed' || undefined },
+                occurrenceText(last, rule.timezone),
                 last.executionStatus ? ` · ${executionText(last.executionStatus)}` : null,
                 h(ScheduleImpact, { impact, ticketIds: last.ticketIds, workBriefId: last.workBriefId }),
                 onViewWork && last.ticketIds?.length ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
@@ -264,12 +282,13 @@ export function ProductScheduleSettings({ binding, works = [], call, onViewWork,
                   : onViewWork && last.workBriefId ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
                     'aria-label': t('View work brief {id}', { id: last.workBriefId }),
                     onClick: () => onViewWork?.({ workBriefId: last.workBriefId, ticketIds: [] }) }, t('View work')) : null) : null),
-            history,
-            h(StatusChip, { tone: rule.status === 'active' ? 'accent' : 'neutral' }, rule.status === 'active' && rule.nextAt
-              ? t('Next: {time}', { time: new Date(rule.nextAt).toLocaleString() }) : t(rule.status === 'cancelled' ? 'Cancelled' : 'Finished')),
+            rule.status === 'active' ? h(StatusChip, { tone: sourceEnabled ? 'accent' : 'warn' },
+              sourceEnabled ? h(ScheduleTime, { at: rule.nextAt, zone: rule.timezone, next: true }) : t('Paused'))
+              : h(StatusChip, null, t(rule.status === 'cancelled' ? 'Cancelled' : 'Finished')),
             !readOnly && rule.status === 'active' ? h('button', { type: 'button', className: 'bt-mini bt-task-remove',
               'data-confirm': confirming === rule.ruleId || undefined, 'aria-label': confirming === rule.ruleId ? t('Click again to delete') : t('Delete task'),
-              disabled: busy, onClick: () => { void cancel(rule.ruleId) } }, confirming === rule.ruleId ? t('Delete') : h(TrashIcon)) : null)
+              disabled: busy, onClick: () => { void cancel(rule.ruleId) } }, confirming === rule.ruleId ? t('Delete') : h(TrashIcon)) : null,
+            history)
         })))
 }
 
@@ -277,6 +296,8 @@ export const PRODUCT_SCHEDULE_CSS = `
 .bt-product-schedule-row{gap:10px;align-items:flex-start;flex-wrap:wrap}
 .bt-product-schedule-row>svg{width:18px;height:18px;flex:none;color:var(--bt-ink-2)}
 .bt-product-schedule-row .bt-set-copy{min-width:0;display:flex;flex-direction:column;gap:4px}
+.bt-product-schedule-row .bt-task-title,.bt-product-schedule-row .bt-task-prompt,.bt-product-schedule-row .bt-ps-chip{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.bt-product-schedule-row .bt-task-prompt[data-error]{color:var(--bt-danger)}
 .bt-product-schedule-history{flex-basis:100%;min-width:0}
 .bt-product-schedule-history summary{cursor:pointer;overflow-wrap:anywhere;color:var(--bt-ink-2)}
 .bt-product-schedule-history summary:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}

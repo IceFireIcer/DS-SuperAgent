@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUpIcon, ChevronDownIcon, CloseIcon, MicIcon, PaperclipIcon, WaveIcon } from './icons.js'
-import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { ArrowUpIcon, ChevronDownIcon, CloseIcon, MicIcon, PaperclipIcon, SlidersIcon, WaveIcon } from './icons.js'
+import { captureProblem, RealtimeReadiness, VoiceDevices, VOICE_DEVICE_CSS } from './voice-devices.js'
+import { monitorAudioDevices, openCapture, recognitionInput, speechCatalog, transcribeWave } from './speech.js'
 import { t } from './i18n.js'
 import { VoiceMode } from './main-voice.js'
 import { mainInputStatus } from './main-inputs.js'
@@ -61,11 +62,14 @@ function InputAttachment({ item, mismatch, disabled, onRetry, onRemove, textInpu
 export function MainComposer({ onSend, onStop, busy, stopping, ready = true, readOnly = false, error, value, onValueChange, directoryControl, workerProfiles,
   errorAction, replying, activeMessageId, messages = [], receipts = [], pending, selection, native, renderAttachments,
   directoryBusy = false, attachments = [], environmentId, onFiles, onRetryAttachment, onRemoveAttachment, uploading = false,
-  speechRemote, dictationActive = true, onDictationChange,
+  speechRemote, dictationActive = true, onDictationChange, checkVoice, onVoiceSettings,
   voice, onVoiceStart, onVoicePause, onVoiceResume, onVoiceClose }) {
   const [draft, setDraft] = useState('')
   const [voiceState, setVoiceState] = useState('idle')
   const [voiceError, setVoiceError] = useState(null)
+  const [checking, setChecking] = useState(false)
+  const [microphone, setMicrophone] = useState('')
+  const deviceTrigger = useRef(null)
   const fileInput = useRef(null)
   const capture = useRef(null)
   const voiceStart = useRef(null)
@@ -121,32 +125,45 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
     setText(next)
   }
   const dictation = useDictation((words, final) => { if (final) insertTranscript(words.trim()) })
-  const canDictate = dictationActive && !voiceOpen && !readOnly
+  const canCheck = dictationActive && !voiceOpen && !readOnly
+  const canDictate = canCheck && !checking
+  useLayoutEffect(() => { if (!canCheck) setChecking(false) }, [canCheck])
+  const closeCheck = () => {
+    setChecking(false)
+    deviceTrigger.current?.focus({ preventScroll: true })
+  }
   const dictating = voiceState !== 'idle' || dictation.listening
+  const discardDictation = () => {
+    dictation.discard()
+    const active = capture.current
+    capture.current = null
+    if (active) {
+      clearTimeout(active.timer)
+      active.controller.abort()
+      active.handle?.cancel()
+      setVoiceState('idle')
+    }
+  }
+  const interrupt = kind => {
+    discardDictation()
+    setVoiceError(captureProblem(kind))
+  }
+  useLayoutEffect(() => {
+    if (dictating) return monitorAudioDevices(interrupt)
+  }, [dictating])
   useLayoutEffect(() => {
     if (!dictating || !onDictationChange) return
     onDictationChange(true)
     return () => onDictationChange(false)
   }, [dictating, onDictationChange])
   useLayoutEffect(() => {
-    const discard = () => {
-      dictation.discard()
-      const active = capture.current
-      capture.current = null
-      if (active) {
-        clearTimeout(active.timer)
-        active.controller.abort()
-        active.handle?.cancel()
-        setVoiceState('idle')
-      }
-    }
-    const visibility = () => { if (document.hidden) discard() }
+    const visibility = () => { if (document.hidden) discardDictation() }
     document.addEventListener('visibilitychange', visibility)
-    window.addEventListener('pagehide', discard)
+    window.addEventListener('pagehide', discardDictation)
     return () => {
       document.removeEventListener('visibilitychange', visibility)
-      window.removeEventListener('pagehide', discard)
-      discard()
+      window.removeEventListener('pagehide', discardDictation)
+      discardDictation()
     }
   }, [selection, canDictate])
   const finishCapture = async () => {
@@ -169,27 +186,40 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
   }
   const toggleVoice = async () => {
     if (!canDictate || voiceState === 'preparing' || voiceState === 'transcribing') return
-    if (capture.current) { await finishCapture(); return }
     if (dictation.listening) { dictation.stop(); return }
+    if (capture.current) { await finishCapture(); return }
     setVoiceError(null)
     const speech = speechRemote?.()
-    if (!speech) { dictation.start(); return }
+    if (!speech && !microphone) { dictation.start(); return }
     setVoiceState('preparing')
     const active = { speech, controller: new AbortController() }
     capture.current = active
+    const onInterrupted = () => { if (capture.current === active) interrupt('disconnected') }
     try {
+      if (!speech) {
+        const input = await recognitionInput(active.controller.signal, microphone, onInterrupted)
+        if (capture.current !== active) { input.close(); return }
+        active.handle = { cancel: input.close }
+        const release = () => {
+          input.close()
+          if (capture.current === active) capture.current = null
+        }
+        if (!dictation.start({ track: input.track, onEnd: release })) release()
+        setVoiceState('idle')
+        return
+      }
       const { catalog, usable } = await speechCatalog(speech)
       if (capture.current !== active) return
       if (!usable) { capture.current = null; setVoiceError(t('The speech provider is not ready.')); setVoiceState('idle'); return }
       active.catalog = catalog
-      active.handle = await openCapture(active.controller.signal)
+      active.handle = await openCapture(active.controller.signal, { deviceId: microphone, onInterrupted })
       if (capture.current !== active) { active.handle.cancel(); return }
       active.timer = setTimeout(() => { if (capture.current === active) void finishCapture() }, catalog.maxDurationSeconds * 1000)
       setVoiceState('recording')
     } catch (reason) {
       if (capture.current === active) {
         capture.current = null
-        setVoiceError(t(reason?.kind === 'blocked' ? 'Microphone access is blocked' : "Couldn't start dictation"))
+        setVoiceError(reason?.kind ? captureProblem(reason.kind) : t("Couldn't start dictation"))
         setVoiceState('idle')
       }
     }
@@ -198,7 +228,7 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
   const showVoiceStart = onVoiceStart && canDictate && !hasContent && !busy && !replying && !pending
   const mismatches = attachments.map(item => attachmentMismatch(item, pending ? pending.request.environmentId : environmentId))
   const filesReady = attachments.every((item, index) => item.id && !item.error && !mismatches[index] && !attachmentBusy(item))
-  const canSubmit = ready && !busy && !directoryBusy && !uploading && !dictating
+  const canSubmit = ready && !busy && !directoryBusy && !uploading && !dictating && !checking
     && !readOnly && hasContent && filesReady && (!pending || pending.request.text === text)
   const submit = async event => {
     event.preventDefault()
@@ -206,11 +236,15 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
     if (event.nativeEvent.submitter === document.activeElement) textInput.current?.focus({ preventScroll: true })
     if (await onSend(text) && !onValueChange) setDraft(current => current === text ? '' : current)
   }
-  if (voiceOpen) return h(VoiceMode, { state: voice, error, errorAction, onPause: onVoicePause, onResume: onVoiceResume,
+  if (voiceOpen) return h(VoiceMode, { state: voice, error, errorAction, onPause: onVoicePause, onResume: () => onVoiceResume(microphone),
+    deviceOptions: { microphone, onMicrophone: setMicrophone, speechRemote, checkVoice, onVoiceSettings },
     onClose: () => { restoreFocus.current = true; onVoiceClose() }, busy: busy || replying || directoryBusy || uploading || Boolean(pending), onStop, stopping })
 
   const sendLabel = t(readOnly ? 'Read-only' : uploading ? 'Uploading…' : busy ? 'Sending…' : 'Send')
   return h('form', { className: 'bt-main-composer bt-main-composer-form', 'data-main-input-ready': ready ? '' : undefined, onSubmit: submit },
+    readOnly && dictationActive && checkVoice ? h(RealtimeReadiness, { checkVoice, readOnly }) : null,
+    checking && canCheck ? h(VoiceDevices, { speechRemote, microphone, onMicrophone: setMicrophone, onClose: closeCheck,
+      checkVoice, onVoiceSettings }) : null,
     h(InputProgress, { messages, receipts, pending, busy, draft: hasContent, activeMessageId, stopping, native, renderAttachments }),
     error || errorAction ? h('div', { className: `bt-main-error${errorAction ? ' bt-main-error-action' : ''}`, role: 'alert' },
       h('p', null, error, pending && pending.request.text !== text
@@ -242,13 +276,16 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
           onChange: event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; if (files.length) onFiles(files) } }) : null,
         onFiles ? h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: busy || directoryBusy,
           'aria-label': t('Add files'), title: t('Add files'), onClick: () => fileInput.current?.click() }, h(PaperclipIcon)) : null,
+        h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', ref: deviceTrigger, disabled: !canCheck || dictating,
+          'aria-label': t('Check voice devices'), title: t('Check voice devices'), 'aria-expanded': checking,
+          onClick: () => checking ? closeCheck() : setChecking(true) }, h(SlidersIcon)),
         h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: !canDictate || busy || voiceState === 'preparing' || voiceState === 'transcribing',
           'aria-pressed': voiceState === 'recording' || dictation.listening,
           'aria-label': t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'),
           title: t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'), onClick: () => void toggleVoice() }, h(MicIcon)),
         showVoiceStart ? h('button', { className: 'bt-soft bt-main-icon-btn bt-main-voice-toggle', type: 'button', ref: voiceStart,
           disabled: !ready || directoryBusy || uploading || voiceState !== 'idle' || dictation.listening,
-          'aria-label': t('Start voice chat'), title: t('Voice chat'), onClick: onVoiceStart }, h(WaveIcon)) : null) : null,
+          'aria-label': t('Start voice chat'), title: t('Voice chat'), onClick: () => onVoiceStart(microphone) }, h(WaveIcon)) : null) : null,
       h('div', { className: 'bt-main-submit-group' },
         onStop && !readOnly ? h('button', { className: 'bt-soft', type: 'button', 'data-action': 'stop-main',
           'aria-describedby': activeMessageId ? 'bt-main-current' : undefined, disabled: stopping, onClick: onStop },
@@ -275,7 +312,7 @@ export function useDictation(onText) {
     const timer = setTimeout(() => setNote(''), 2600)
     return () => clearTimeout(timer)
   }, [note])
-  const start = ({ continuous = true, onEnd } = {}) => {
+  const start = ({ continuous = true, onEnd, track } = {}) => {
     const Api = speechApi()
     if (!Api) { setNote(t('Dictation is not available in this browser')); return false }
     const engine = new Api()
@@ -297,6 +334,7 @@ export function useDictation(onText) {
       if (generation.current !== own) return
       if (event.error === 'aborted' || event.error === 'no-speech') return
       discard()
+      onEnd?.()
       setNote(event.error === 'not-allowed' || event.error === 'service-not-allowed' ? t('Microphone access is blocked') : t("Couldn't hear that"))
     }
     engine.onend = () => {
@@ -307,7 +345,12 @@ export function useDictation(onText) {
       onEnd?.()
     }
     recognition.current = engine
-    try { engine.start(); setListening(true); return true } catch { discard(); setNote(t("Couldn't start dictation")); return false }
+    try {
+      if (track) engine.start(track)
+      else engine.start()
+      setListening(true)
+      return true
+    } catch { discard(); setNote(t("Couldn't start dictation")); return false }
   }
   const stop = () => recognition.current?.stop()
   // Drops anything the engine still owes us: Pause and Close use it, while a
@@ -323,6 +366,7 @@ export function useDictation(onText) {
 }
 
 export const MAIN_INPUT_CSS = `
+${VOICE_DEVICE_CSS}
 .bt-main-above-input{display:flex;flex:1;flex-direction:column;min-height:0;overflow:auto}
 .bt-main-above-input .bt-main-history{min-height:80px}
 .bt-native-main-input{display:flex;flex-direction:column;min-width:0;max-height:calc(100vh - 160px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}

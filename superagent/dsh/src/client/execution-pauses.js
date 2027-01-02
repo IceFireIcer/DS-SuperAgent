@@ -43,6 +43,8 @@ function PauseControls({ data, busy, change, refresh, readOnly, onViewWork }) {
   return h('div', { className: 'bt-ps-content' },
     h(SectionCard, { title: t('Execution pauses'),
       description: t('Pause blocks new work, follow-ups and schedules in this scope. Operations already started may continue. Stop generating ends only the current reply.') },
+    paused.length > 0 && h('div', { className: 'bt-ps-actions' }, h(StatusChip, { tone: 'warn' }, t('Paused') + ' · ' + paused.length),
+      h('span', { className: 'bt-set-hint' }, t('Affected work') + ' · ' + affected.length + ' / ' + t('Scheduled tasks') + ' · ' + affectedSchedules.length)),
     !readOnly && select(t('Pause scope'), scope, Object.entries(names), next => { setScope(next); setSelected('') }),
     !readOnly && targets ? select(names[scope], targetId ?? '', [['', scope === 'work' ? t('Choose work') : t('Choose a project')],
       ...Array.from(targets, ([id, text]) => [id, text === id ? text : `${text} · ${id}`])], setSelected) : null,

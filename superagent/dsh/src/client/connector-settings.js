@@ -123,7 +123,7 @@ function OAuthForm({ item, disabled, save }) {
 }
 
 function OAuthApp({ provider, item, compact, canStore, canImport, readOnly, locked, login, run, invoke, reload, afterSave, setLogin,
-  credentialImportBridge, call, instanceId, recheck, onOpenReceipts, editing, setEditor }) {
+  credentialImportBridge, call, instanceId, recheck, onOpenReceipts, editing, setEditor, initiallyOpen }) {
   const [batch, setBatch] = useState(null)
   const [selected, setSelected] = useState('')
   const preview = useRef(null)
@@ -221,7 +221,7 @@ function OAuthApp({ provider, item, compact, canStore, canImport, readOnly, lock
       h(Action, { label: 'Verify and import', action: importSelected, disabled }),
       h(Action, { label: 'Cancel', action: closeImport, disabled })) }) : null)
   if (!compact) return fields
-  return h('details', { className: 'bt-source-access' },
+  return h('details', { className: 'bt-source-access', open: initiallyOpen || undefined },
     h('summary', null, h('span', null, t(sourceNames[provider]), status)), fields)
 }
 
@@ -312,16 +312,16 @@ function ReplyForm({ item, send, close, disabled }) {
     h(Action, { label: 'Cancel', action: close, disabled })) }))
 }
 
-function MailboxSettings({ state, readOnly: pageReadOnly, invoke, run, locked, reload, instanceId, onOpenReceipts, afterSave, recheck }) {
+function MailboxSettings({ state, readOnly: pageReadOnly, invoke, run, locked, reload, instanceId, onOpenReceipts, afterSave, recheck, initialAccount }) {
   const [pending, setPending] = useState(null)
   const [sending, setSending] = useState([])
-  const [selected, setSelected] = useState(null)
+  const [selected, setSelected] = useState(initialAccount)
   const [editor, setEditor] = useState(null)
   const [rules, setRules] = useState(null)
   const [ruleEditor, setRuleEditor] = useState(null)
   const [messages, setMessages] = useState(null)
   const [reply, setReply] = useState(null)
-  const account = state.items.find(item => item.id === selected) ?? state.items[0] ?? null
+  const account = state.items.find(item => item.id === selected) ?? (initialAccount && selected === initialAccount ? null : state.items[0])
   const readOnly = Boolean(pageReadOnly || state.readOnly || !state.canStoreCredentials)
   const refreshRules = async accountId => {
     const next = await invoke('mailbox-rule', { action: 'list', accountId })
@@ -420,7 +420,8 @@ function MailboxSettings({ state, readOnly: pageReadOnly, invoke, run, locked, r
         control: selectControl(account.id, id => {
           setSelected(id); setEditor(null); setReply(null); setRules(null); setMessages(null); setRuleEditor(null)
         }, state.items.map(item => [item.id, item.email && !readOnly ? `${item.label} · ${item.email}` : item.label]), locked) })
-        : h(EmptyState, { title: t('No mailbox accounts'), detail: t('Add an account with TLS-enabled IMAP and SMTP servers.') }),
+        : selected && selected === initialAccount ? h(InlineNotice, { tone: 'warn' }, t('The selected mailbox account is unavailable.'))
+          : h(EmptyState, { title: t('No mailbox accounts'), detail: t('Add an account with TLS-enabled IMAP and SMTP servers.') }),
       account ? h(ChannelAccess, { audience: t('Selected mailbox and reply recipient'), readOnly, onOpenReceipts,
         target: { instanceId, channel: 'mailbox', accountId: account.id } }) : null,
       !readOnly ? h(FieldRow, { label: t('Manage mailboxes'), control: h('div', { className: 'bt-ps-actions' },
@@ -464,7 +465,8 @@ function MailboxSettings({ state, readOnly: pageReadOnly, invoke, run, locked, r
 }
 
 function ConnectorContent({ instanceId, call, readOnly, onOpenReceipts,
-  credentialImportBridge = globalThis.dsSuperagentApp?.browser?.credentialImport, initialSection = 'connectors' }) {
+  credentialImportBridge = globalThis.dsSuperagentApp?.browser?.credentialImport, initialSection = 'connectors',
+  initialService, initialProvider, initialAccount, addCustom, onBack }) {
   const workspace = useContext(SettingsSectionContext)
   const [section, setSection] = useState(initialSection)
   const [editor, setEditor] = useState(null)
@@ -636,19 +638,22 @@ function ConnectorContent({ instanceId, call, readOnly, onOpenReceipts,
       registry.items.map(item => h(OAuthApp, { key: item.provider, provider: item.provider,
         item, compact: Boolean(registry.catalog), canStore: registry.canStoreCredentials, canImport: registry.canImport,
         readOnly: readOnly || registry.readOnly, locked, login, run, invoke, call, instanceId, recheck, onOpenReceipts,
-        editing: editor === item.provider, setEditor: next => leaveEditor(() => setEditor(next)),
+        editing: editor === item.provider, initiallyOpen: initialProvider === item.provider,
+        setEditor: next => leaveEditor(() => setEditor(next)),
         reload: loadRegistry, afterSave, setLogin, credentialImportBridge }))) : null,
     section === 'connectors' && registry?.catalog ? h(ServiceCatalog, { catalog: registry.catalog, call,
-      readOnly: readOnly || registry.readOnly || locked, reload: loadRegistry, openMail: () => switchTo('mailboxes') }) : null,
+      readOnly: readOnly || registry.readOnly || locked, reload: loadRegistry, openMail: () => switchTo('mailboxes'), initialService, addCustom,
+      onBack }) : null,
     section === 'mailboxes' && mailboxes ? h(MailboxSettings, { state: mailboxes, readOnly, invoke, run, locked, reload: loadMailboxes,
-      afterSave, instanceId, onOpenReceipts, recheck }) : null)
+      afterSave, instanceId, onOpenReceipts, recheck, initialAccount }) : null)
 }
 
 export function ConnectorSettings({ binding, call, remote, readOnly, scope, onRevoked, onOpenReceipts,
-  section = 'connectors', credentialImportBridge = globalThis.dsSuperagentApp?.browser?.credentialImport }) {
+  section = 'connectors', credentialImportBridge = globalThis.dsSuperagentApp?.browser?.credentialImport,
+  initialService, initialProvider, initialAccount, addCustom, onBack }) {
   if (scope && (scope.role !== 'main' || Object.hasOwn(scope, 'workItemId'))) return h('p', { role: 'alert' }, t('Access denied.'))
   return h(ConnectorPage, { binding, call, remote, readOnly, onRevoked, onOpenReceipts, component: ConnectorContent,
-    initialSection: section, credentialImportBridge })
+    initialSection: section, credentialImportBridge, initialService, initialProvider, initialAccount, addCustom, onBack })
 }
 
 export { ConnectorSettings as ProductConnectorSettings }

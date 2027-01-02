@@ -155,7 +155,7 @@ export function ProactiveReview({ runId, instanceId, call, remote = false, canSt
     error ? h('p', { className: 'bt-main-error', role: 'alert' }, error) : null)
 }
 
-export function ProductProactiveSettings({ binding, call, readOnly, onViewWork }) {
+export function ProductProactiveSettings({ binding, call, readOnly, onViewWork, followRevision }) {
   const [snapshot, setSnapshot] = useState(null)
   const [runs, setRuns] = useState([])
   const [before, setBefore] = useState(null)
@@ -199,7 +199,8 @@ export function ProductProactiveSettings({ binding, call, readOnly, onViewWork }
     void load()
     const timer = setInterval(() => { void load() }, 15_000)
     return () => { live = false; request.current++; clearInterval(timer) }
-  }, [binding.instanceId, call])
+  }, [binding.instanceId, call, followRevision])
+  useEffect(() => { setConfirmDelete(null) }, [snapshot?.revision])
   const change = async (endpoint, fields) => {
     const key = JSON.stringify([endpoint, fields])
     if (command.current?.key !== key) command.current = { key, id: crypto.randomUUID() }
@@ -269,8 +270,12 @@ export function ProductProactiveSettings({ binding, call, readOnly, onViewWork }
       onClick: () => { void refresh().catch(failure => setReadError(failure.message)) } }, t('Retry')) : null }, error || readError)
       : !snapshot ? h(InlineNotice, { tone: 'neutral' }, t('Loading…')) : null,
     snapshot?.rules.map(rule => h(Card, { key: rule.id, title: rule.name },
-      h(FieldRow, { label: rule.match.sourceInstanceIds?.join(', '), hint: [rule.scope, t('Saved rules apply to new matching events.')].filter(Boolean).join(' · '),
-        control: h(StatusChip, { tone: rule.enabled ? 'accent' : 'neutral' }, rule.enabled ? proactiveModeLabel(rule.mode) : t('Off')) }),
+      h(FieldRow, { label: h('span', { tabIndex: -1, 'data-settings-target': 'follow-' + encodeURIComponent(rule.id) },
+        rule.match.sourceInstanceIds?.map(id => sourceFor(id)?.label ?? id).join(', ')),
+        hint: [rule.match.actorKinds?.map(kind => t(kind === 'ci' ? 'CI events' : kind === 'system' ? 'Schedule' : 'Actor events')).join(', '),
+          rule.match.textPattern && t('Text contains') + ' · ' + rule.match.textPattern, rule.scope].filter(Boolean).join(' · '),
+        control: h(StatusChip, { tone: !rule.enabled ? 'neutral' : snapshot.control.paused ? 'warn' : 'accent' },
+          !rule.enabled ? t('Off') : [snapshot.control.paused && t('Paused'), proactiveModeLabel(rule.mode)].filter(Boolean).join(' · ')) }),
       h(FieldRow, { label: t('Run budget'), control: `${rule.budget.maxRuns} / ${rule.budget.windowMs / 3_600_000} h` }),
       !readOnly && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !!draft, onClick: () => edit(rule) }, t('Edit rule')),
       !readOnly && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !!draft,
@@ -310,6 +315,8 @@ export function ProductProactiveSettings({ binding, call, readOnly, onViewWork }
       runs.length ? runs.map(run => h('div', { key: run.id, className: 'bt-product-preparation-row' },
         h('strong', null, `${run.ruleId} · ${t(stateText[run.state] ?? run.state)}`),
         h('span', null, run.summary || run.reason || run.eventId),
+        Number.isFinite(run.createdAt) ? h('time', { dateTime: new Date(run.createdAt).toISOString(), className: 'bt-set-hint' },
+          new Date(run.createdAt).toLocaleString()) : null,
         h(AutomationWorkLink, { onViewWork, ticketId: run.work?.ticketId }),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setSelected(run.id) }, t('Review'))))
         : snapshot ? h(EmptyState, { title: t('No preparations yet.') }) : null,

@@ -1,17 +1,20 @@
-import { createElement as h, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useContext, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ArchiveIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, PinIcon, PinMarkIcon, SlidersIcon, SwitchIcon } from './icons.js'
 import { CopyText } from './product-chat.js'
 import { hostText, t } from './i18n.js'
 import { workStatusCopy, workStatusMark } from './work-feedback.js'
 import { WorkDirection, WORK_DIRECTION_CSS } from './work-direction.js'
 import { WorkControl, WORK_CONTROL_CSS } from './work-control.js'
+import { FollowUpSummary } from './follow-up-summary.js'
+import { McpActivity } from './mcp-activity.js'
 import { WorkMigration } from './work-migration.js'
 import { ResultReview, RESULT_REVIEW_CSS } from './result-review.js'
-import { ResultReviewWithPreview, RESULT_PREVIEW_CSS } from './result-preview.js'
+import { ResultPreviewTab, RESULT_PREVIEW_CSS } from './result-preview.js'
 import { ResultAdjustment, RESULT_ADJUSTMENT_CSS } from './result-adjustment.js'
 import { DeliveryReview, DELIVERY_REVIEW_CSS } from './delivery-review.js'
 import { BoardPosition } from './work-board.js'
 import { detailKind, detailTabId } from './work-detail-state.js'
+import { DetailTabs, useReadingPosition, DETAIL_TABS_CSS } from './work-detail-tabs.js'
 
 const useSource = source => useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
 
@@ -39,6 +42,19 @@ export function WorkReturn({ details, messageId }) {
     entry.fallback ? h('blockquote', null, entry.fallback) : null)
 }
 
+function Review({ selection, details }) {
+  const { detail, kind, result, reading, previousReview, evidence } = selection
+  const { remote, canCommand, scope } = details.permissions()
+  const { call, changedWork, revoked, openPreview, openResult, read } = details
+  const canConfirm = !remote && canCommand
+  return h('div', null,
+    h(ResultReview, { detail, call, onPreview: openPreview, onRefresh: changedWork, onRevoked: revoked,
+      canConfirm, previous: previousReview, evidence, version: kind === 'result' ? result : undefined,
+      reading, onVersion: kind ? undefined : openResult, onVerify: read }),
+    !kind && canConfirm ? h(ResultAdjustment, { review: detail.resultReview, call, scope, onRefresh: changedWork,
+      onRevoked: revoked, onOpenMain: details.openAdjustment, onOpenWork: details.openWork }) : null)
+}
+
 function WorkSections({ selection, details }) {
   const { detail, section, loading } = selection
   const { call, changedWork, revoked } = details
@@ -50,16 +66,19 @@ function WorkSections({ selection, details }) {
     ['control', t('Work controls'), SlidersIcon, h(WorkControl, { detail, call, scope, remote, canCommand, onChanged: changedWork, onRevoked: revoked,
       onOpenDecision: details.openDecision, onOpenEvidence: evidence => details.showSection('resultReview', evidence) })],
     accepted && ['direction', t('Direction history'), ClockIcon, h(WorkDirection, { detail, call, scope, readOnly: !canCommand, onRefresh: changedWork })],
-    accepted && ['migration', t('Execution Environment handoff'), SwitchIcon, h(WorkMigration, { detail, call, scope, canCommand, refresh: changedWork, revoke: revoked })],
+    accepted && !remote && ['mcp', t('MCP activity'), ClockIcon, h(McpActivity, { key: detail.ticketId, instanceId: detail.instanceId, detail, call,
+      onOpenCapability: details.showMcpCapability })],
+    accepted && !remote && ['followUps', t('Follow-up summary'), ClockIcon,
+      h(FollowUpSummary, { key: detail.ticketId, instanceId: detail.instanceId, detail, call, readOnly: !canCommand,
+        onWorkControl: () => details.showSection('control'), onChanged: changedWork, onRevoked: revoked })],
+    accepted && ['migration', t('Execution Environment handoff'), SwitchIcon, h(WorkMigration, { detail, call, scope, canCommand,
+      reading: selection.reading, refresh: changedWork, revoke: revoked })],
   ]
   const results = [
-    accepted && ['resultReview', t('Result review'), CheckIcon, h('div', null,
-      h(ResultReviewWithPreview, { detail, call, scopeKey: scope, onRevoked: revoked },
-        onPreview => h(ResultReview, { detail, call, onPreview, onRefresh: changedWork, onRevoked: revoked,
-          canConfirm: !remote && canCommand, previous: selection.previousReview, evidence: selection.evidence })),
-      !remote && canCommand ? h(ResultAdjustment, { review: detail.resultReview, call, scope, onRefresh: changedWork,
-        onRevoked: revoked, onOpenMain: details.openAdjustment, onOpenWork: details.openWork }) : null)],
-    accepted && ['delivery', t('Delivery review'), ArchiveIcon, h(DeliveryReview, { detail, call, scope, canCommand, onRevoked: revoked })],
+    accepted && ['resultReview', t('Result review'), CheckIcon, h(Review, { selection, details })],
+    accepted && ['delivery', t('Delivery review'), ArchiveIcon, h('div', null,
+      h('button', { type: 'button', className: 'bt-soft', onClick: details.openDelivery }, t('Open delivery tab')),
+      h(DeliveryReview, { detail, call, scope, canCommand, onRevoked: revoked }))],
   ]
   const panels = workStatusMark(detail.status) === 'done' ? results.concat(execution) : execution.concat(results)
   return h('div', { className: 'bt-detail-sections' }, panels.map(panel => {
@@ -73,8 +92,18 @@ function WorkSections({ selection, details }) {
   }))
 }
 
-function WorkFacts({ selection, details }) {
+function WorkFacts({ selection, details, visible }) {
   const { detail } = selection
+  const reading = useReadingPosition(selection.reading, visible, selection.focusTab)
+  if (selection.kind === 'delivery') {
+    const { canCommand, scope } = details.permissions()
+    return h('div', { ...reading, className: 'bt-detail-body', tabIndex: 0 },
+      h('h2', null, detail.goal), h(DeliveryReview, { detail, call: details.call, scope, canCommand, onRevoked: details.revoked }))
+  }
+  if (selection.kind === 'result') {
+    return h('div', { ...reading, className: 'bt-detail-body', tabIndex: 0 },
+      h('h2', null, detail.goal), h(Review, { selection, details }))
+  }
   const { assignment, environment, project, direction, directionVersion } = detail
   const state = { pending: 'Assigned', running: 'Running work', stopping: 'Stopping…', ended: 'Execution ended' }
   const target = { 'local-only': 'Local', 'remote-only': 'Remote', auto: 'Automatic selection' }
@@ -86,7 +115,7 @@ function WorkFacts({ selection, details }) {
     directionVersion, assignmentId: assignment?.id, generation: assignment?.generation, sessionId: assignment?.sessionId,
     environmentId: environment?.id, workspaceId: project?.workspaceId, projectId: project?.projectId }, null, 2)
   const fact = (label, content) => h('div', null, h('dt', null, t(label)), h('dd', null, content || t('Not recorded')))
-  return h('div', { className: 'bt-detail-body', tabIndex: 0 },
+  return h('div', { ...reading, className: 'bt-detail-body', tabIndex: 0 },
     h('h2', null, detail.goal || t('Work item')),
     h('div', { className: 'bt-detail-status', 'data-mark': workStatusMark(detail.status) }, workStatusCopy(detail.status), directionVersion
       ? h('span', null, t('Direction v{version}', { version: directionVersion })) : null),
@@ -115,25 +144,42 @@ function WorkFacts({ selection, details }) {
 function WorkDetail({ details, selection, visible = true }) {
   const { detail, pinned, error, target, pendingSelection } = selection
   const title = useRef(null)
+  const prefix = useId()
+  const current = prefix + '-' + selection.id
   useLayoutEffect(() => {
-    if (visible) title.current.focus({ preventScroll: true })
-  }, [target, visible])
+    if (!visible) return
+    if (selection.focusTab) document.getElementById(current)?.focus({ preventScroll: true })
+    else if (!title.current.closest('aside').querySelector('.bt-detail-body')?.contains(document.activeElement)) {
+      title.current.focus({ preventScroll: true })
+    }
+  }, [current, visible, selection.focusTab])
   const pin = t(pinned ? 'Unpin work details' : 'Pin work details')
-  return h('aside', { className: 'bt-work-detail', 'aria-label': t('Work details'), 'data-work-detail': target.workItemId,
+  const heading = t(({ delivery: 'Delivery review', result: 'Result review', preview: 'Read-only result preview' })[selection.kind] ?? 'Work details')
+  return h('aside', { className: 'bt-work-detail', 'aria-label': heading, 'data-work-detail': target.workItemId,
     'data-direction-version': detail?.directionVersion, onKeyDown: event => {
       if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented) return
       event.preventDefault()
       event.stopPropagation()
-      details.close()
+      if (selection.kind) details.backToWork()
+      else details.close()
     } },
-  h('header', null, h('h1', { tabIndex: -1, ref: title }, t('Work details')),
-    h('button', { type: 'button', 'aria-pressed': pinned, 'aria-label': pin, title: pin, onClick: details.pin }, h(pinned ? PinMarkIcon : PinIcon)),
-    h('button', { type: 'button', 'aria-label': t('Close details'), title: t('Close details'), onClick: () => details.close() }, h(CloseIcon))),
+  h('header', null, h('h1', { tabIndex: -1, ref: title }, heading),
+    selection.kind ? null : h('button', { type: 'button', 'aria-pressed': pinned, 'aria-label': pin, title: pin, onClick: details.pin }, h(pinned ? PinMarkIcon : PinIcon)),
+    h('button', { type: 'button', 'aria-label': t('Close details'), title: t('Close details'),
+      onClick: () => selection.kind ? details.closeTab(selection.id) : details.close() }, h(CloseIcon))),
+  h(DetailTabs, { details, selection, prefix }),
+  selection.kind ? h('div', { className: 'bt-detail-result-path' },
+    h('span', null, selection.result ? t('Direction v{version}', { version: selection.result.directionVersion }) + ' · ' + selection.result.reportId
+      : detail?.directionVersion ? t('Direction v{version}', { version: detail.directionVersion }) : null),
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: details.backToWork },
+      h(ChevronLeftIcon), t('Back to work details'))) : null,
   pendingSelection ? h('p', { role: 'status', className: 'bt-detail-note' }, t('Unpin to follow the selected work item.')) : null,
+  h('div', { className: 'bt-detail-page', role: 'tabpanel', id: current + '-panel', 'aria-labelledby': current },
   error ? h('div', { role: 'alert', className: 'bt-detail-note' }, t(error),
     h('button', { type: 'button', className: 'bt-soft', onClick: details.read }, t('Retry'))) : null,
-  detail ? h(WorkFacts, { key: target.workItemId, selection, details })
-    : !error ? h('p', { role: 'status', className: 'bt-detail-note' }, t('Loading…')) : null)
+  selection.kind === 'preview' && detail ? h(ResultPreviewTab, { key: current, details, selection })
+    : detail ? h(WorkFacts, { key: current + ':' + detail.assignment?.generation, selection, details, visible })
+    : !error ? h('p', { role: 'status', className: 'bt-detail-note' }, t('Loading…')) : null))
 }
 
 // Global main panels have no mounted Session. They share the tab body and use their own available column width.
@@ -221,7 +267,10 @@ export function installWorkDetails(ctx, details) {
   return () => { dispose(); removeOriginal(); remove(); unregister() }
 }
 
-export const WORK_DETAIL_CSS = WORK_DIRECTION_CSS + WORK_CONTROL_CSS + DELIVERY_REVIEW_CSS + RESULT_REVIEW_CSS + RESULT_PREVIEW_CSS + RESULT_ADJUSTMENT_CSS + `
+export const WORK_DETAIL_CSS = DETAIL_TABS_CSS + WORK_DIRECTION_CSS + WORK_CONTROL_CSS + DELIVERY_REVIEW_CSS + RESULT_REVIEW_CSS + RESULT_PREVIEW_CSS + RESULT_ADJUSTMENT_CSS + `
+.bt-detail-page{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0}
+.bt-detail-result-path{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;padding:5px 14px;border-bottom:1px solid var(--bt-line);background:var(--bt-sidebar);color:var(--bt-ink-2);font-size:12px}
+.bt-detail-result-path .bt-soft{min-height:28px;padding:3px 8px}
 .bt-detail-sections{margin:16px 0;min-width:0;padding-top:8px;border-top:1px solid var(--bt-line);overflow-wrap:anywhere}
 .bt-detail-sections>div>button{
   display:flex;width:100%;align-items:center;gap:8px;margin-block:4px;padding:10px 8px;

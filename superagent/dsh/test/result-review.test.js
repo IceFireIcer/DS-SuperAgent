@@ -171,6 +171,44 @@ test('review retries keep their identity until a fresh read confirms the version
   assert.match(scroll.querySelector('[role=alert]').textContent, /fingerprint-r2.*fingerprint-r3/u)
 })
 
+test('delivery tour respects the selected evidence, versions and confirmation boundaries', async context => {
+  const calls = []
+  const { render, click, document, scroll, previews } = mount(context, { canConfirm: true, call: (...args) => calls.push(args) })
+  const detail = detailFor()
+  detail.resultReview.confirmationId = 'current'
+  await render(detail)
+  const evidence = document.querySelector('[data-result-criterion=manifest] button[aria-expanded]')
+  await click(evidence)
+  const button = label => [...document.querySelectorAll('button')].find(node => node.textContent === label)
+  const start = button('How to review a delivery')
+  assert.ok(start)
+  scroll.scrollTop = 98
+  await click(start)
+  const tour = document.querySelector('dialog[open]')
+  assert.match(tour.textContent, /r2/u)
+  await click(button('Next'))
+  assert.match(tour.textContent, /Report and files/u)
+  await click(button('Next'))
+  assert.match(tour.textContent, /Acceptance criteria/u)
+  await click(button('Next'))
+  assert.match(tour.textContent, /Earlier reports/u)
+  await click(button('Next'))
+  assert.match(tour.textContent, /Review this version/u)
+  await click(button('Done'))
+  assert.equal(document.activeElement, start)
+  assert.equal(scroll.scrollTop, 98)
+  assert.equal(evidence.getAttribute('aria-expanded'), 'true')
+  assert.deepEqual(calls, [])
+  assert.deepEqual(previews, [])
+  await click(start)
+  await render(detailFor('r3'))
+  assert.equal(document.querySelector('dialog[open]'), null)
+  const restricted = detailFor('r3')
+  restricted.resultReview.summary.restricted = true
+  await render(restricted)
+  assert.equal(button('How to review a delivery'), undefined)
+})
+
 test('both translations preserve the parameters for counts, versions and evidence controls', () => {
   const placeholders = text => (text.match(/\{\w+\}/gu) ?? []).sort()
   for (const dictionary of [resultReviewZh, resultReviewZhTW]) {

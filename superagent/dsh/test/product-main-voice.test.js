@@ -56,6 +56,89 @@ test('active dictation fades the whale and prevents reuse of a blank conversatio
   assert.equal(requests.filter(request => request.endpoint === 'main-conversation-create').length, 1)
 })
 
+test('captions revise one turn in place, respect the reading position, and clear on exit', async context => {
+  const { recognitions, spoken, extensions } = voiceFixture()
+  const messages = []
+  const answer = 'Mixed languages 中文 '.repeat(100).trim()
+  const { act, click, document, findButton, requests, window } = await mountProduct(context, { extensions, responses: {
+    ...voiceHost,
+    history: query => voiceHistory(query.conversationId, messages),
+    send: request => {
+      const messageId = 'spoken-' + messages.length
+      messages.push({ role: 'main', status: 'completed', id: 'reply:' + messageId, sequence: messages.length + 1, text: answer })
+      return { commandId: request.commandId, messageId, status: 'completed' }
+    },
+  } })
+  await click(findButton('Start voice chat'))
+  assert.ok(findButton('Captions'))
+  await click(findButton('Captions'))
+  const log = document.querySelector('ol[aria-label="Call captions"]')
+  const revise = text => act(async () => recognitions.at(-1).onresult({ resultIndex: 0, results: [[{ transcript: text }]] }))
+  await revise('hello')
+  await revise('您好 audio')
+  assert.equal(log.children.length, 1)
+  assert.match(log.textContent, /Interim.*您好 audio/u)
+  assert.doesNotMatch(log.textContent, /hello/u)
+  await act(async () => {
+    recognitions[0].speak('您好 audio test')
+    recognitions[0].speak('duplicate')
+  })
+  assert.equal(log.children.length, 1)
+  assert.match(log.textContent, /Submitted.*您好 audio test.*Main/u)
+  assert.ok(log.textContent.includes(answer))
+  assert.equal(spoken.length, 1)
+  Object.defineProperties(log, { scrollHeight: { value: 900 }, clientHeight: { value: 160 } })
+  log.scrollTop = 40
+  await act(async () => log.dispatchEvent(new window.Event('scroll')))
+  await act(async () => spoken[0].onend())
+  await revise('second')
+  assert.equal(log.children.length, 2)
+  assert.equal(log.scrollTop, 40)
+  await click(findButton('Latest caption'))
+  assert.ok(log.scrollTop >= 740)
+  await click(findButton('Pause voice chat'))
+  assert.match(log.lastElementChild.textContent, /Interrupted/u)
+  await click(findButton('Resume voice chat'))
+  await revise('third')
+  await act(async () => recognitions.at(-1).onerror({ error: 'network' }))
+  assert.match(log.lastElementChild.textContent, /Failed/u)
+  await click(findButton('End voice chat'))
+  await click(findButton('Start voice chat'))
+  await click(findButton('Captions'))
+  assert.equal(document.querySelector('ol[aria-label="Call captions"]').children.length, 0)
+  assert.equal(requests.filter(item => item.endpoint === 'send').length, 1)
+})
+
+test('audio device changes pause recognition and playback until an explicit resume', async context => {
+  const { recognitions, spoken, extensions } = voiceFixture()
+  let devices
+  const messages = []
+  const { act, click, document, findButton, window, requests } = await mountProduct(context, {
+    extensions(window) {
+      extensions(window)
+      devices = new window.EventTarget()
+      devices.enumerateDevices = async () => []
+      Object.defineProperty(window.navigator, 'mediaDevices', { value: devices })
+    }, responses: { ...voiceHost, history: query => voiceHistory(query.conversationId, messages), send: request => {
+      messages.push({ role: 'main', id: 'reply:input', status: 'completed', sequence: 2, text: 'Read this' })
+      return { commandId: request.commandId, messageId: 'input', status: 'completed' }
+    } },
+  })
+  await click(findButton('Start voice chat'))
+  await act(async () => devices.dispatchEvent(new window.Event('devicechange')))
+  assert.ok(recognitions[0].aborted)
+  assert.match(document.querySelector('.bt-voice-note').textContent, /Audio devices changed/u)
+  await act(async () => recognitions[0].speak('stale'))
+  assert.equal(requests.some(item => item.endpoint === 'send'), false)
+  await click(findButton('Resume voice chat'))
+  await act(async () => recognitions[1].speak('Current input'))
+  assert.equal(spoken.length, 1)
+  await act(async () => devices.dispatchEvent(new window.Event('devicechange')))
+  await act(async () => spoken[0].onend())
+  assert.equal(recognitions.length, 2)
+  assert.ok(findButton('Resume voice chat'))
+})
+
 test('dictation replaces the selection without sending and releases recognition on a switch or hide', async context => {
   const { recognitions, extensions } = voiceFixture()
   const { act, click, document, fill, findButton, requests, window } = await mountProduct(context, {

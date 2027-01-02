@@ -203,6 +203,39 @@ test('a failed read is retryable and an authorized background preparation opens 
   assert.deepEqual(opened[0].target, { instanceId: 'personal', kind: 'preparation', runId: 'run' })
 })
 
+test('current conversation Workers page by execution and refresh after going offline without changing Main', async context => {
+  const current = { ...work, ...binding, assignmentId: 'a2', generation: 'g2' }
+  const reviewed = { id: 'work', title: 'Release', work: current, group: 'review', result }
+  const child = { id: 'child', title: 'Release', work: { ...current, workItemId: 'child', ticketId: 'child-ticket' },
+    group: 'internal', reason: 'worker-background' }
+  let offline = false
+  const { document, select, click, opened, requests, button } = await mount(context, async ({ scope, after }) => {
+    if (offline) throw new Error('Offline')
+    return { ...summary, scope, sections: [], workers: { counts: { review: 1, internal: 1 },
+      ...(after ? { items: [child] } : { items: [reviewed], cursor: 'more' }) } }
+  })
+  assert.equal(document.querySelector('[data-worker-summary]'), null)
+  await select('conversation')
+  const list = document.querySelector('[data-worker-summary]')
+  assert.match(list.textContent, /Ready for acceptance · 1/u)
+  await click(list.querySelector('[data-open-work=work]'))
+  assert.deepEqual(opened[0].target, { ...current, kind: 'result', reportId: result.reportId, resultVersion: result.resultVersion })
+  await click(button('More workers'))
+  assert.equal(requests.at(-1).payload.section, 'workers')
+  assert.equal(requests.at(-1).payload.after, 'more')
+  assert.equal(document.activeElement.dataset.openWork, 'child')
+  assert.match(list.textContent, /Waiting for background work/u)
+  offline = true
+  await click(button('Refresh'))
+  assert.equal(list.querySelector('[data-open-work]').disabled, true)
+  offline = false
+  await act(async () => document.defaultView.dispatchEvent(new window.Event('online')))
+  assert.equal(list.querySelector('[data-open-work]').disabled, false)
+  assert.equal(list.querySelectorAll('[data-open-work]').length, 1)
+  await select('all')
+  assert.equal(document.querySelector('[data-worker-summary]'), null)
+})
+
 test('both locales preserve every overview label and role substitution', () => {
   assert.deepEqual(Object.keys(collaborationOverviewZhTw).sort(), Object.keys(collaborationOverviewZh).sort())
   for (const dict of [collaborationOverviewZh, collaborationOverviewZhTw]) {

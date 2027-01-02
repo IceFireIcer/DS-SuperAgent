@@ -216,8 +216,8 @@ export function ProductWorkspacesSettings(props) {
   const { binding, directories = [], defaultDirectory, connection, readOnly, runtime, openConnection } = props
   if (readOnly || connection !== undefined && connection?.connected !== false) return h(DeviceSettings, props)
   return h('div', { className: 'bt-ps-content' },
+    h(HostConnectionSummary, { instanceId: binding.instanceId, connection, runtime, openConnection }),
     !workDirectoryRoot(defaultDirectory) ? h(InlineNotice, { tone: 'warn' },
       t('Choose an authorized default work folder to start a new conversation.')) : null,
-    h(HostConnectionSummary, { instanceId: binding.instanceId, connection, runtime, openConnection }),
     h(WorkspaceRegistry, { ...props, key: deviceScopeKey(props), instanceId: binding.instanceId, directories }))
 }

@@ -24,6 +24,14 @@ export const COLLABORATION_OVERVIEW_CSS = `
 .bt-collab-notice,.bt-collab .bt-main-error{padding:8px var(--collab-inset)}
 .bt-collab-notice{font-size:13px;color:var(--bt-accent-text);background:var(--bt-accent-soft,var(--bt-active))}
 .bt-collab-notice:empty,.bt-collab-totals:not(:has(>div:not([hidden]))){display:none}
+.bt-collab-workers{max-width:1120px;margin:0 auto 16px;padding-bottom:12px;border-bottom:1px solid var(--bt-line);min-width:0;overflow-wrap:anywhere}
+.bt-collab-workers h2{font-size:var(--bt-font-body);margin:0 0 8px;font-weight:600}
+.bt-collab-worker-counts{display:flex;flex-wrap:wrap;gap:6px 20px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
+.bt-collab-workers ul{list-style:none;padding:0;margin:8px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:6px;max-height:224px;overflow:auto}
+.bt-collab-workers li{min-width:0}
+.bt-collab-workers li button{width:100%;display:flex;align-items:flex-start;flex-direction:column;text-align:start;white-space:normal}
+.bt-collab-workers li strong{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.bt-collab-workers li span{font-size:var(--bt-font-small);color:var(--bt-ink-2)}
 .bt-collab-list{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scroll-padding:16px;padding:24px var(--collab-gutter) 32px;overflow-wrap:anywhere}
 .bt-collab-groups{display:grid;grid-template-columns:minmax(0,1fr);gap:28px 20px;align-items:start;max-width:1120px;margin-inline:auto}
 .bt-collab-groups>section{container:collab-section / inline-size;min-width:0;grid-column:1/-1}

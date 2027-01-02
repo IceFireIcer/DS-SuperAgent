@@ -9,6 +9,7 @@ import { ROLE_IDS, roleName } from './roles.js'
 import { ROLE_SETTINGS_CSS, RoleChangeReview, sameProfile } from './role-settings.js'
 import { resolveRoleModels } from '../../../src/role-models.ts'
 import { RunPresetSettings, RUN_PRESET_CSS } from './run-presets.js'
+import { useSettingsEdit } from './settings-edits.js'
 
 const roleOptions = ROLE_IDS.map(value => ({ value, label: roleName(value) }))
 const legacyFields = ['name', 'model', 'effort', 'instructions', 'skills', 'color', 'avatar']
@@ -91,6 +92,7 @@ function requireDecision(result) {
 
 function DraftFields({ draft, onChange, onUploading, busy }) {
   const [showCharacters, setShowCharacters] = useState(false)
+  const advanced = useRef(Boolean(draft.effort || draft.skills))
   const patch = change => onChange(current => ({ ...current, ...change }))
   const appearance = change => onChange(current => ({ ...current, appearance: { ...current.appearance, ...change } }))
   const upload = async event => {
@@ -109,13 +111,14 @@ function DraftFields({ draft, onChange, onUploading, busy }) {
       : h('input', { className: 'bt-bs-input', 'aria-label': t(label), disabled: busy, value: draft[key],
         onChange: event => patch({ [key]: event.target.value }), ...props }))
   return h(Card, { title: t('Preset profile') },
+    field('Name', 'name', { required: true, maxLength: 128, autoFocus: true }),
     field('Preset ID', 'id', { required: true, maxLength: 128 }),
-    field('Name', 'name', { required: true, maxLength: 128 }),
     field('Model provider', 'provider', { required: true, maxLength: 128 }),
     field('Model ID', 'model', { required: true, maxLength: 128 }),
-    field('Thinking effort', 'effort', { maxLength: 128 }),
     field('Instructions', 'instructions', { maxLength: 16384 }),
-    field('Skills', 'skills', { placeholder: t('Comma-separated skill names') }),
+    h('details', { open: advanced.current }, h('summary', null, t('Advanced settings')),
+      field('Thinking effort', 'effort', { maxLength: 128 }),
+      field('Skills', 'skills', { placeholder: t('Comma-separated skill names') })),
     h('div', { className: 'bt-set-row bt-product-preset-appearance' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Preset appearance')),
         h('span', { className: 'bt-set-hint' }, t('The appearance stays with the preset, not role permissions.'))),
@@ -143,7 +146,7 @@ export function ProductPresetSettings(props) {
   return h(PresetEditor, { ...props, key: props.binding.instanceId })
 }
 
-function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSettings, onApplied, onReload, rolesDirty }) {
+function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSettings, onApplied, onReload, rolesDirty, initialId }) {
   const instanceId = binding.instanceId
   const [revoked, setRevoked] = useState(false)
   const live = useRef(true)
@@ -187,6 +190,22 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
   const submitting = useRef(false)
   const uploading = useRef(false)
   const trigger = useRef(null)
+  const formLauncher = useRef(null)
+  const targetEntry = useRef(null)
+  const focusedId = useRef(null)
+  useEffect(() => {
+    if (!initialId || !targetEntry.current || focusedId.current === initialId) return
+    targetEntry.current.focus()
+    focusedId.current = initialId
+  }, [items, initialId])
+  const dirty = mode === 'new' && draft && (draft.name || draft.provider || draft.model || draft.instructions || draft.skills
+    || draft.effort || Object.keys(draft.appearance).length) || mode === 'import' && (sourceText || sourceIdentity || sourceBotId)
+  useSettingsEdit({ dirty: Boolean(dirty), saving: () => !!busy })
+  useEffect(() => {
+    if (mode || busy || !formLauncher.current) return
+    formLauncher.current.focus()
+    formLauncher.current = null
+  }, [mode, busy])
   const revision = roleSettings?.revision ?? settingsRevision
   const awaitingRefresh = confirmed !== null && revision < confirmed
   const blocked = stale || awaitingRefresh || refreshError || Boolean(rolesDirty) || !Number.isSafeInteger(revision)
@@ -195,13 +214,23 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
   const refresh = useCallback(async (after, append = false) => {
     const own = ++request.current
     try {
-      const page = requireList(await call('preset-list', { instanceId, limit: 50, ...(after ? { after } : {}) }))
-      if (own !== request.current) return
-      setItems(previous => append ? [...(previous ?? []), ...page.items] : page.items)
-      setCursor(page.cursor ?? null)
+      const pages = []
+      const seen = new Set()
+      let cursor = after
+      do {
+        if (seen.has(cursor)) throw new Error(t('Role presets are unavailable.'))
+        seen.add(cursor)
+        const page = requireList(await call('preset-list', { instanceId, limit: 50, ...(cursor ? { after: cursor } : {}) }))
+        if (own !== request.current) return
+        pages.push(...page.items)
+        cursor = page.cursor ?? null
+        if (!initialId || append || page.items.some(item => item.id === initialId)) break
+      } while (cursor)
+      setItems(previous => append ? [...(previous ?? []), ...pages] : pages)
+      setCursor(cursor)
       setListError('')
     } catch (failure) { if (own === request.current) setListError(failure.message) }
-  }, [call, instanceId])
+  }, [call, instanceId, initialId])
   useEffect(() => {
     live.current = true
     void refresh()
@@ -374,9 +403,9 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
     h(Card, { title: t('Role presets') },
       h('div', { className: 'bt-set-row bt-product-preset-actions' },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy) || items === null || Boolean(listError) || Boolean(mode || review),
-          onClick: () => { setDraft(emptyDraft()); setMode('new'); setError(''); setNotice('') } }, t('New preset')),
+          onClick: event => { formLauncher.current = event.currentTarget; setDraft(emptyDraft()); setMode('new'); setError(''); setNotice('') } }, t('New preset')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy) || items === null || Boolean(listError) || Boolean(mode || review),
-          onClick: () => { setMode('import'); setError(''); setNotice('') } }, t('Review old configuration'))),
+          onClick: event => { formLauncher.current = event.currentTarget; setMode('import'); setError(''); setNotice('') } }, t('Review old configuration'))),
       listError ? h(InlineNotice, { tone: 'danger', action:
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { void refresh() } }, t('Retry')) }, listError) : null,
       items === null && !listError ? h('p', { className: 'bt-set-row bt-main-status', role: 'status' }, t('Loading…')) : null,
@@ -387,7 +416,8 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
           disabled: Boolean(busy), onChange: role => { setApplyRole(role); setReview(null) } })),
         !Number.isSafeInteger(revision) ? h('span', { className: 'bt-set-hint' }, t('Open role settings to load its current revision.')) : null,
         previous[applyRole] ? restoreButton(applyRole, previous[applyRole]) : null) : null,
-      items?.map(entry => h('div', { key: entry.id, className: 'bt-set-row bt-product-preset-item' },
+      items?.map(entry => h('div', { key: entry.id, className: 'bt-set-row bt-product-preset-item',
+        ref: entry.id === initialId ? targetEntry : undefined, tabIndex: -1 },
         h(BotMark, { look: appearanceOf(entry.preset), size: 36, label: entry.preset.name }),
         h('span', { className: 'bt-set-copy' }, h('strong', null, entry.preset.name),
           h('span', { className: 'bt-set-hint' }, `${entry.preset.model.provider}/${entry.preset.model.model} · ${t('Preset')} v${entry.revision}`),
@@ -431,7 +461,7 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
     mode === 'import' && !preview ? h('form', { className: 'bt-product-preset-form', onSubmit: prepare },
       h(Card, { title: t('Review old configuration') },
         h(Row, { label: t('Copy identity'), hint: t('A name for the explicit copy you provide.') },
-          h('input', { className: 'bt-bs-input', 'aria-label': t('Copy identity'), value: sourceIdentity, required: true,
+          h('input', { className: 'bt-bs-input', 'aria-label': t('Copy identity'), value: sourceIdentity, required: true, autoFocus: true,
             disabled: Boolean(busy), onChange: event => setSourceIdentity(event.target.value) })),
         h(Row, { label: t('Legacy role ID') }, h('input', { className: 'bt-bs-input', 'aria-label': t('Legacy role ID'),
           value: sourceBotId, required: true, disabled: Boolean(busy), onChange: event => setSourceBotId(event.target.value) })),
@@ -492,7 +522,7 @@ ${RUN_PRESET_CSS}
 .bt-product-preset-form .bt-actions{justify-content:flex-end;flex-wrap:wrap;gap:8px}
 .bt-product-preset-picker{display:flex;flex-direction:column;gap:12px;margin:0;padding:12px;border:0;border-top:.5px solid var(--bt-line);min-width:0}
 .bt-product-preset-picker .bt-color{width:28px;height:28px}
-.bt-product-presets button:focus-visible,.bt-product-presets input:focus-visible,.bt-product-presets select:focus-visible,
+.bt-product-preset-item:focus,.bt-product-presets button:focus-visible,.bt-product-presets input:focus-visible,.bt-product-presets select:focus-visible,
 .bt-product-presets textarea:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-product-preset-item{flex-wrap:wrap}
 `

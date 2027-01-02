@@ -13,7 +13,7 @@ const actions = { click: 'Click', type: 'Type text', activate: 'Bring to front' 
 
 export function ProductComputerSettings(props) {
   return props.readOnly ? h(InlineNotice, null, t('This setting is unavailable here.'))
-    : h(ComputerControl, { ...props, key: props.binding.instanceId })
+    : h(ComputerControl, { ...props, key: props.scope ?? props.binding.instanceId })
 }
 
 function ComputerControl({ binding, call }) {
@@ -112,6 +112,7 @@ function ComputerControl({ binding, call }) {
         t(states[model.provider] ?? 'Unavailable')), button('Check permissions', () => policy('probe'))) : null,
       enabled && !lease ? h('div', { className: 'bt-computer-idle bt-ps-description' },
         h('span', null, t('Current computer session')), h('span', null, t('No current computer session'))) : null),
+    session,
     enabled ? h(Fragment, null,
       h(Card, { title: t('Allowed applications') },
         ...(model.apps ?? []).map(app => h(Row, { key: app.id, label: app.name, hint: t(levels[app.level]) },
@@ -133,8 +134,7 @@ function ComputerControl({ binding, call }) {
           hint: `${t(actions[entry.action])} · ${new Date(entry.recordedAt).toLocaleString()}`,
         }, button('Review on this computer', () => run('computer-control', {
           operation: 'reconcile', appId: entry.appId, operationId: entry.operationId,
-        }))))) : null,
-      session) : null)
+        }))))) : null) : null)
 }
 
 export const PRODUCT_COMPUTER_CSS = `

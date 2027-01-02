@@ -53,7 +53,7 @@ export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 2
       window.removeEventListener('scroll', scroll, true)
     }
   }, [isOpen, point])
-  return { isOpen, shownPlace, leaving, button, menu, open, close }
+  return { isOpen, shownPlace, leaving, button, menu, open, close, hide: () => setTrigger(null) }
 }
 
 export function focusMenuItem(event, menu, selector = 'button[role^="menuitem"]:not(:disabled)') {

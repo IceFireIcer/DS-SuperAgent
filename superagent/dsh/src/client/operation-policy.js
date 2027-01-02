@@ -29,7 +29,7 @@ function RuleEditor({ rule, busy, cancel, save }) {
     const update = value => setDraft(previous => ({ ...previous, [key]: value }))
     const control = options ? h(MenuSelect, { value: draft[key], disabled: busy, onChange: update,
       options: options.map(value => ({ value, label: name(value) })) })
-      : h('input', { 'aria-label': label, value: draft[key], disabled: busy, required: key !== 'description',
+      : h('input', { 'aria-label': label, value: draft[key], autoFocus: key === 'capability', disabled: busy, required: key !== 'description',
         className: 'bt-bs-input', maxLength: 512, onChange: event => update(event.currentTarget.value) })
     return h(FieldRow, { label, control })
   }
@@ -47,7 +47,10 @@ function RuleEditor({ rule, busy, cancel, save }) {
   }
   const form = useSettingsForm({ submit, busy, valid })
   return h('form', { ...form, onKeyDown: event => {
-    if (event.key === 'Escape' && !busy) { event.preventDefault(); cancel() }
+    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (!busy) cancel()
   } },
   h('p', { className: 'bt-ps-description' }, t('Global, Workspace, Project, Work and Operation rules can each narrow access, with denials taking priority over confirmations and permissions.')),
   field('level', t('Policy level'), levels),
@@ -151,6 +154,15 @@ function PolicySettings({ instanceId, call, approvalId }) {
   const [error, setError] = useState(null)
   const [refresh, setRefresh] = useState(0)
   const command = useRef(null)
+  const launcher = useRef(null)
+  const add = useRef(null)
+  const edit = (event, rule) => { launcher.current = event.currentTarget; setEditor(rule) }
+  useEffect(() => {
+    if (editor || !data || !launcher.current) return
+    const target = launcher.current.isConnected ? launcher.current : add.current
+    target?.focus()
+    launcher.current = null
+  }, [editor, data])
   useEffect(() => {
     let active = true
     setData(null)
@@ -189,10 +201,10 @@ function PolicySettings({ instanceId, call, approvalId }) {
         : h(EmptyState, { title: t('No operation requests.') }),
       !editor && !error ? retry : null),
     h(SectionCard, { title: t('Operation policies') },
-      levels.flatMap(level => data.policies.filter(rule => rule.level === level).map(rule => h(RuleRow, { key: rule.id, rule,
-        busy: busy || !!editor, edit: () => setEditor(rule), save }))),
+      levels.flatMap(level => (data.policies ?? []).filter(rule => rule.level === level).map(rule => h(RuleRow, { key: rule.id, rule,
+        busy: busy || !!editor, edit: event => edit(event, rule), save }))),
       editor ? h(RuleEditor, { rule: editor, busy, save, cancel: () => { setEditor(null); setError(null) } })
-        : h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: busy, onClick: () => setEditor(blank) }, t('Add policy'))))
+        : h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', ref: add, disabled: busy, onClick: event => edit(event, blank) }, t('Add policy'))))
 }
 
 export function OperationPolicySettings({ binding, call, approvalId }) {

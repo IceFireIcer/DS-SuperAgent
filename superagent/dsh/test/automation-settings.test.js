@@ -260,6 +260,171 @@ test('usage opens an attributed brief, links budget limits and keeps unrelated i
   assert.deepEqual(navigate, ['preparations', 'usage-budgets'])
 })
 
+test('follow-up summary joins current revisions across pages, shows zoned schedules and refreshes in place', async t => {
+  const { show, click, document, window } = await mount(t)
+  const visited = []
+  const when = Date.parse('2027-01-01T19:30:00Z')
+  const schedule = { ruleId: 'calendar:a', title: 'Daily', target: { kind: 'main' }, timezone: 'Asia/Shanghai',
+    when: { kind: 'daily', time: '03:30' }, status: 'active', nextAt: when, createdAt: 1 }
+  const rule = { id: 'ci', name: 'Failed checks', enabled: true, mode: 'prepare',
+    match: { actorKinds: ['ci'], addressing: ['direct'], sourceInstanceIds: ['github:org/repo'], textPattern: 'failed' } }
+  let revision = 4
+  const run = { instanceId: 'local', sourceInstanceId: 'github:org/repo', id: 'r4', ruleId: 'ci', ruleRevision: 4,
+    state: 'budget-exhausted', createdAt: 40, eventId: 'new', work: { ticketId: 'ticket-current' } }
+  const call = async (endpoint, payload) => {
+    if (endpoint === 'schedule-list') return { items: [schedule] }
+    if (endpoint === 'schedule-read') return { ...schedule, occurrences: [
+      { dueAt: when - 86400000, status: 'accepted', ticketIds: ['latest'], executionStatus: 'success' },
+      { dueAt: 2, status: 'failed', ticketIds: ['earlier'], updatedAt: when + 1 },
+    ] }
+    if (endpoint === 'proactive-rules') return { revision, control: { paused: false }, rules: [rule], sources: [] }
+    if (endpoint === 'proactive-list') return payload.before
+      ? { items: [run, { ...run, id: 'late', createdAt: 10, summary: 'Late delivery', state: 'failed' }] }
+      : { items: [{ ...run, id: 'r3', ruleRevision: 3, createdAt: 50, summary: 'Obsolete' }], before: 'r3' }
+    if (endpoint === 'supervision') return { run: { last: { status: 'completed', at: 4 } } }
+    assert.ok(Object.hasOwn(responses, endpoint))
+    return responses[endpoint]
+  }
+  await show('scheduled-tasks', { call, readOnly: true, onViewWork: target => visited.push(target) })
+  await click('Follow-up summary')
+  const list = document.querySelector('[data-follow-ups]')
+  const daily = list.querySelector('[data-follow-rule="calendar:a"]')
+  assert.match(daily.textContent, /Asia\/Shanghai/u)
+  assert.match(daily.textContent, /03:30/u)
+  assert.match(daily.textContent, /Work complete/u)
+  assert.doesNotMatch(daily.textContent, /earlier/u)
+  await click('View work', daily)
+  assert.deepEqual(visited, [{ ticketIds: ['latest'] }])
+  const ci = list.querySelector('[data-follow-rule=ci]')
+  assert.match(ci.textContent, /github:org\/repo.*failed/u)
+  assert.match(ci.textContent, /Waiting for budget/u)
+  assert.doesNotMatch(list.textContent, /Obsolete|Late delivery|Disable rule|Stop preparation/u)
+  assert.match(list.textContent, /Inspection complete/u)
+  revision++
+  await act(async () => window.dispatchEvent(new window.Event('online')))
+  assert.equal(list.querySelector('[data-follow-rule=ci]'), ci)
+  assert.match(ci.textContent, /Not triggered yet/u)
+})
+
+test('follow-up controls keep an accepted ticket separate from future deliveries and reconcile retries', async t => {
+  const { show, click, button, document, window } = await mount(t)
+  const schedule = { ruleId: 'calendar:daily', title: 'Morning brief', target: { kind: 'main' }, timezone: 'UTC',
+    when: { kind: 'daily', time: '09:00' }, status: 'active', nextAt: 86_400_000, createdAt: 1 }
+  const source = { enabled: true, revision: 0 }
+  const writes = []
+  const call = async (endpoint, payload) => {
+    if (endpoint === 'schedule-list') return { items: [schedule] }
+    if (endpoint === 'schedule-read') return { ...schedule, occurrences: [
+      { dueAt: 400, status: 'accepted', ticketIds: ['in-flight'], executionStatus: 'worker-running' }] }
+    if (endpoint === 'schedule-source-read') return { ...source }
+    if (endpoint === 'schedule-source-set') {
+      writes.push(payload)
+      if (writes.length === 1) throw new Error('timeout before commit')
+      if (payload.expectedRevision !== source.revision) throw Object.assign(new Error(), { code: 'CONFIG_REVISION_CONFLICT' })
+      source.enabled = payload.enabled
+      source.revision++
+      if (writes.length === 2) throw new Error('timeout after commit')
+      return { enabled: source.enabled }
+    }
+    assert.ok(Object.hasOwn(responses, endpoint), endpoint)
+    return responses[endpoint]
+  }
+  await show('scheduled-tasks', { call })
+  await click('Follow-up summary')
+  const panel = document.querySelector('[data-follow-ups]')
+  const controls = panel.querySelector('[data-follow-control=schedule]')
+  await click('Pause future checks', controls)
+  assert.match(controls.textContent, /Morning brief.*Existing work continues/u)
+  const confirm = button('Confirm pause', controls)
+  await act(async () => { confirm.click(); confirm.click() })
+  assert.equal(writes.length, 1)
+  assert.match(panel.textContent, /unverified/u)
+  await act(async () => window.dispatchEvent(new window.Event('online')))
+  await click('Pause future checks', controls)
+  await click('Confirm pause', controls)
+  assert.deepEqual(writes[0], writes[1])
+  assert.equal(writes[0].expectedRevision, 0)
+  assert.match(panel.querySelector('[data-follow-rule]').textContent, /Running work.*Next check.*Paused/u)
+  await click('Resume future checks', controls)
+  source.revision++
+  await click('Confirm resume', controls)
+  assert.match(panel.textContent, /changed elsewhere/u)
+  await click('Resume future checks', controls)
+  await click('Confirm resume', controls)
+  assert.deepEqual(writes.map(row => row.expectedRevision), [0, 0, 1, 2])
+  assert.equal(source.enabled, true)
+  assert.doesNotMatch(panel.querySelector('[data-follow-rule]').textContent, /Paused/u)
+})
+
+test('follow-up confirmations address a live run, a rule revision and the global preparation control separately', async t => {
+  const { show, click, button, document, window } = await mount(t)
+  const snapshot = { revision: 6, control: { revision: 2, paused: false }, sources: [{ sourceInstanceId: 'github:owner/repo' }],
+    rules: [{ id: 'ci', name: 'Check build', enabled: true, mode: 'execute', budget: { maxRuns: 1 },
+      match: { sourceInstanceIds: ['github:owner/repo'], actorKinds: ['ci'], addressing: ['direct'] } }] }
+  const run = { id: 'r6', eventId: 'event-a', createdAt: 100, sourceInstanceId: 'github:owner/repo', ruleId: 'ci',
+    ruleRevision: 6, state: 'prepared', work: { ticketId: 'one', stage: 'worker-running', assignment: { id: 'a', generation: 'g1' },
+      control: { canStop: true } } }
+  const writes = []
+  let revoked = false
+  const call = async (endpoint, payload) => {
+    if (endpoint === 'proactive-rules') return structuredClone(snapshot)
+    if (endpoint === 'proactive-list') return { items: [structuredClone(run)] }
+    if (endpoint === 'proactive-read') return structuredClone(run)
+    if (Object.hasOwn(responses, endpoint)) return responses[endpoint]
+    if (revoked) throw Object.assign(new Error(), { code: 'CLIENT_REVOKED' })
+    writes.push([endpoint, payload])
+    if (endpoint === 'proactive-stop') {
+      run.state = 'stopped'
+      run.work.stage = 'stopped'
+      run.work.control.canStop = false
+      return structuredClone(run)
+    }
+    if (endpoint === 'proactive-save') {
+      snapshot.rules = payload.rules
+      snapshot.revision++
+      return structuredClone(snapshot)
+    }
+    if (endpoint === 'proactive-pause') {
+      snapshot.control = { revision: snapshot.control.revision + 1, paused: payload.paused }
+      return structuredClone(snapshot.control)
+    }
+    assert.fail(endpoint)
+  }
+  await show('scheduled-tasks', { call })
+  await click('Follow-up summary')
+  const panel = document.querySelector('[data-follow-ups]')
+  await click('Stop this run', panel)
+  assert.match(panel.textContent, /Check build.*one.*Future triggers/u)
+  run.work.assignment.generation = 'g2'
+  await click('Confirm stop', panel)
+  assert.deepEqual(writes, [])
+  await click('Stop this run', panel)
+  await click('Confirm stop', panel)
+  assert.equal(button('Stop this run', panel), undefined)
+  assert.equal(writes[0][1].runId, 'r6')
+  assert.equal(snapshot.rules[0].enabled, true)
+  await click('Disable rule', panel)
+  await click('Confirm disable', panel)
+  assert.equal(writes[1][1].expectedRevision, 6)
+  assert.equal(snapshot.rules[0].enabled, false)
+  assert.deepEqual(snapshot.rules[0].budget, { maxRuns: 1 })
+  await click('Enable rule', panel)
+  await click('Confirm enable', panel)
+  const controls = panel.querySelector('[data-follow-control=preparations]')
+  await click('Pause future checks', controls)
+  await click('Confirm pause', controls)
+  await act(async () => window.dispatchEvent(new window.Event('online')))
+  await click('Resume future checks', controls)
+  await click('Confirm resume', controls)
+  assert.deepEqual(writes.map(([endpoint]) => endpoint), ['proactive-stop', 'proactive-save', 'proactive-save', 'proactive-pause', 'proactive-pause'])
+  assert.deepEqual(writes.slice(-2).map(([, row]) => [row.paused, row.expectedRevision]), [[true, 2], [false, 3]])
+  revoked = true
+  await click('Disable rule', panel)
+  await click('Confirm disable', panel)
+  assert.match(document.body.textContent, /Access changed/u)
+  assert.equal(document.querySelector('[data-follow-ups]'), null)
+})
+
 test('identity changes abort stale settings and revocation clears results and controls', async t => {
   const { show, document, click } = await mount(t)
   const delayed = Promise.withResolvers()
@@ -299,6 +464,7 @@ test('status download matches the feedback preview and remote settings skip priv
     return node
   }
   await show('status', { call, app, openHealth: () => { health++ } })
+  assert.doesNotMatch(document.body.textContent, /sensitive detail|sensitive path|sensitive model|sensitive log|PRIVATE_VALUE/u)
   await click('Dashboard')
   assert.equal(health, 1)
   t.mock.timers.enable({ apis: ['setTimeout'] })

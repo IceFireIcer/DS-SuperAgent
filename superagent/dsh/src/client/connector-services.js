@@ -75,7 +75,7 @@ function ServiceAccess({ item, actions, readOnly, call }) {
         onClick: () => save(grants.filter(row => row !== grant)) }, t('Revoke')) })))
 }
 
-export function ServiceCatalog({ catalog, call, readOnly, reload, openMail }) {
+export function ServiceCatalog({ catalog, call, readOnly, reload, openMail, initialService, addCustom, onBack }) {
   const callback = useRef(reload)
   callback.current = reload
   const pending = catalog.some(item => item.loginId)
@@ -120,5 +120,5 @@ export function ServiceCatalog({ catalog, call, readOnly, reload, openMail }) {
     item.id === 'x' ? h(XConnectorSettings, { call, readOnly, onChanged: reload })
       : item.id === 'mail' ? h('button', { type: 'button', className: 'bt-soft', onClick: openMail }, t('Manage mailboxes')) : row,
     item.state === 'ready' ? h(ServiceAccess, { item, actions, readOnly, call }) : null)
-  return h(ConnectorsPage, { catalog, actions, readOnly, detail })
+  return h(ConnectorsPage, { catalog, actions, readOnly, detail, initialService, addCustom, onBack })
 }

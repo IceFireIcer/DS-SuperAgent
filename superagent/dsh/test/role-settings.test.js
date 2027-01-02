@@ -113,11 +113,80 @@ test('engine inspection is on demand, and registration never implies Worker avai
   assert.match(codex.cells[0].textContent, /Codex.*Not registered/u)
   assert.equal(pi.cells[1].textContent, 'Available')
   assert.match(pi.cells[2].textContent, /Blocked/u)
-  assert.equal(table.querySelector('button, input, select'), null)
+  assert.equal(table.querySelectorAll('button').length, 2)
+  assert.equal(table.querySelector('input, select'), null)
   await click(toggle)
   assert.equal(table.isConnected, false)
   assert.equal(inspections().length, 2)
   assert.equal(requests.some(item => item.endpoint === 'settings-save'), false)
+})
+
+test('Claude Code and Codex open separate details, save a public bundle selection and read it back', async context => {
+  let enabled = false
+  let saved = 0
+  const packageName = '@deepseek-ai/dsh-subagent-claude-code'
+  const manager = {
+    listBundles: async ({ names }) => {
+      assert.deepEqual(Array.from(names), [packageName])
+      return { ok: true, value: [{ name: packageName, version: '0.3.0-rc.1', official: true, availability: 'profile', enabled }] }
+    },
+    setBundleEnabled: async (name, next) => {
+      assert.equal(name, packageName)
+      enabled = next
+      saved++
+      return { ok: true, value: { target: name, enabled, application: 'restart-required' } }
+    },
+  }
+  const { click, document, findButton, requests, responses } = await mountProduct(context, {
+    remotes: { 'remote.pluginManager': manager },
+    responses: { 'worker-engine-status': () => ({ apiVersion: '0.3.0-rc.1', platform: 'win32', arch: 'x64', engines: [
+      { engine: 'claude-code', version: '0.3.0-rc.1', registered: enabled,
+        configuration: { enabled, editable: true }, delegation: { status: 'blocked', blockers: [{ code: 'TOOL_SCOPE_UNAVAILABLE' }] } },
+      { engine: 'codex', version: null, registered: false, configuration: {}, delegation: { status: 'blocked', blockers: [] } },
+    ] }) },
+  })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  await click(document.querySelector('[data-settings-target=engine-claude-code]'))
+  let detail = document.querySelector('[data-engine-detail=claude-code]')
+  assert.ok(detail)
+  assert.match(detail.textContent, /Account.*Unknown/u)
+  assert.equal(findButton('Start delegation', detail).disabled, true)
+  await click(detail.querySelector('input[type=checkbox]'))
+  assert.equal(findButton('Save engine configuration', detail).disabled, false)
+  await click(findButton('Save engine configuration', detail))
+  assert.equal(saved, 1)
+  assert.equal(enabled, true)
+  detail = document.querySelector('[data-engine-detail=claude-code]')
+  assert.match(detail.textContent, /Restart required/u)
+  await click(findButton('Back to engines', detail))
+  await click(findButton('Codex', document.querySelector('.bt-engine-status')))
+  assert.ok(document.querySelector('[data-engine-detail=codex]'))
+  assert.equal(document.querySelector('[data-engine-detail=codex] input'), null)
+  responses['worker-engine-status'] = () => { throw Object.assign(new Error('Access denied'), { code: 'SOURCE_NOT_AUTHORIZED' }) }
+  await click(findButton('Refresh', document.querySelector('[data-engine-detail=codex]')))
+  assert.equal(document.querySelector('[data-engine-detail]'), null)
+  assert.match(document.querySelector('.bt-agent-engines').textContent, /Access denied/u)
+  assert.ok(requests.every(row => row.endpoint !== 'settings-save'))
+})
+
+test('Code Mode qualification is on demand and leaves native role settings intact', async context => {
+  const { click, document, findButton, requests } = await mountProduct(context, { responses: {
+    'code-mode-status': () => ({ runtime: { version: '0.3.0-rc.1', registryVersion: '0.3.0-rc.1', isolation: 'process' },
+      roles: ['ordinary', 'main', 'router', 'worker', 'classic', 'external'].map(role => ({ role, status: 'blocked',
+        configuredModel: { provider: 'mock', model: 'chat' }, blockers: [{ code: 'PRODUCT_CODE_MODE_UNVERIFIED' }] })) }),
+  } })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  assert.equal(requests.some(row => row.endpoint === 'code-mode-status'), false)
+  await click(findButton('Code Mode availability'))
+  const result = document.querySelector('.bt-code-mode-status')
+  assert.equal(result.querySelector('tbody').rows.length, 6)
+  assert.ok(result.textContent.includes('0.3.0-rc.1'))
+  assert.match(result.textContent, /Product authorization and usage integration needs verification/u)
+  assert.equal(requests.filter(row => row.endpoint === 'code-mode-status').length, 1)
+  assert.equal(requests.some(row => row.endpoint === 'settings-save'), false)
+  assert.equal(document.querySelectorAll('.bt-role-editor').length, 3)
 })
 
 test('history uses the recorded route and exact instruction version, including sparse older records', () => {

@@ -8,6 +8,8 @@ import { UsageHeatmap } from './usage-heatmap.js'
 import { AutomationWorkLink } from './automation-work.js'
 import { BackgroundCheckpoints } from './usage-budgets.js'
 import { diagnosticSummary, downloadDiagnosticSummary } from './settings-feedback.js'
+import { DesktopVersions } from './desktop-versions.js'
+import { ReleaseNotes, RELEASE_NOTES_CSS } from './release-notes.js'
 
 const number = value => Number(value ?? 0).toLocaleString()
 const byteCount = value => {
@@ -202,11 +204,14 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
     ])
     if (current !== request.current) return
     if (results[0].status === 'fulfilled') setStatus(results[0].value)
-    else { setStatus(null); setError(results[0].reason.message) }
+    else { setStatus(null); setError(t('Status unavailable')) }
     if (results[1].status === 'fulfilled') setUsage(results[1].value)
-    else { setUsage(null); setError(results[1].reason.message) }
-    if (results[2].status === 'fulfilled') setBackups(results[2].value)
-    else { setBackups([]); setError(t('Backups could not be listed.')) }
+    else { setUsage(null); setError(t(results[1].reason?.message === 'Access denied.' ? 'Access denied.' : 'Usage unavailable.')) }
+    if (results[2].status === 'fulfilled') {
+      setBackups(results[2].value)
+      setConfirm(current => current && results[2].value.find(backup => backup.id === current.id
+        && backup.createdAt === current.createdAt && backup.restorable))
+    } else { setConfirm(null); setBackups([]); setError(t('Backups could not be listed.')) }
     if (results[3].status === 'fulfilled') setDiagnostics(results[3].value)
     else { setDiagnostics(null); setError(t('Diagnostics could not be loaded.')) }
     setBudget(results[4].value ?? null)
@@ -228,11 +233,18 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
     return () => { request.current++ }
   }, [binding.instanceId, call, showStatus, showUsage, showBudgetImpact, readOnly, app])
   useEffect(() => {
+    setUpdates(null)
     if (!showStatus) return
     let current = true
     let changed = false
-    const off = app?.updates?.subscribe?.(value => { changed = true; setUpdates(value) })
-    void app?.updates?.state?.().then(value => { if (current && !changed) setUpdates(value) }).catch(() => {})
+    const off = app?.updates?.subscribe?.(value => {
+      if (!current) return
+      changed = true
+      setUpdates(value)
+    })
+    void app?.updates?.state?.().then(value => { if (current && !changed) setUpdates(value) }).catch(() => {
+      if (current && !changed) setUpdates({ phase: 'failed' })
+    })
     return () => { current = false; off?.() }
   }, [app, showStatus])
 
@@ -241,7 +253,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
     working.current = true
     setBusy(true); setError(null)
     try { await operation(); await refresh() }
-    catch (failure) { setError(t(failure.message)) }
+    catch { setError(t('Could not finish the request. Check the Host connection and try again.')) }
     finally { working.current = false; setBusy(false) }
   }
   const reset = async () => {
@@ -251,8 +263,8 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
   }
   const summary = showStatus ? diagnosticSummary(status, diagnostics) : null
   const downloadDiagnostics = () => downloadDiagnosticSummary(`${JSON.stringify(summary, null, 2)}\n`)
-  const statusRows = status ? [
-    [roleName('main'), `${t({ ready: 'Main ready', running: 'Main running', degraded: 'Main degraded' }[status.main.state])}${status.main.errorCode ? ` · ${status.main.errorCode}` : ''}${status.main.errorMessage ? ` · ${status.main.errorMessage}` : ''}`],
+  const statusRows = showStatus && status ? [
+    [roleName('main'), t({ ready: 'Main ready', running: 'Main running', degraded: 'Main degraded' }[summary.mainState] ?? 'Status unavailable')],
     [t('Processing'), status?.processingPaused ? t('Paused') : t('Running')],
     [t('Semantic inspection'), status?.supervision?.semanticInspection
       ? `${t(status.supervision.semanticInspection.status)}${status.supervision.semanticInspection.errorCode ? ` · ${status.supervision.semanticInspection.errorCode}` : ''}`
@@ -263,7 +275,8 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
   ] : []
   const coverage = usage?.coverage
   const withBudget = showUsage && showBudgetImpact
-  const updateError = updates?.failure === 'install_failed' ? 'Update installation failed' : updates?.failure === 'download_failed' ? 'Update download failed' : null
+  const updateError = updates?.failure === 'install_failed' ? 'Update installation failed'
+    : updates?.failure === 'download_failed' ? 'Update download failed' : updates?.phase === 'failed' ? 'Update check failed' : null
   return h('section', { className: 'bt-ps-content bt-product-operations', 'aria-label': t(showStatus && showUsage ? 'Status and usage' : showStatus ? 'Status' : 'Usage') },
     h('div', { className: 'bt-product-operations-toolbar' },
       h('div', { className: 'bt-product-operations-summary' },
@@ -304,19 +317,24 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
         h('p', { className: 'bt-product-operations-note' }, t('Limits: {roles} role uses · {sessions} Sessions · {events} events per Session', {
           roles: number(coverage.limits.roleUses), sessions: number(coverage.limits.sessions), events: number(coverage.limits.eventsPerSession),
         })))) : null,
-    showStatus ? h(Fragment, null, h(Card, { title: t('Updates') },
-      h(Row, { label: t('DS SuperAgent') }, t(updateCopy(updates?.phase))),
+    showStatus ? h(Fragment, null,
+      h(Card, { title: t('Updates') },
       summary.appVersion ? h(Row, { label: t('Installed version') }, summary.appVersion) : null,
+      h(Row, { label: t('Plugin version') }, summary.pluginVersion),
       summary.dshVersion ? h(Row, { label: 'DSH' }, summary.dshVersion) : null,
-      updates?.version ? h(Row, { label: t('Version') }, updates.version) : null,
-      updateError ? h(InlineNotice, { tone: 'danger' }, t(updateError)) : null,
+      updates?.version && updates.version !== summary.appVersion ? h(Row, { label: t('Available version') }, updates.version) : null,
+      updateError ? h(InlineNotice, { tone: 'danger' }, t(updateError)) : h(Row, { label: t('Status') }, t(updateCopy(updates?.phase))),
       !readOnly && typeof app?.updates?.install === 'function' && updates?.phase === 'downloaded' ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
         onClick: () => { void run(() => app?.updates?.install?.()) } }, t('Install and restart')) : null,
       !readOnly && typeof app?.updates?.check === 'function' && ['failed', 'current', 'available'].includes(updates?.phase) ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
         onClick: () => { void run(() => app.updates.check()) } }, t('Check for updates')) : null,
       !readOnly && typeof app?.updates?.open === 'function' && updates?.phase === 'available' ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
         onClick: () => { void run(() => app.updates.open()) } }, t('Open download page')) : null,
-      updates === null ? h('p', { className: 'bt-product-operations-note' }, t('Updates come with the DS SuperAgent app.')) : null),
+      updates === null ? h('p', { className: 'bt-product-operations-note' }, t('Updates come with the DS SuperAgent app.')) : null,
+      !readOnly && typeof app?.updates?.history === 'function'
+        ? h(DesktopVersions, { key: binding.instanceId, updates: app.updates, busy }) : null),
+    h(ReleaseNotes, { currentVersion: summary.appVersion, availableVersion: updates?.version, remote: readOnly,
+      pending: typeof app?.diagnostics === 'function' && !summary.appVersion, navigate: onNavigate }),
     !readOnly && diagnostics?.backupsAvailable && app?.backups ? h(Card, { title: t('Backups') },
       h('p', { className: 'bt-product-operations-note' }, t('Business state and DSH Sessions are backed up separately. Restores refuse changed authority or unresolved external effects.')),
       h('div', { className: 'bt-product-operations-actions' },
@@ -339,6 +357,8 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
           onClick: () => setConfirm(backup) }, t('Restore')))))
         : h(EmptyState, { title: t('No backups yet.') })) : null,
     h(Card, { title: t('Diagnostics') },
+      h('details', null, h('summary', null, t('Review diagnostic summary')),
+        h('pre', { tabIndex: 0 }, JSON.stringify(summary, null, 2))),
       h('button', { type: 'button', className: 'bt-soft', onClick: downloadDiagnostics }, t('Download diagnostic summary')),
       onNavigate && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('feedback') }, t('Feedback'))),
     !readOnly && diagnostics?.resetAvailable && typeof app?.resetApp === 'function' && h(Card, { title: t('Reset app') },
@@ -348,7 +368,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
         onClick: () => { void run(reset) } }, t('Reset app and clear data')))) : null)
 }
 
-export const PRODUCT_OPERATIONS_CSS = `
+export const PRODUCT_OPERATIONS_CSS = RELEASE_NOTES_CSS + `
 .bt-product-operations-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;min-height:32px;color:var(--bt-ink-2);font-size:var(--bt-ps-small)}
 .bt-product-operations-summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px}
 .bt-product-operations-summary>span:not([role],.bt-set-hint){color:var(--bt-ink)}

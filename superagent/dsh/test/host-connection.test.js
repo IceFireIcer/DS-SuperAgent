@@ -7,6 +7,25 @@ const hostTrigger = document => document.querySelector('.bt-sidebar-tools .bt-ho
 const hostMenu = document => document.querySelector('.bt-host-menu:not([inert])')
 const dialog = document => document.querySelector('.bt-main-connect-dialog')
 
+test('an unavailable client list can be retried without credential changes or exposing a raw error', async context => {
+  let available = false
+  const { click, document, findButton, requests } = await mountProduct(context, { responses: {
+    'clients-list': () => {
+      if (!available) throw new Error('private diagnostic')
+      return [{ id: 'reader', label: 'Office desk', grants: [{ capabilities: ['read'] }] }]
+    },
+    'client-gateway-status': () => ({ instanceId: 'fixture', enabled: false }),
+  } })
+  await click(hostTrigger(document))
+  await click(findButton('Remote clients', hostMenu(document)))
+  const clients = document.querySelector('[data-part="remote-clients"]')
+  assert.doesNotMatch(clients.textContent, /private diagnostic/u)
+  available = true
+  await click(findButton('Retry', clients))
+  assert.match(clients.textContent, /Office desk.*Read-only/u)
+  assert.equal(requests.some(({ endpoint }) => ['client-enroll', 'client-revoke'].includes(endpoint)), false)
+})
+
 test('local Host status offers explicit connection and the existing remote clients settings', async context => {
   const clientsList = []
   let confirmRevoke = false

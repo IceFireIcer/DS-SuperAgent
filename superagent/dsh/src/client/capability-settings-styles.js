@@ -17,6 +17,12 @@ export const CAPABILITY_SETTINGS_CSS = `
 .bt-capabilities .bt-ps-control>.bt-ps-chip{flex:none}
 .bt-capabilities .bt-product-resource-row{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;max-width:100%}
 .bt-capabilities .bt-ps-control textarea.bt-bs-input{min-height:144px;line-height:1.5}
+.bt-capabilities [data-capability-impact=summary]{margin:12px var(--bt-ps-inset,16px);color:var(--bt-ink);font-weight:500}
+.bt-impact-rows{max-height:38vh;overflow:auto;overscroll-behavior:contain}
+.bt-impact-rows+.bt-ps-actions{padding:12px var(--bt-ps-inset,16px);justify-content:flex-end}
+:is(.bt-capabilities,.bt-work-detail) [data-mcp-history]{display:grid;gap:8px;padding:12px;overflow-wrap:anywhere;justify-items:start}
+:is(.bt-capabilities,.bt-work-detail) [data-mcp-event]{display:grid;min-width:0;gap:5px;justify-items:start;border-top:1px solid var(--bt-line);padding-block:10px;width:100%}
+:is(.bt-capabilities,.bt-work-detail) [data-mcp-event]>span{color:var(--bt-ink-2);font-size:var(--bt-ps-small,13px)}
 :is(.bt-capabilities,.bt-computer-settings,.bt-plugin-state) :is(.bt-soft,.bt-ps-chip){
   box-sizing:border-box;max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;text-align:start
 }

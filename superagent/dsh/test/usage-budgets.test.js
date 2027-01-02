@@ -128,6 +128,16 @@ test('scope changes drop stale values and destructive changes need explicit conf
   assert.equal(button('Edit'), undefined)
 })
 
+test('a fully reserved budget comes first and cancelling the editor returns to its row', async t => {
+  const { document, button, click } = await mount(t, async () => ({ budgets: [rule,
+    { ...rule, id: 'limited', targetId: 'repo-b', remaining: { ...rule.remaining, calls: 0 } }] }))
+  const first = button('Edit')
+  assert.match(first.closest('section').textContent, /repo-b.*Budget exhausted/u)
+  await click('Edit')
+  await click('Cancel')
+  assert.equal(document.activeElement, first)
+})
+
 test('historical embedding budgets show usage and allow removal without offering configuration', async t => {
   const { document, button, click, select, trigger } = await mount(t, async endpoint => {
     assert.equal(endpoint, 'usage-budget-list')

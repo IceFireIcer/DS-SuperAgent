@@ -87,6 +87,8 @@ test('auxiliary rows expand one at a time and restore focus after a menu closes'
   })
   const classification = page.querySelector('button[aria-label="Event classification"]')
   const summary = page.querySelector('button[aria-label="Summary and compression"]')
+  assert.ok(classification.textContent.includes('Follow Main · main-route/main-model'))
+  assert.match(classification.textContent, /Ready for authorized data/u)
   await click(classification)
   assert.equal(classification.getAttribute('aria-expanded'), 'true')
   assert.equal(page.querySelectorAll('[role=region]').length, 1)
@@ -112,6 +114,7 @@ test('legacy custom configurations remain selected without a saved source field'
   })
 
   const section = page.querySelector('section')
+  assert.ok(section.textContent.includes('Custom model · fixture-route/fixture-classifier'))
   await click(section.querySelector('button[aria-label="Event classification"]'))
   assert.equal(section.querySelector('button[aria-label^="Event classification · Model source: "]').dataset.value, 'custom')
   assert.equal(section.querySelector('button[aria-label^="Event classification · Provider: "]').dataset.value, 'fixture-route')

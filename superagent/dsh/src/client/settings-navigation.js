@@ -17,6 +17,7 @@ export const SETTINGS_GROUPS = [
   ] },
   { id: 'tools', label: 'Skills and tools', icon: 'tools', cluster: 'setup', pages: [
     { id: 'capabilities', label: 'Capability library' },
+    { id: 'extensions', label: 'Extensions' },
     { id: 'built-in-plugins', label: 'Built-in plugins' },
     { id: 'browser', label: 'Browser', tabs: [
       { id: 'browser-resources', label: 'Browser resources' },
@@ -92,6 +93,7 @@ const searchTerms = {
     'low cost', 'balanced', 'high performance', 'autonomous', '低成本', '均衡', '高性能', '自主运行'],
   capabilities: ['工具授權', '工具權限', '工具核准', '技能庫', '能力庫', 'skill', 'MCP', 'tool permissions', 'tool authorization', 'tool approval', 'tool access', 'bundle', 'loading policy', '工具授权', '工具权限', '工具审批', '技能', '能力包', '加载策略'],
   'built-in-plugins': ['agent plugins', '插件', '內建外掛', '內置插件'],
+  extensions: ['extension directory', 'extensions catalog', 'all extensions', '扩展目录', '扩展中心', '全部扩展', '擴充功能目錄'],
   'browser-resources': ['browser profiles', 'cookies', 'browser access', '浏览器资源', '瀏覽器資源', '瀏覽器設定檔'],
   'browser-plugin': ['browser extension', '浏览器插件', '浏览器扩展', '瀏覽器外掛', '瀏覽器擴充功能'],
   computer: ['desktop control', 'computer use', '电脑操控', '电脑控制', '電腦操控', '電腦控制'],
@@ -128,7 +130,12 @@ const searchLabels = label => [label, t(label), DICTIONARY.zh[label], DICTIONARY
 const availableOrOverview = (entry, available) => entry.id === 'overview' || available(entry)
 
 function searchControl(phrase) {
-  if (['claude', 'claude code', 'codex', 'agent engine', 'agent engine status', '引擎状态', '引擎狀態', 'agent 引擎状态', 'agent 引擎狀態'].includes(phrase)) {
+  if (['claude', 'claude code', 'claudecode'].includes(phrase)) return { section: 'roles', control: 'engine-claude-code', label: 'Claude Code' }
+  if (phrase === 'codex') return { section: 'roles', control: 'engine-codex', label: 'Codex' }
+  if (['code mode', 'codemode', 'ptc', '代码模式', '程式碼模式'].includes(phrase)) {
+    return { section: 'roles', control: 'code-mode', label: t('Code Mode availability') }
+  }
+  if (['agent engine', 'agent engine status', '引擎状态', '引擎狀態', 'agent 引擎状态', 'agent 引擎狀態'].includes(phrase)) {
     return { section: 'roles', control: 'agent-engines', label: t('Agent engine status') }
   }
   if (['mail', 'mailbox', 'mailboxes', '邮箱', '信箱', '郵箱'].includes(phrase)) {
@@ -136,6 +143,13 @@ function searchControl(phrase) {
   }
   if (['motion', 'animation', 'animations', '动效', '动画', '動效', '動畫'].includes(phrase)) {
     return { section: 'appearance', control: 'animation', label: t('Animation') }
+  }
+  if (['dark', 'dark mode', 'light', 'light mode', 'color mode', 'colour mode', 'follow system',
+    '深色', '浅色', '淺色', '深色模式', '浅色模式', '淺色模式', '颜色模式', '顏色模式', '跟随系统', '跟隨系統'].includes(phrase)) {
+    return { section: 'appearance', control: 'color-mode', label: t('Color mode') }
+  }
+  if (['font', 'font size', 'text size', 'content font size', '字号', '字號', '内容字号', '內容字號', '字体', '字體', '字型', '字体大小', '字型大小'].includes(phrase)) {
+    return { section: 'appearance', control: 'font-size', label: t('Content font size') }
   }
   const match = /^(main|router|worker)(?: ?(?:models?|模型))?$/u.exec(phrase)
   if (match) return { section: 'roles', control: match[1] + '-model', label: t('{role} model', { role: roleName(match[1]) }) }

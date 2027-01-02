@@ -35,11 +35,11 @@ async function withImage(side, call, origin, signal) {
 }
 
 // A page, its comparison, and any handoff to a browser or download share one access lifetime.
-export function previewSession(origin, selection, handlers) {
+export function previewSession(origin, selection, handlers, reading, onVersion) {
   const state = createSource({ loading: true })
   let active
   let revoked = false
-  let current = { selected: previewSelection(selection), offsets: [0], compareOffsets: [0] }
+  let current = reading?.preview ?? { selected: previewSelection(selection), offsets: [0], compareOffsets: [0] }
 
   function cancel() {
     active?.abort()
@@ -64,6 +64,7 @@ export function previewSession(origin, selection, handlers) {
     if (revoked) return
     cancel()
     current = next
+    if (reading) reading.preview = current
     const { selected, comparison, offsets, compareOffsets } = current
     const offset = offsets.at(-1), compareOffset = compareOffsets.at(-1)
     const controller = new AbortController()
@@ -88,6 +89,7 @@ export function previewSession(origin, selection, handlers) {
   }
 
   function select(value, compare) {
+    if (!compare && onVersion) return onVersion({ ...value, criterionId: origin.criterionId })
     const selected = compare ? current.selected : previewSelection(value)
     const comparison = compare && value ? previewSelection(value) : undefined
     return load({ selected, comparison, offsets: [0], compareOffsets: [0] })

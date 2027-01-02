@@ -7,6 +7,7 @@ import { RenameField } from './conversation-nav.js'
 import { ChatsIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, FolderIcon, GaugeIcon, PeopleIcon, PencilIcon, PinIcon, PlugIcon, PlusIcon, SlidersIcon } from './icons.js'
 import { t } from './i18n.js'
 import { NotificationList } from './shell-notification-list.js'
+import { useWorkInbox, WORK_INBOX_CSS } from './work-inbox.js'
 import { spring, SPRING_SHAPE, SPRING_TAP } from './motion.js'
 
 const pinnedKey = 'ds-superagent-pinned-pages'
@@ -82,8 +83,9 @@ function navigateByKey(event) {
     if (!event.repeat) event.target.click()
     return
   }
-  const buttons = [...event.currentTarget.querySelectorAll('button:enabled')]
-  const index = buttons.indexOf(event.target)
+  const buttons = [...event.currentTarget.querySelectorAll('button:enabled:not([data-pending-work])')]
+  const target = event.target.matches('[data-pending-work]') ? event.target.parentElement.querySelector('[data-page]') : event.target
+  const index = buttons.indexOf(target)
   const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: -1 }[event.key]
   if (next === undefined || index < 0) return
   event.preventDefault()
@@ -93,7 +95,7 @@ function navigateByKey(event) {
 export function WorkbenchNav(props) {
   const { conversation } = props
   // Remounting also aborts any in-flight export when authority or the session changes.
-  return h(PageBar, { ...props, key: JSON.stringify(conversation?.key) })
+  return h(PageBar, { ...props, key: JSON.stringify([conversation?.key, props.workInbox?.identity]) })
 }
 
 function PageHint({ button, page, expanded }) {
@@ -173,13 +175,13 @@ function useIslandTrack(track, size, expanded, focus, overflow, menuOpen) {
   return scroll
 }
 
-function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger, showMenu, activate }) {
+function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger, showMenu, activate, inbox }) {
   const track = useRef(null)
   const [noticesOpen, setNoticesOpen] = useState(false)
   const [interaction, setInteraction] = useState({})
   const { pointer, focus, tip } = interaction
   const narrow = slots < 3
-  const held = menuOpen || noticesOpen
+  const held = menuOpen || noticesOpen || inbox.expanded
   const expanded = Boolean(pointer || focus || held)
   const compact = narrow ? [selected, ...entries.filter(page => page.id === 'new')] : entries.filter(page => page.compact)
   // Add a pair of seats or none. A single extra seat would shift every target by half a step.
@@ -237,6 +239,7 @@ function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger
     },
   }, pages.map(page => {
     const actions = page.id === 'actions'
+    const work = page.id === 'work'
     const badge = page.id === 'main' && notices?.items.length > 0
     return h('div', { className: 'bt-island-item', key: page.id, 'data-entry': page.id },
       h('button', { type: 'button', 'data-page': page.id,
@@ -245,7 +248,11 @@ function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger
         'aria-keyshortcuts': page.id === 'main' ? 'Control+l Meta+l' : undefined,
         'aria-haspopup': actions ? 'menu' : undefined, 'aria-expanded': actions ? menuOpen && trigger === page.id : undefined,
         disabled: (!page.open && !actions) || page.busy,
-        onClick: event => actions ? showMenu(page, event.currentTarget) : activate(page),
+        onClick: event => {
+          if (inbox.expanded) inbox.hide()
+          if (actions) showMenu(page, event.currentTarget)
+          else activate(page)
+        },
         onContextMenu: page.pin ? event => openPinMenu(event, page) : undefined,
         onKeyDown: event => {
           if (event.nativeEvent.isComposing) return
@@ -255,19 +262,23 @@ function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger
             showMenu(page, event.currentTarget)
           }
         },
-      }, h(page.icon), page.status && !badge && h('span', { className: 'bt-island-dot', 'aria-hidden': true },
+        ...(work ? inbox.seat : {}),
+      }, h(page.icon), page.status && !badge && !(work && inbox.badge) && h('span', { className: 'bt-island-dot', 'aria-hidden': true },
         page.count ? (page.count > 99 ? '99+' : page.count) : null)),
+      work && inbox.badge,
       badge ? h(NotificationList, { ...notices, onExpandedChange: setNoticesOpen }) : null)
   })), overflow && scrollButton(1, t('Scroll right'), ChevronRightIcon),
-  hinted && h(PageHint, { button: tip, page: hinted, expanded }))
+  hinted && h(PageHint, { button: tip, page: hinted, expanded }), inbox.panel)
 }
 
 function PageBar({ actions, current, title, unread, pending, workPending, decisionCount, healthLabel, conversationCreating,
-  modalOpen, children, conversation, views, notices }) {
+  modalOpen, children, conversation, views, notices, workInbox }) {
   const [pinned, setPinned] = useState(readPins)
   const [editing, setEditing] = useState(false)
   const [trigger, setTrigger] = useState(null)
   const menu = useAnchoredMenu({ dismiss: modalOpen, minWidth: trigger === 'actions' ? 264 : 200 })
+  const inbox = useWorkInbox(workInbox, modalOpen || menu.isOpen || editing)
+  const count = inbox.count ?? decisionCount
   const active = current === 'main' ? views?.entries.find(view => view.active) : null
   const currentTitle = title ?? conversation?.title
   const primary = [
@@ -275,8 +286,8 @@ function PageBar({ actions, current, title, unread, pending, workPending, decisi
       status: pending && t('Needs your decision') },
     { id: 'main', name: t('Conversation'), icon: ChatsIcon, open: actions.openMain, compact: true,
       status: unread && t('Unread activity') },
-    { id: 'work', name: t('Work'), icon: FolderIcon, open: actions.openWork, compact: true, count: decisionCount,
-      status: decisionCount ? t('Pending decisions · {count}', { count: decisionCount }) : workPending && t('Needs attention') },
+    { id: 'work', name: t('Work'), icon: FolderIcon, open: actions.openWork, compact: true, count,
+      status: count ? t('Pending decisions · {count}', { count }) : workPending && t('Needs attention') },
     { id: 'health', name: t('Dashboard'), icon: GaugeIcon, open: actions.openHealth, compact: true, status: healthLabel },
     { id: 'new', name: t('New conversation'), icon: PlusIcon, open: actions.createConversation,
       busy: conversationCreating, status: conversationCreating && t('Creating…') },
@@ -354,12 +365,13 @@ function PageBar({ actions, current, title, unread, pending, workPending, decisi
     h('nav', { className: 'bt-pages', ref: bar, 'aria-label': t('Workspace pages') },
       h('span', { className: 'bt-page-heading' },
         location && !editing && h('strong', { className: 'bt-page-location', title: location.name }, location.name), heading),
-      h(NavigationIsland, { entries, selected, activate, slots, notices, showMenu, trigger, menuOpen: menu.isOpen || editing }),
+      h(NavigationIsland, { entries, selected, activate, slots, notices, inbox, showMenu, trigger, menuOpen: menu.isOpen || editing }),
       h('span', { className: 'bt-workbench-tools' }, children)),
     popup)
 }
 
 export const WORKBENCH_CSS = `
+${WORK_INBOX_CSS}
 .bt-workbench-panel{height:100%;min-height:0;min-width:0;display:flex;flex-direction:column;box-sizing:border-box;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-main)}
 .bt-workbench-panel>:is(.bt-main-conversation,.bt-observation){height:auto;flex:1;min-height:0}
 .bt-workbench-nav{display:flex;align-items:center;gap:16px;box-sizing:border-box;min-width:0;max-width:100%;font:var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);color:var(--bt-ink);flex:none;-webkit-app-region:drag;container-type:inline-size}

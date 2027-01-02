@@ -89,6 +89,16 @@ async function withPresets(call, settingsRevision, inspect, onReload) {
   }
 }
 
+test('new preset focuses the primary field and returns to the launcher after cancelling', async () => {
+  await withPresets(async () => ({ items: [] }), 1, async ({ doc, click }) => {
+    await click('New preset')
+    assert.equal(doc.activeElement.getAttribute('aria-label'), 'Name')
+    assert.ok(doc.querySelector('[aria-label="Thinking effort"]').closest('details:not([open])'))
+    await click('Cancel')
+    assert.equal(doc.activeElement.textContent, 'New preset')
+  })
+})
+
 test('new presets retain the draft and command ID on failure, then apply only after a revision receipt', async () => {
   const calls = []
   let fail = true

@@ -3,12 +3,13 @@ import { instructionProblem } from '../../../src/instruction-history.ts'
 import { resolveRoleModels } from '../../../src/role-models.ts'
 import { MAIN_LOOK } from './characters.js'
 import { dateLocale, t } from './i18n.js'
-import { ChevronDownIcon } from './icons.js'
+import { AgentEngines } from './agent-engines.js'
 import { BotMark } from './mark.js'
 import { MenuSelect } from './menu-select.js'
 import { roleModelReady } from './model-readiness.js'
 import { Card, Row } from './product-card.js'
 import { StatusChip } from './product-settings-components.js'
+import { ProductTour, PRODUCT_TOUR_CSS } from './product-tour.js'
 import { RoleInstructions } from './role-instructions.js'
 import { ROLE_IDS, roleName } from './roles.js'
 
@@ -159,13 +160,13 @@ function RoleEditor({ role, snapshot, profile, mainModel, modelOptions, efforts,
     ))
 }
 
-function ModelImpact({ base, draft }) {
+function ModelImpact({ base, draft, preview }) {
   const before = resolveRoleModels(base)
   const after = resolveRoleModels(draft)
   const changed = role => before[role]?.modelSource !== after[role]?.modelSource
     || before[role]?.model?.provider !== after[role]?.model?.provider
     || before[role]?.model?.model !== after[role]?.model?.model
-  if (!ROLE_IDS.some(changed)) return null
+  if (!preview && !ROLE_IDS.some(changed)) return null
   const route = (role, profile) => h('td', null, modelLabel(profile?.model),
     role !== 'main' && profile && h('span', { className: 'bt-ps-hint' }, sourceLabel(profile)))
   return h('table', { className: 'bt-role-table bt-model-impact', 'aria-label': t('Model changes') },
@@ -179,75 +180,35 @@ function ModelImpact({ base, draft }) {
     })))
 }
 
-const engineNames = { dsh: 'DSH', 'dsh-sdk': 'DSH SDK', 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi' }
-const engineBlockers = {
-  PACKAGE_UNAVAILABLE: 'Package information unavailable', PROVIDER_UNAVAILABLE: 'Execution service unavailable',
-  DELEGATION_DISABLED: 'Delegation disabled', UNVERIFIED_PLATFORM: 'Unverified platform',
-  UNVERIFIED_API_VERSION: 'Unverified package or API version', AGENT_RUNTIME_UNAVAILABLE: 'Agent runtime unavailable',
-  TOOL_SCOPE_UNAVAILABLE: 'Tool and path limits unavailable', USAGE_UNAVAILABLE: 'Usage and budget tracking unavailable',
-  DEPTH_SCOPE_UNAVAILABLE: 'Delegation depth limit unavailable', WORKER_LIFECYCLE_UNAVAILABLE: 'Worker lifecycle unsupported',
+function modelTour(draft, modelOptions) {
+  const roles = resolveRoleModels(draft)
+  const steps = ROLE_IDS.map(role => {
+    const name = roleName(role)
+    const model = modelLabel(roles[role]?.model)
+    const description = role === 'main'
+      ? modelOptions.some(option => !option.disabled)
+        ? t('Main uses {model} in this draft. Choose a model here to change the conversation and any following roles.', { model })
+        : t('No models are available. Connect a provider in Models to choose a model for Main.')
+      : roles[role]?.modelSource === 'main'
+        ? t('{role} follows Main and will use {model}. Its thinking effort stays independent.', { role: name, model })
+        : t('{role} uses its own model, {model}. Choose Follow Main to keep them in sync.', { role: name, model })
+    return { target: '[data-settings-target=' + role + '-model]', title: t('{role} model', { role: name }), description }
+  })
+  return [...steps, { target: '.bt-model-impact', title: t('Model changes'),
+    description: t('Compare the saved routes with this draft. Only following roles switch with Main. Save configuration to apply changes.') }]
 }
 
-function Admission({ value }) {
-  if (value?.status === 'available') return h(StatusChip, { tone: 'success' }, t('Available'))
-  if (value?.status !== 'blocked') return t('Unknown')
-  const reasons = Array.isArray(value.blockers) ? value.blockers.filter(item => typeof item?.code === 'string') : []
-  if (!reasons.length) return t('Blocked')
-  return h('details', null, h('summary', null, t('Blocked')),
-    h('ul', { className: 'bt-ps-hint' }, reasons.map(({ code }) =>
-      h('li', { key: code }, Object.hasOwn(engineBlockers, code) ? t(engineBlockers[code]) : code))))
-}
-
-function EngineList({ instanceId, call }) {
-  const [engines, setEngines] = useState(null)
-  const [attempt, setAttempt] = useState(0)
-  useEffect(() => {
-    const controller = new AbortController()
-    async function load() {
-      try {
-        const result = await call('worker-engine-status', { instanceId }, controller.signal)
-        if (controller.signal.aborted) return
-        const valid = Array.isArray(result?.engines) && result.engines.every(item => typeof item?.engine === 'string')
-        setEngines(valid ? result.engines : undefined)
-      } catch (error) {
-        if (!controller.signal.aborted) setEngines(error?.code === 'SOURCE_NOT_AUTHORIZED' ? 'denied' : undefined)
-      }
-    }
-    void load()
-    return () => controller.abort()
-  }, [instanceId, call, attempt])
-  if (engines === null) return h('span', { role: 'status' }, t('Loading…'))
-  if (engines === 'denied') return h('span', { role: 'alert' }, t('Access denied.'))
-  if (!engines) return h('div', { className: 'bt-ps-actions' }, h('span', { role: 'alert' }, t('Capability status unavailable')),
-    h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
-      onClick: () => { setEngines(null); setAttempt(attempt + 1) } }, t('Retry')))
-  if (!engines.length) return h('span', { role: 'status' }, t('No engines reported by this Host.'))
-  return h('table', { className: 'bt-role-table bt-engine-status', 'aria-label': t('Agent engine status') },
-    h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('Agent engine')),
-      h('th', { scope: 'col' }, t('Delegation')), h('th', { scope: 'col' }, t('Independent Worker')))),
-    h('tbody', null, engines.map(({ engine, version, registered, delegation, worker }) => h('tr', { key: engine },
-      h('th', { scope: 'row' }, Object.hasOwn(engineNames, engine) ? engineNames[engine] : engine,
-        h('span', { className: 'bt-ps-hint' }, [registered === true ? t('Registered') : registered === false ? t('Not registered') : t('Unknown'),
-          version].filter(Boolean).join(' · '))),
-      h('td', null, h(Admission, { value: delegation })), h('td', null, h(Admission, { value: worker }))))))
-}
-
-function AgentEngines({ instanceId, call }) {
-  const [open, setOpen] = useState(false)
-  const id = useId()
-  return h('div', { className: 'bt-agent-engines' },
-    h('button', { type: 'button', className: 'bt-set-row', 'data-settings-target': 'agent-engines', 'aria-expanded': open, 'aria-controls': id,
-      onClick: () => setOpen(!open) }, t('Agent engine status'), h(ChevronDownIcon)),
-    h('div', { id, hidden: !open }, open && h(EngineList, { instanceId, call })))
-}
-
-export function RoleEditors({ snapshot, base = snapshot.roles, draft, problem, instanceId, call, remote, ...controls }) {
+export function RoleEditors({ snapshot, base = snapshot.roles, draft, problem, instanceId, call, remote, ctx, scope, catalogGeneration, ...controls }) {
+  const [preview, setPreview] = useState(false)
   return h('div', { className: 'bt-role-editors' },
+    base && h(ProductTour, { label: t('How model following works'), scope: '.bt-role-editors',
+      steps: modelTour(draft, controls.modelOptions ?? []), onOpenChange: setPreview }),
     h('div', { className: 'bt-role-grid' }, ROLE_IDS.map(role => draft[role] && h(RoleEditor, {
       key: role, role, snapshot, profile: draft[role], mainModel: draft.main?.model,
       problem: problem?.role === role ? problem : null, ...controls }))),
-    base && h(ModelImpact, { base, draft }),
-    !remote && instanceId && call && h(AgentEngines, { key: instanceId, instanceId, call }))
+    base && h(ModelImpact, { base, draft, preview }),
+    !remote && instanceId && call && h(AgentEngines, { key: scope ?? instanceId, instanceId, call, ctx,
+      revision: snapshot.revision, catalogGeneration }))
 }
 
 const fields = [
@@ -311,7 +272,7 @@ export function RoleChangeReview({ snapshot, review, instanceId, call, blocked, 
       t(restore ? 'Restore role' : 'Apply preset'))))
 }
 
-export const ROLE_SETTINGS_CSS = `
+export const ROLE_SETTINGS_CSS = PRODUCT_TOUR_CSS + `
 .bt-role-editors{container:role-editors / inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--bt-ps-gap);min-width:0}
 .bt-role-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:16px}
 @container role-editors (width < 744px){.bt-role-grid{grid-template-columns:minmax(0,1fr)}}
@@ -351,8 +312,19 @@ export const ROLE_SETTINGS_CSS = `
 .bt-role-editors .bt-role-table tbody th,.bt-role-editors .bt-model-impact thead th:first-child{color:var(--bt-ink);font-weight:600}
 .bt-model-impact tr[data-changed] td:last-child,.bt-model-impact tr[data-changed] td:last-child .bt-ps-hint{color:var(--bt-accent-text)}
 .bt-model-impact tr[data-changed] td:last-child{font-weight:500}
-.bt-agent-engines .bt-set-row{justify-content:space-between;font-weight:500;cursor:pointer;--bt-ps-inset:0px}
-.bt-agent-engines .bt-set-row:hover,.bt-engine-status summary:hover{color:var(--bt-accent-text)}
+.bt-agent-engines .bt-engine-toggle{justify-content:space-between;font-weight:500;cursor:pointer;--bt-ps-inset:0px}
+.bt-agent-engines .bt-engine-toggle:hover,.bt-engine-status summary:hover{color:var(--bt-accent-text)}
+.bt-engine-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.bt-engine-head .bt-engine-toggle{flex:1;min-width:145px}
+.bt-engine-head button[aria-expanded=true]:not(.bt-engine-toggle){color:var(--bt-accent-text);background:var(--bt-sidebar)}
+.bt-engine-body{display:grid;gap:10px;min-width:0;overflow-wrap:anywhere;margin:8px 0 12px}
+.bt-engine-body .bt-ps-actions{flex-wrap:wrap}
+.bt-engine-body .bt-ps-description{margin:0}
+.bt-engine-body h3{font-size:var(--bt-font-body);margin:0 auto 0 0}
+.bt-engine-body .bt-engine-scope{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.bt-engine-body .bt-engine-scope label{display:flex;align-items:center;gap:6px}
+.bt-agent-engines .bt-role-table .bt-engine-open{padding:0;color:var(--bt-accent-text);font-weight:600;cursor:pointer}
+.bt-agent-engines .bt-role-table .bt-engine-open:hover{text-decoration:underline}
 .bt-agent-engines button[aria-expanded=true] svg{transform:rotate(180deg)}
 .bt-agent-engines .bt-engine-status th:first-child{width:36%}
 .bt-engine-status ul{margin:4px 0 0;padding-inline-start:16px}

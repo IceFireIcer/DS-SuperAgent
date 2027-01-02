@@ -85,6 +85,7 @@ export function UsageHeatmap({ now, rows, compact = false, coverage }) {
     h('div', { className: 'bt-us-card-head' }, h(compact ? 'h2' : 'h3', null, title), h('span', { className: 'bt-us-head-note' }, summary)),
     notices.length ? h('span', { className: 'bt-us-head-note', role: 'status' }, notices.join(' · ')) : null,
     h('div', { className: 'bt-us-heat-scroll', role: 'region', 'aria-label': title, tabIndex: 0,
+      'data-settings-target': compact ? undefined : 'usage-grid',
       onKeyDown: compact ? undefined : moveDay, 'aria-keyshortcuts': compact ? undefined : 'ArrowUp ArrowDown ArrowLeft ArrowRight' },
       h('div', { className: 'bt-us-heat-months', 'aria-hidden': true }, months),
       h('div', { className: 'bt-us-heat-plot', onMouseLeave: compact ? undefined : () => setHover(null) },

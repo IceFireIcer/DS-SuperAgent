@@ -50,6 +50,7 @@ test('capability settings save scoped rules, select work and display the recorde
       bindings: [{ role: 'worker', workItemId: 'work-1', environmentId: 'env-1' }], policies: [] }
     const calls = []
     let current = structuredClone(item)
+    let staleBinding = false
     let conflictOnSave = false
     const extension = { id: 'ext', revision: 2, purpose: 'Inspect the report', permissions: ['read'], requiresRestart: false,
       candidate: { kind: 'agent-plugin', source: 'npm', name: 'test-extension', version: '1.0.0', dependencies: [] },
@@ -59,11 +60,32 @@ test('capability settings save scoped rules, select work and display the recorde
     const call = async (endpoint, payload) => {
       calls.push({ endpoint, payload: structuredClone(payload) })
       if (endpoint === 'capability-list') return { items: current ? [structuredClone(current)] : [] }
+      if (endpoint === 'capability-preview') {
+        const change = payload.change
+        if (change.endpoint === 'capability-request-review') return { id: extension.id, revision: extension.revision,
+          reviewKey: 'request-review', request: extension, rows: [] }
+        const scope = change.scope ?? { role: 'worker' }
+        return { id: change.id, revision: change.expectedRevision, reviewKey: 'preview-' + change.expectedRevision,
+          rows: [{ scope, id: change.id, name: item.name, effect: 'removed',
+            before: { approved: true, bound: true, discoverable: true }, after: { approved: true, bound: false, reason: 'binding' } }] }
+      }
+      if (endpoint === 'capability-bind') {
+        assert.equal(payload.reviewKey, 'preview-' + payload.expectedRevision)
+        if (staleBinding) {
+          staleBinding = false
+          current.revision++
+          throw Object.assign(new Error('Access changed.'), { code: 'CAPABILITY_REVISION_CONFLICT' })
+        }
+        current = { ...current, revision: current.revision + 1, bindings: payload.enabled ? [payload.scope] : [] }
+        return structuredClone(current)
+      }
       if (endpoint === 'capability-request-list') return { requests: payload.instanceId === 'install' ? [extension] : [] }
       if (endpoint === 'capability-request-review') {
         assert.equal(payload.id, extension.id)
         assert.equal(payload.expectedRevision, 2)
-        return { ...extension, revision: 3, decision: payload.approved ? 'approved' : 'rejected' }
+        assert.equal(payload.reviewKey, 'request-review')
+        Object.assign(extension, { revision: 3, decision: payload.approved ? 'approved' : 'rejected' })
+        return extension
       }
       if (endpoint === 'capability-request-install') {
         assert.equal(payload.expectedRevision, 3)
@@ -125,6 +147,12 @@ test('capability settings save scoped rules, select work and display the recorde
       assert.match(document.body.textContent, /Worker · Work item work-1 · Execution environment env-1/u)
       await click('Access')
       assert.equal(document.activeElement.textContent, 'Back to library')
+      await click('Unbind')
+      assert.match(document.querySelector('[data-capability-impact=preview]').textContent, /No matching binding/u)
+      assert.equal(calls.filter(entry => entry.endpoint === 'capability-bind').length, 0)
+      await click('Cancel')
+      assert.equal(document.activeElement.textContent, 'Unbind')
+      assert.equal(calls.filter(entry => entry.endpoint === 'capability-bind').length, 0)
       const modes = menuField('Loading mode')
       const menu = await openMenu(modes)
       assert.deepEqual([...menu.querySelectorAll('[role=menuitemradio]')].map(option => option.textContent),
@@ -135,6 +163,9 @@ test('capability settings save scoped rules, select work and display the recorde
       await chooseMenu(menuField('Policy target'), 'project-1')
       await chooseMenu(modes, 'manual')
       await click('Save policy')
+      assert.equal(calls.some(entry => entry.endpoint === 'capability-policy'), false)
+      assert.match(document.querySelector('[data-capability-impact=summary]').textContent, /Finance/u)
+      await click('Confirm change')
       const request = calls.find(entry => entry.endpoint === 'capability-policy')
       assert.deepEqual(request.payload.policy, { level: 'project', targetId: 'project-1', mode: 'manual' })
       assert.equal(request.payload.enabled, true)
@@ -150,17 +181,29 @@ test('capability settings save scoped rules, select work and display the recorde
       assert.equal(menuField('Execution environment').dataset.value, '')
       await chooseMenu(menuField('Work item'), 'work-1')
       await click('Select for this work')
+      await click('Confirm change')
       const selection = calls.find(entry => entry.endpoint === 'capability-select').payload
       assert.deepEqual(selection, { instanceId: 'personal', commandId: selection.commandId, id: item.id,
-        expectedRevision: 3, workItemId: 'work-1', enabled: true })
+        expectedRevision: 3, workItemId: 'work-1', enabled: true, reviewKey: 'preview-3' })
       assert.deepEqual(calls.findLast(entry => entry.endpoint === 'capability-resolve').payload.scope,
         { role: 'worker', workItemId: 'work-1' })
       assert.match(document.body.textContent, /turn-3/u)
       assert.match(document.body.textContent, /Context budget exceeded/u)
       await click('Clear selection')
+      await click('Confirm change')
       assert.equal(calls.findLast(entry => entry.endpoint === 'capability-select').payload.enabled, false)
       await click('Remove policy')
+      await click('Confirm change')
       assert.equal(calls.findLast(entry => entry.endpoint === 'capability-policy').payload.enabled, false)
+      staleBinding = true
+      await click('Unbind')
+      await click('Confirm change')
+      assert.match(document.body.textContent, /Access changed/u)
+      assert.equal(document.querySelector('[data-capability-impact=confirm]'), null)
+      await click('Unbind')
+      await click('Confirm change')
+      assert.equal(calls.filter(entry => entry.endpoint === 'capability-bind').length, 2)
+      assert.equal(current.bindings.length, 0)
       await click('Back to library')
       assert.equal(document.activeElement.getAttribute('aria-label'), 'Access for Review receipts')
       assert.equal(document.querySelector('select'), null)
@@ -233,7 +276,14 @@ test('capability settings save scoped rules, select work and display the recorde
       detail.open = true
       assert.equal(detail.querySelector('[data-extension-action="install"]'), null)
       await click('Approve')
+      assert.equal(calls.some(entry => entry.endpoint === 'capability-request-review'), false)
+      assert.match(detail.textContent, /Binding and credential grants require separate confirmation/u)
+      await click('Confirm change')
       assert.equal(document.activeElement.tagName, 'SUMMARY')
+      await click('Revoke approval')
+      assert.match(detail.textContent, /Approved → Rejected/u)
+      await click('Cancel')
+      assert.equal(calls.filter(row => row.endpoint === 'capability-request-review').length, 1)
       await click('Install extension')
       assert.equal(document.activeElement.tagName, 'SUMMARY')
       assert.ok(detail.querySelector('[data-extension-action="enable"]'))
@@ -281,6 +331,39 @@ test('the library distinguishes approval and binding, prioritizes pending decisi
   assert.equal(rows().length, 0)
   assert.ok(document.querySelector('.bt-capabilities').textContent.includes('No results'))
   assert.equal(requests.filter(row => row.endpoint === 'capability-list').length, 1)
+})
+
+test('MCP activity navigates from the exact authorized capability to work and back without invoking the service', async context => {
+  const tool = { id: 'orders', name: 'Order tools', revision: 2, approved: true, bindings: [], policies: [], definition: { kind: 'mcp',
+    tool: { serverName: 'orders', resourceId: 'orders', toolName: '*', url: 'https://example.org' } } }
+  const work = { workItemId: 'item', ticketId: 'ticket', conversationId: 'main', mainId: 'main', workBriefId: 'brief' }
+  const item = { id: 'event', event: 'activated', capabilityId: tool.id, role: 'worker', mode: 'discovery', at: 1780000000000,
+    serverName: 'orders', toolName: 'verify', toolVersion: 'abc123', generation: 'first', bytes: 120, tokens: 30, work }
+  const { document, click, findButton, requests } = await mountProduct(context, { responses: {
+    'capability-list': () => ({ items: [tool] }),
+    'capability-request-list': () => ({ requests: [] }),
+    'capability-resolve': () => ({ statuses: [] }),
+    'workspace-list': () => ({ projects: [], workspaces: [] }),
+    'mcp-status': () => ({ configured: false }),
+    'capability-mcp-history': () => ({ items: [item], summary: { calls: 2, successes: 2, schemaTokens: 30, cost: 'unknown' } }),
+    'work-detail': payload => ({ ...payload, intake: 'accepted', directionVersion: 1, goal: 'Review orders', status: 'running' }),
+  } })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=tools]'))
+  await click(document.querySelector('[data-cap-trigger="access:orders"]'))
+  await click(findButton('MCP activity'))
+  const history = () => document.querySelector('[data-mcp-history]')
+  assert.match(history().textContent, /30.*tokens/u)
+  assert.match(history().textContent, /abc123/u)
+  assert.match(history().textContent, /Unknown/u)
+  await click(history().querySelector('[data-mcp-work]'))
+  assert.deepEqual(requests.findLast(row => row.endpoint === 'work-detail').payload, { instanceId: 'fixture', ...work })
+  const panel = document.querySelector('[data-work-detail=item]')
+  assert.ok(panel.querySelector('[data-mcp-capability=orders]'))
+  await click(panel.querySelector('[data-mcp-capability=orders]'))
+  assert.match(document.querySelector('.bt-capabilities').textContent, /Order tools/u)
+  assert.ok(document.querySelector('[data-capability-impact=scope]'))
+  assert.equal(requests.some(row => row.endpoint === 'mcp-connect' || row.endpoint === 'mcp-save'), false)
 })
 
 test('bundle edits use consecutive checks, preserve disabled members and save on leave', async context => {

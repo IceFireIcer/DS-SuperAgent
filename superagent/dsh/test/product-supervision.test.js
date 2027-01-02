@@ -59,6 +59,8 @@ test('the existing settings view shows evidence and sends a decision only after 
     status = 'failed'
     await React.act(async () => history.click())
     assert.match(dom.window.document.body.textContent, /Inspection failed/u)
+    assert.match(dom.window.document.querySelector('[role=alert]').textContent, /Inspection failed/u)
+    assert.equal(dom.window.document.activeElement.textContent, 'All work')
     const restart = [...dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Restart inspection')
     await React.act(async () => restart.click())
     assert.equal(calls.at(-2).endpoint, 'supervision-inspect')

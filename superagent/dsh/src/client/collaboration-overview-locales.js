@@ -1,4 +1,9 @@
 export const collaborationOverviewZh = {
+  'Pending work unavailable.': '暂时无法读取工作待办。',
+  'Current conversation Workers': '当前对话的 Worker',
+  'Worker summary unavailable.': 'Worker 摘要暂不可用。',
+  'Internal wait': '内部等待',
+  'More workers': '更多 Worker',
   'Collaboration overview': '协作总览',
   'Collaboration scope': '查看范围',
   'Current project': '当前项目',
@@ -31,6 +36,11 @@ export const collaborationOverviewZh = {
 }
 
 export const collaborationOverviewZhTw = {
+  'Pending work unavailable.': '暫時無法讀取工作待辦。',
+  'Current conversation Workers': '目前對話的 Worker',
+  'Worker summary unavailable.': 'Worker 摘要暫時無法使用。',
+  'Internal wait': '內部等待',
+  'More workers': '更多 Worker',
   'Collaboration overview': '協作總覽',
   'Collaboration scope': '檢視範圍',
   'Current project': '目前專案',

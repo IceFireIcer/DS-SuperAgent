@@ -1,6 +1,8 @@
 import { createSource } from './sources.js'
 import { t } from './i18n.js'
 import { runtimeConnectionKey } from './runtime-monitor.js'
+import { previewSelection, samePreview } from './result-preview-content.js'
+import { reviewReport } from './result-review.js'
 
 export const detailKind = 'superagent-work-detail'
 export const detailTabId = 'ds-superagent/work-detail'
@@ -9,6 +11,7 @@ const canRead = state => state.binding && (!state.connection?.connected || state
   && (!state.connection.instanceId || state.connection.instanceId === state.binding.instanceId))
   && (!state.binding.conversationId || state.binding.conversationId === (state.conversationId ?? 'main'))
 const scopeKey = state => JSON.stringify([state.surface, runtimeConnectionKey(state.connection), canRead(state),
+  state.connectionGeneration, state.connection?.capabilities?.slice().sort(), state.binding?.actorId,
   state.binding?.instanceId, state.conversationScope, state.conversationId, state.binding?.mainId,
   state.binding?.mainSessionId, state.binding?.generation])
 const scrollSelector = '.bt-collab-list,.bt-work-results,.bt-main-history,[data-conversation-scroll]'
@@ -94,8 +97,9 @@ function workSnapshot(state, target) {
   const conflict = briefId && [card?.brief.id, row?.workBriefId].some(id => id && id !== briefId)
     || ticketId && [card?.receipt.ticketId, row?.ticketId, control?.ticketId].some(id => id && id !== ticketId)
     || control && control.workItemId !== target.workItemId
-  return { card, row, version, visibleVersion, assignment, conflict,
-    key: JSON.stringify([version, visibleVersion, assignment?.revision, assignment?.id, assignment?.generation,
+  const generation = state.route === 'main' ? assignment?.generation : row?.generation ?? assignment?.generation
+  return { card, row, version, visibleVersion, assignment, generation, conflict,
+    key: JSON.stringify([version, visibleVersion, assignment?.revision, assignment?.id, assignment?.generation, generation, row?.reportId,
       assignment?.sessionId, assignment?.state, card?.receipt.ticketId, row?.ticketId, card?.status, row?.status,
       card?.brief.mainMessageId, card?.progress?.report?.id, card?.followUps?.at(-1)?.status]) }
 }
@@ -119,6 +123,9 @@ function currentVersion(current, detail) {
   current.revision = Math.max(revision, current.revision)
   if (version < current.version || revision < current.revision) return false
   if (visibleVersion && version !== visibleVersion) return false
+  if (current.snapshot.generation && current.snapshot.generation !== detail.assignment?.generation) return false
+  if (current.expectedGeneration && current.expectedGeneration !== detail.assignment?.generation) return false
+  if (current.expectedAssignment && current.expectedAssignment !== detail.assignment?.id) return false
   if (assignment && (assignment.revision ?? 0) === revision && (assignment.id !== detail.assignment?.id
     || assignment.generation !== detail.assignment?.generation || assignment.sessionId !== detail.assignment?.sessionId
     || assignment.state !== detail.assignment?.state)) return false
@@ -126,10 +133,14 @@ function currentVersion(current, detail) {
   return true
 }
 
-export function createWorkDetails({ view, call, revoke, report, navigate, earlier, refreshWork, openDecision, openSource, openWork }) {
+export function createWorkDetails({ view, call, revoke, report, navigate, earlier, refreshWork, openDecision, openSource, openWork, openCapability }) {
   const selection = createSource(null)
   const selected = createSource(null)
   const origin = createSource(null)
+  const tabs = createSource([])
+  const entries = new Map()
+  let sequence = 0
+  let lastVisit = 0
   let active
   let next
   let flight
@@ -147,6 +158,10 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
   let scope = scopeKey(view.getSnapshot())
   let lastWorks
   let lastBoard
+
+  function publishTabs() {
+    tabs.set([...entries.values()].map(({ id, title, target }) => ({ id, title, workItemId: target.workItemId })))
+  }
 
   function restoreSidebar() {
     const opened = expandedByDetail
@@ -188,6 +203,8 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
   function close(focus = true, missing = false) {
     const current = next ?? active
     active = next = undefined
+    entries.clear()
+    publishTabs()
     flight?.abort()
     flight = undefined
     selection.set(null)
@@ -208,12 +225,15 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
   }
 
   const gone = () => {
-    selected.set(null)
-    close(true, true)
+    if (active) closeTab(active.id, true)
     report(new Error(t(unavailable)))
   }
 
   function revoked(error) {
+    if (['GRANT_DENIED', 'SOURCE_SCOPE_DENIED', 'ENVIRONMENT_DENIED'].includes(error.code)) {
+      if (active) clearResults(active.target)
+      return true
+    }
     if (!revoke(error) && !['CLIENT_REVOKED', 'CLIENT_UNAUTHORIZED', 'SOURCE_NOT_AUTHORIZED',
       'INSTANCE_NOT_AUTHORIZED', 'HTTP_401', 'HTTP_403'].includes(error.code)) return false
     reset()
@@ -223,10 +243,73 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
   function showSection(section, evidence) {
     if (!active) return
     active.section = active.section === section ? undefined : section
+    active.evidence = evidence
     const expanded = active.section
     const loading = expanded === 'resultReview' || expanded === 'migration'
     selection.set(state => ({ ...state, section: expanded, loading, evidence }))
     if (loading) void read()
+  }
+
+  function clearResults(target) {
+    const matches = entry => entry.kind && entry.target.workItemId === target.workItemId && entry.target.conversationId === target.conversationId
+    for (const entry of entries.values()) if (entry !== active && matches(entry)) entries.delete(entry.id)
+    if (active && matches(active)) closeTab(active.id, true)
+    else publishTabs()
+  }
+
+  function openResult(version, kind = 'result') {
+    const parent = active
+    const detail = selection.getSnapshot()?.detail
+    const report = reviewReport(detail, version)
+    if (!parent || !report) return
+    const result = previewSelection(version)
+    const existing = [...entries.values()].find(entry => entry.kind === kind && samePreview(entry.result, result)
+      && entry.target.conversationId === detail.conversationId && entry.target.mainId === detail.mainId
+      && entry.assignmentId === report.assignmentId && entry.generation === detail.assignment?.generation)
+    if (existing === active) return
+    const current = existing ?? { target: parent.target, scope, snapshot: parent.snapshot, kind,
+      title: [version.artifact?.path || (kind === 'result' ? detail.goal : t('Read report sources')),
+        version.reportId, version.resultVersion.slice(0, 12)].join(' · '),
+      version: parent.version, revision: parent.revision, result, assignmentId: report.assignmentId,
+      generation: detail.assignment?.generation, section: 'resultReview' }
+    current.rootId = parent.rootId ?? parent.id
+    current.returnId = parent.kind === 'preview' ? parent.returnId : parent.id
+    current.anchor = parent.anchor
+    current.evidence = { reportId: version.reportId, resultVersion: version.resultVersion, criterionId: version.criterionId }
+    visit++
+    display(current, false)
+  }
+
+  function openPreview(version) {
+    openResult(version, 'preview')
+  }
+
+  function openDelivery() {
+    const parent = active
+    const detail = selection.getSnapshot()?.detail
+    if (!parent || parent.kind || !detail?.ticketId || detail.intake !== 'accepted') return
+    const existing = [...entries.values()].find(entry => entry.kind === 'delivery' && entry.target.ticketId === parent.target.ticketId
+      && entry.target.conversationId === parent.target.conversationId && entry.target.workItemId === parent.target.workItemId
+      && entry.generation === detail.assignment?.generation && entry.version === detail.directionVersion)
+    const current = existing ?? { target: parent.target, scope, snapshot: parent.snapshot, kind: 'delivery',
+      title: t('Delivery review') + ' · ' + detail.goal, version: detail.directionVersion, revision: parent.revision,
+      generation: detail.assignment?.generation, section: 'delivery', rootId: parent.id, anchor: parent.anchor }
+    current.rootId = parent.id
+    current.anchor = parent.anchor
+    visit++
+    display(current, false)
+  }
+
+  function backToWork() {
+    const current = active
+    if (!current?.kind) return
+    const parent = entries.get(current.returnId) ?? entries.get(current.rootId) ?? [...entries.values()].find(entry =>
+      !entry.kind && entry.target.workItemId === current.target.workItemId && entry.target.conversationId === current.target.conversationId)
+    if (parent) return selectTab(parent.id)
+    const { anchor, target, version, revision, snapshot } = current
+    visit++
+    display({ anchor, target, version, revision, snapshot, scope, title: selection.getSnapshot()?.detail?.goal || target.workItemId,
+      section: current.section, evidence: current.evidence }, false)
   }
 
   function permissions() {
@@ -240,6 +323,17 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     if (!current) return
     await refreshWork?.(view.getSnapshot().binding)
     if (active === current) return read(migrationCommandId)
+  }
+
+  async function showMcpCapability(item, trigger) {
+    const current = active
+    if (!current || permissions().remote || !openCapability || !item.capabilityId && item.mode !== 'direct') return
+    const { instanceId, workItemId } = current.target
+    const history = await call('capability-mcp-history', { instanceId, workItemId, ticketId: item.work.ticketId,
+      ...(item.capabilityId ? { id: item.capabilityId } : { host: true }), limit: 1 })
+    if (active !== current || current.scope !== scope || current.section !== 'mcp' || permissions().remote) return
+    if (!history.items.length) throw new Error(t('MCP activity is unavailable.'))
+    openCapability(item.capabilityId ? { initialPage: 'access', initialId: item.capabilityId } : { initialPage: 'mcp' }, trigger)
   }
 
   async function read(migrationCommandId) {
@@ -261,16 +355,44 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
         selection.set(state => ({ ...state, detail: null, error: changed }))
         return
       }
+      if (section === 'resultReview' && detail.resultReview?.summary?.restricted) {
+        clearResults(current.target)
+        if (current !== active) return
+        current.reading = {}
+        current.evidence = undefined
+      }
+      if (current.kind && (current.result && reviewReport(detail, current.result)?.assignmentId !== current.assignmentId
+        || current.generation !== detail.assignment?.generation || current.kind === 'delivery' && detail.intake !== 'accepted')) {
+        closeTab(current.id, true)
+        report(new Error(t('The selected report is unavailable.')))
+        return
+      }
+      current.expectedGeneration = current.expectedAssignment = undefined
+      if (!current.kind && detail.goal && detail.goal !== current.title) {
+        current.title = detail.goal
+        publishTabs()
+      }
+      if (current.generation !== detail.assignment?.generation) {
+        if (current.generation) {
+          current.reading = {}
+          current.evidence = current.reviewVersion = current.previousReview = undefined
+        }
+        current.generation = detail.assignment?.generation
+      }
       if (section === 'resultReview' && detail.resultReview?.summary && !detail.resultReview.summary.restricted) {
         const version = detail.resultReview.version
         const prior = current.reviewVersion
         if (prior && (prior.directionVersion !== detail.directionVersion || prior.reportId !== version?.reportId
-          || prior.resultVersion !== version?.resultVersion)) current.previousReview = prior
+          || prior.resultVersion !== version?.resultVersion)) {
+          current.previousReview = prior
+          if (!current.kind) current.reading = {}
+        }
         if (version) current.reviewVersion = version
       } else {
         current.reviewVersion = current.previousReview = undefined
       }
-      selection.set(state => ({ ...state, detail, previousReview: current.previousReview, loading: false, error: '' }))
+      selection.set(state => ({ ...state, detail, reading: current.reading, evidence: current.evidence,
+        previousReview: current.previousReview, loading: false, error: '' }))
       return detail
     } catch (error) {
       if (flight !== request || current !== active || revoked(error)) return
@@ -337,20 +459,75 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     })
   }
 
-  function display(current) {
+  function display(current, reveal = true, focusTab = false) {
     if (!canRead(view.getSnapshot()) || current.scope !== scope) return
+    const previous = selection.getSnapshot()
+    if (!current.id) {
+      current.id = ++sequence
+      current.reading = {}
+      entries.set(current.id, current)
+      publishTabs()
+    }
     active = current
+    current.lastVisit = ++lastVisit
     active.route = view.getSnapshot().route
     active.settingsOpen = view.getSnapshot().settingsOpen
     next = undefined
-    selection.set({ target: current.target, pinned: false, native: false, detail: null, error: '', section: current.section, evidence: current.evidence })
-    present(true)
+    selected.set(current.target.workItemId)
+    selection.set({ id: current.id, kind: current.kind, result: current.result,
+      target: current.target, reading: current.reading, focusTab, pinned: !reveal && previous?.pinned,
+      native: Boolean(previous?.native), key: previous?.key, detail: null, error: '', section: current.section, evidence: current.evidence })
+    present(reveal)
     void read()
+  }
+
+  function selectTab(id, focusTab = false) {
+    const current = entries.get(id)
+    if (!current || current === active) return
+    if (!updateSnapshot(current, view.getSnapshot())) return closeTab(id, true)
+    visit++
+    display(current, false, focusTab)
+  }
+
+  function moveTab(id, targetId, after) {
+    const current = entries.get(id)
+    if (!current || id === targetId || !entries.has(targetId)) return
+    const order = [...entries.values()].filter(entry => entry !== current)
+    const index = order.findIndex(entry => entry.id === targetId)
+    order.splice(after ? index + 1 : index, 0, current)
+    entries.clear()
+    for (const entry of order) entries.set(entry.id, entry)
+    publishTabs()
+  }
+
+  function closeTab(id, missing = false, focusTab = false) {
+    const current = entries.get(id)
+    if (!current) return
+    entries.delete(id)
+    if (next === current) {
+      next = undefined
+      selected.set(active.target.workItemId)
+      selection.set(state => ({ ...state, pendingSelection: false }))
+    }
+    if (current === active) {
+      let fallback
+      for (const entry of entries.values()) {
+        if (!updateSnapshot(entry, view.getSnapshot())) entries.delete(entry.id)
+        else if (!fallback || entry.lastVisit > fallback.lastVisit) fallback = entry
+      }
+      if (!fallback) {
+        if (missing) selected.set(null)
+        return close(true, missing)
+      }
+      visit++
+      display(fallback, false, focusTab)
+    }
+    publishTabs()
   }
 
   function open(node, item, position) {
     const state = view.getSnapshot()
-    if (!canRead(state) || !item.workItemId) return
+    if (!canRead(state) || !item.workItemId || item.instanceId && item.instanceId !== state.binding.instanceId) return
     if (!sidebar && node.closest('.bt-native-turn-cards')) {
       report(new Error(t('This Host does not provide work details.')))
       return
@@ -361,16 +538,32 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
       ...(mainId ? { mainId } : {}), ...(item.workBriefId ? { workBriefId: item.workBriefId } : {}),
       ...(item.ticketId ? { ticketId: item.ticketId } : {}) }
     const snapshot = workSnapshot(state, target)
-    const current = { target, scope, snapshot, section: item.section, anchor: capture(node, item.workItemId, state.route, position),
-      evidence: item.reportId ? { reportId: item.reportId, resultVersion: item.resultVersion } : undefined,
-      version: Math.max(item.directionVersion ?? 0, snapshot.version), revision: snapshot.assignment?.revision ?? 0 }
+    const existing = [...entries.values()].find(entry => !entry.kind && entry.target.workItemId === target.workItemId
+      && entry.target.conversationId === target.conversationId && entry.target.mainId === target.mainId)
+    if (snapshot.conflict || existing && ['workBriefId', 'ticketId'].some(key =>
+      target[key] && existing.target[key] && target[key] !== existing.target[key])) {
+      report(new Error(t(unavailable)))
+      return
+    }
+    const current = existing ?? { target, scope, snapshot, title: item.goal || snapshot.row?.goal || snapshot.card?.brief.goal || item.workItemId,
+      version: 0, revision: 0 }
+    if (existing) current.target = { ...existing.target, ...target }
+    current.anchor = capture(node, item.workItemId, state.route, position)
+    current.snapshot = snapshot
+    current.version = Math.max(current.version, item.directionVersion ?? 0, snapshot.version)
+    current.revision = Math.max(current.revision, snapshot.assignment?.revision ?? 0)
+    current.expectedGeneration = item.generation
+    current.expectedAssignment = item.assignmentId
+    if (item.section) {
+      current.section = item.section
+      current.evidence = item.reportId ? { reportId: item.reportId, resultVersion: item.resultVersion,
+        assignmentId: item.assignmentId, directionVersion: item.directionVersion } : undefined
+    }
     visit++
     origin.set(null)
-    if (snapshot.conflict) return gone()
     selected.set(item.workItemId)
     if (selection.getSnapshot()?.pinned) {
-      next = active.target.workItemId === target.workItemId ? undefined : current
-      if (!next) active.anchor = current.anchor
+      next = active === current ? undefined : current
       selection.set(snapshot => ({ ...snapshot, pendingSelection: Boolean(next) }))
       if (tab && !tab.visible) present(true)
       return
@@ -387,7 +580,10 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
   function updateSnapshot(current, state) {
     const previous = current.snapshot
     const snapshot = workSnapshot(state, current.target)
-    if (snapshot.conflict || previous.row && !snapshot.row || previous.card && !snapshot.card && current.anchor.route === 'main') return false
+    const samePage = current.anchor.position?.criteria.getSnapshot() === current.anchor.criteria
+    if (snapshot.conflict || previous.row && !snapshot.row && samePage && current.anchor.route === 'work'
+      || previous.card && !snapshot.card && current.anchor.route === 'main'
+      || current.kind && snapshot.generation && snapshot.generation !== current.generation) return false
     current.snapshot = snapshot
     current.version = Math.max(snapshot.version, current.version)
     current.revision = Math.max(snapshot.assignment?.revision ?? 0, current.revision)
@@ -430,7 +626,12 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
       else present()
     }
     if (!refreshed && !moved) return
+    for (const entry of entries.values()) {
+      if (entry === active || entry === next) continue
+      if (!updateSnapshot(entry, state)) closeTab(entry.id, true)
+    }
     if (next && !updateSnapshot(next, state)) {
+      if (next.id) closeTab(next.id, true)
       next = undefined
       selected.set(active.target.workItemId)
       selection.set(snapshot => ({ ...snapshot, pendingSelection: false }))
@@ -440,7 +641,9 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     if (!updateSnapshot(active, state)) return gone()
     if (previous.key !== active.snapshot.key) {
       // Preserve the editor while refreshing. It invalidates the selection on a changed result.
-      if (active.section !== 'resultReview') selection.set(snapshot => ({ ...snapshot, detail: null, error: '' }))
+      if (active.section !== 'resultReview' || previous.generation !== active.snapshot.generation) {
+        selection.set(snapshot => ({ ...snapshot, detail: null, error: '' }))
+      }
       void read()
     }
   }
@@ -459,10 +662,12 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     if (visitId !== visit || current !== active) return
     if (!detail?.messageId) return report(new Error(t('Original message link unavailable.')))
     if (detail.messageId !== previous.messageId || detail.messageSequence !== previous.messageSequence) return gone()
+    const tabsBeforeReturn = [...entries.values()]
     close(false)
     if (view.getSnapshot().route !== 'main') navigate('main')
     if (visitId !== visit || scope !== current.scope) return
-    const entry = { anchor: current.anchor, current, adjustment, messageId: detail.messageId, messageSequence: detail.messageSequence }
+    const entry = { anchor: current.anchor, current, adjustment, messageId: detail.messageId,
+      messageSequence: detail.messageSequence, tabs: tabsBeforeReturn }
     origin.set(entry)
     const valid = () => visit === visitId && origin.getSnapshot()?.current === current && !view.getSnapshot().settingsOpen
     while (valid() && !originalRow(view.getSnapshot(), entry)) {
@@ -514,6 +719,12 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     }
     origin.set(null)
     if (anchor.route !== view.getSnapshot().route) navigate(anchor.route)
+    if (!missing && entries.size === 0 && entry.current.scope === scope) {
+      for (const tab of entry.tabs) {
+        if (updateSnapshot(tab, view.getSnapshot())) entries.set(tab.id, tab)
+      }
+      publishTabs()
+    }
     returnTo(anchor, missing)
     if (missing) report(new Error(t(unavailable)))
   }
@@ -573,6 +784,7 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     if (active.route === 'work' || active.route === 'collaboration' || active.route === 'main' && (!mode || tab?.visible)) void read()
   }
 
-  return { selection, selected, origin, open, close, pin, read, openOriginal, openAdjustment, back, bindTab, install, reset, poll,
-    showSection, permissions, call, revoked, changedWork, openDecision, openSource, openWork }
+  return { selection, selected, origin, tabs, selectTab, closeTab, moveTab, open, close, pin, read, openOriginal, openAdjustment, back, bindTab, install, reset, poll,
+    showSection, permissions, call, revoked, changedWork, openDecision, openSource, openWork, openResult, openPreview, openDelivery, backToWork,
+    showMcpCapability }
 }

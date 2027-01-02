@@ -107,6 +107,7 @@ function SourceRule({ item, instanceId, call, readOnly, onViewWork }) {
     h(FieldRow, { label: t('Eligible events'), hint: draft.ruleIds.length ? draft.ruleIds.join(', ') : t(scopes[kind]),
       control: dirty && h(StatusChip, { tone: 'warn' }, t('Unsaved changes')) }),
     kind === 'github' && !draft.allowedBots && mode !== 'off' ? h(InlineNotice, { tone: 'warn' }, t('No bots or CI accounts are authorized for this repository.')) : null,
+    h(ClassificationHistory, { instanceId, sourceInstanceId, call, onViewWork }),
     h(FieldRow, { label: t('Classification instructions'), layout: 'stack', control: h('textarea', {
       className: 'bt-bs-input', rows: 3, disabled: locked, required: true, value: classificationPrompt,
       onChange: event => update({ classificationPrompt: event.target.value }) }) }),
@@ -117,8 +118,7 @@ function SourceRule({ item, instanceId, call, readOnly, onViewWork }) {
     !readOnly && h('div', { className: 'bt-ps-actions bt-settings-save' },
       dirty && h('span', { className: 'bt-set-hint' }, t('Saved rules apply to new matching events.')),
       h('button', { type: 'button', className: 'bt-soft', disabled: !valid || !dirty || locked,
-        onClick: () => void save() }, t('Save classification settings'))),
-    h(ClassificationHistory, { instanceId, sourceInstanceId, call, onViewWork }))
+        onClick: () => void save() }, t('Save classification settings'))))
 }
 
 export function SourceClassificationSettings({ binding, call, readOnly, onViewWork }) {

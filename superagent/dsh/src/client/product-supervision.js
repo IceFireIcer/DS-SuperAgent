@@ -70,7 +70,12 @@ export function ProductSupervisionSettings({ binding, call, readOnly, onViewWork
     state ? h('p', { className: 'bt-main-status' }, state.watchdogConfigured
       ? state.watchdog?.last ? `${t('Watchdog')}: ${state.watchdog.last.kind} · ${new Date(state.watchdog.last.at).toLocaleString()}` : t('Watchdog has not inspected yet.')
       : t('Independent Watchdog is not configured for this Host.')) : null,
-    state?.run?.last ? h('p', { className: 'bt-main-status' }, `${t('Semantic inspection')}: ${t(inspectionStatus(state.run.last))}${state.run.last.error && state.run.last.status === 'failed' ? ` · ${state.run.last.error}` : ''} · ${new Date(state.run.last.at).toLocaleString()} · ${t('Tickets inspected')} ${state.run.last.coverage?.inspected ?? state.run.last.inspectionBudget?.inspected ?? 0} · ${t('Inspection budget')} ${state.run.last.budget.used}/${state.run.last.budget.max}`) : null,
+    state?.run?.last ? h(InlineNotice, {
+      tone: state.run.last.status === 'failed' ? 'danger' : state.run.last.partial ? 'warn' : 'neutral',
+      title: t(inspectionStatus(state.run.last)),
+    }, [new Date(state.run.last.at).toLocaleString(), t('Tickets inspected') + ' ' + (state.run.last.coverage?.inspected ?? state.run.last.inspectionBudget?.inspected ?? 0),
+      state.run.last.budget && t('Inspection budget') + ' ' + state.run.last.budget.used + '/' + state.run.last.budget.max,
+      state.run.last.status === 'failed' && state.run.last.error].filter(Boolean).join(' · ')) : null,
     state?.proposals?.length ? h('div', { className: 'bt-product-supervision-list' },
       state.proposals.map(proposal => h(SectionCard, { key: proposal.id, title: proposal.kind === 'pause' ? t('Pause work') : t('Correct direction') },
         h(FieldRow, { label: h(StatusChip, { tone: proposal.status === 'proposed' ? 'warn' : 'neutral' }, t(proposal.status)), control:
@@ -89,8 +94,8 @@ export function ProductSupervisionSettings({ binding, call, readOnly, onViewWork
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => { void decide(proposal, 'reject') } }, t('Reject')),
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => { void decide(proposal, 'approve') } }, t('Approve'))) : null)))
       : state ? h(SectionCard, null, h(EmptyState, { title: t('No supervision proposals.') })) : null,
-    selected ? h(SectionCard, { title: t('Observation history') },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => choose(null) }, t('All work')),
+    selected ? h(SectionCard, { title: [t('Observation history'), selected].join(' · ') },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, autoFocus: true, onClick: () => choose(null) }, t('All work')),
       state?.observation?.history.slice(0, 20).map(observation => h('p', { key: `${observation.at}:${observation.finding}` },
         `${new Date(observation.at).toLocaleString()} · ${observation.finding}${observation.assessment?.reason ? ` · ${observation.assessment.reason}` : ''}`))) : null,
     state?.watchdog?.history?.length ? h('details', null, h('summary', null, t('Watchdog history')),

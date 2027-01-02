@@ -93,7 +93,17 @@ function ExecutionSettings({ binding, call: request, onChanged, connection, runt
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const load = async () => {
-    const value = await call('execution-options', { instanceId: binding.instanceId })
+    const value = await call('execution-options', { instanceId: binding.instanceId }).catch(failure => {
+      setSnapshot(null)
+      setRevocation(null)
+      setPairing(null)
+      setPairIssue(null)
+      if (['CLIENT_UNAUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED', 'CLIENT_REVOKED'].includes(failure.code)) {
+        setDraft(null)
+        throw new Error(t('Access denied.'))
+      }
+      throw new Error(t('Could not read device permissions and capabilities.'))
+    })
     setSnapshot(value)
     setDraft(current => current ?? { ...value.policy, requiredPermissions: [...value.policy.requiredPermissions] })
     return value
@@ -264,7 +274,7 @@ function ExecutionSettings({ binding, call: request, onChanged, connection, runt
           options: [{ value: '', label: t('No preference') },
             ...(missingPreferred ? [{ value: preferredId, label: t('Unavailable'), detail: preferredId, disabled: true }] : []),
             ...[...labels].map(([id, label]) => ({ value: id, label, detail: id, title: label }))] }) }) : null,
-      h('fieldset', null, h('legend', null, t('Required capabilities')),
+      h('fieldset', { disabled: busy || refreshPending }, h('legend', null, t('Required capabilities')),
         permissions.map(permission => h('label', { key: permission },
           h('input', { type: 'checkbox', checked: draft.requiredPermissions.includes(permission),
             onChange: event => update(['requiredPermissions'], event.target.checked

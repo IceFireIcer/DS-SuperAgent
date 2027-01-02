@@ -31,10 +31,12 @@ const DETERMINISTIC = new Set(['INVALID_INPUT', 'RESOURCE_STALE', 'SOURCE_NOT_AU
   'RESOURCE_LIMIT', 'IDENTITY_CONFLICT', 'BROWSER_RECONCILE_REQUIRED', 'BROWSER_DENIED', 'BROWSER_HUMAN_CONTROL', 'NOT_FOUND', 'UNAVAILABLE'])
 
 const BROWSER_MODES = { off: 'Basic browsing', refs: 'Link references', script: 'Step script', task: 'Task plan' }
+const lostAccess = failure => ['SOURCE_NOT_AUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'CLIENT_UNAUTHORIZED', 'CLIENT_REVOKED',
+  'ACCESS_DENIED', 'HTTP_401', 'HTTP_403'].includes(failure.code)
 
 export function ProductBrowserPluginSettings(props) {
   return props.readOnly ? h(InlineNotice, null, t('This setting is unavailable here.'))
-    : h(BrowserPlugin, { ...props, key: props.binding.instanceId })
+    : h(BrowserPlugin, { ...props, key: props.scope ?? props.binding.instanceId })
 }
 
 function BrowserPlugin({ binding, call }) {
@@ -56,7 +58,7 @@ function BrowserPlugin({ binding, call }) {
       setError(null)
     }
   }
-  const problem = failure => failure.code === 'UNAVAILABLE' ? t(unavailableText) : hostText(failure.message)
+  const problem = failure => lostAccess(failure) ? t('Access denied.') : failure.code === 'UNAVAILABLE' ? t(unavailableText) : hostText(failure.message)
   useEffect(() => {
     const controller = new AbortController()
     void read(controller.signal).catch(failure => { if (!controller.signal.aborted) setError(problem(failure)) })
@@ -87,7 +89,11 @@ function BrowserPlugin({ binding, call }) {
       return true
     } catch (failure) {
       if (DETERMINISTIC.has(failure.code) || failure.code === 'CONFIG_REVISION_CONFLICT') pending.current = null
-      if (failure.code === 'CONFIG_REVISION_CONFLICT') await read().catch(() => {})
+      if (lostAccess(failure) || failure.code === 'UNAVAILABLE') {
+        pending.current = null
+        setSetting(null); setMode(null)
+      }
+      if (failure.code === 'CONFIG_REVISION_CONFLICT') await read().catch(() => { setSetting(null); setMode(null) })
       setError(problem(failure))
       return false
     } finally { setBusy(false) }
@@ -119,7 +125,7 @@ function BrowserPlugin({ binding, call }) {
 
 export function ProductBrowserSettings(props) {
   return props.readOnly ? h(InlineNotice, null, t('This setting is unavailable here.'))
-    : h(BrowserResources, { ...props, key: props.binding.instanceId })
+    : h(BrowserResources, { ...props, key: props.scope ?? props.binding.instanceId })
 }
 
 function BrowserResources({ binding, works = [], directoryOptions, call, browserBridge }) {
@@ -201,16 +207,18 @@ function BrowserResources({ binding, works = [], directoryOptions, call, browser
       return items
     } catch (failure) {
       if (generation !== refreshGeneration.current) return []
-      if (failure.code === 'UNAVAILABLE' || failure.code === 'SOURCE_NOT_AUTHORIZED') {
+      setResources(null)
+      setSelectedId(''); setWorkItemId(''); setReasons({}); setManual(null)
+      setNotice(null); setError(null)
+      if (failure.code === 'UNAVAILABLE' || lostAccess(failure)) {
         setUnavailable(true)
-        setLoadError(failure.code === 'SOURCE_NOT_AUTHORIZED' ? t('This setting is unavailable here.') : '')
-        setResources([])
-        setManual(null)
+        setLoadError(lostAccess(failure) ? t('Access denied.') : '')
         setPage('list')
         setLabel('')
         return []
       }
-      setLoadError(hostText(failure.message))
+      setUnavailable(false)
+      setLoadError(t('Could not load this setting.'))
       return []
     }
   }
@@ -280,7 +288,7 @@ function BrowserResources({ binding, works = [], directoryOptions, call, browser
   }
 
   const create = async () => {
-    if (!label.trim() || !environmentId || busy) return false
+    if (!label.trim() || !environmentId || busy || !resources) return false
     const waiting = pending[actionKey('browser-create', { environmentId })]
     if (waiting && waiting.input.label !== label.trim()) return false
     return Boolean(await execute('browser-create', { environmentId, label: label.trim() }, 'Browser resource created.', Boolean(waiting)))
@@ -350,19 +358,22 @@ function BrowserResources({ binding, works = [], directoryOptions, call, browser
         resources && canImport ? h('button', { ref: importButton, type: 'button', className: 'bt-soft', disabled: busy,
           onClick: () => { setPage('import'); setNotice(null); setError(null) } }, t('Import browser data')) : null,
         reload) : null,
-      loadError ? h(InlineNotice, { tone: 'danger' }, loadError) : null,
+      loadError ? h(InlineNotice, { tone: 'danger', action: page !== 'list' && reload }, loadError) : null,
       page !== 'list' || !resources && loadError ? null : !resources ? h('p', { role: 'status' }, t('Loading…'))
         : resources.length === 0 ? h(EmptyState, { title: t('No browser resources yet.') })
           : h('div', { className: 'bt-product-resource-list' }, resources.map(resource => h('div', {
             key: resource.id, className: 'bt-product-browser-resource',
           },
           h('button', { type: 'button', className: 'bt-soft', disabled: Boolean(busy),
-            'aria-pressed': selectedId === resource.id, onClick: () => setSelectedId(resource.id) }, resource.label),
-          h(StatusChip, { tone: BROWSER_STATES[resource.state] ? 'neutral' : 'warn' },
+            'aria-pressed': selectedId === resource.id, onClick: () => {
+              if (selectedId === resource.id) return
+              setSelectedId(resource.id); setWorkItemId(''); setReasons({}); setError(null); setNotice(null)
+            } }, resource.label),
+          h(StatusChip, { tone: resource.state === 'available' ? 'success' : resource.state === 'unknown' || !BROWSER_STATES[resource.state] ? 'warn' : 'neutral' },
             `${t(BROWSER_STATES[resource.state] ?? 'Unavailable')} · ${directories.find(directory => directory.id === resource.environmentId)?.title ?? resource.environmentId}`)))),
       error ? h(InlineNotice, { tone: 'danger' }, hostText(error)) : null,
       notice ? h(InlineNotice, { tone: 'success' }, notice) : null,
-      Object.values(pending).map(attempt => h('div', { key: attempt.commandId, className: 'bt-product-resource-row', role: 'status' },
+      resources && Object.values(pending).map(attempt => h('div', { key: attempt.commandId, className: 'bt-product-resource-row', role: 'status' },
         h('span', null, `${actionLabel(attempt)} · ${t('pending confirmation. Retry the same command.')}`),
         h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy),
           'aria-label': t('Retry {action}', { action: actionLabel(attempt) }),
@@ -383,7 +394,7 @@ function BrowserResources({ binding, works = [], directoryOptions, call, browser
         h('div', { className: 'bt-settings-save' },
           dirty ? h('span', { role: 'status' }, t('Unsaved changes')) : null,
           h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: close }, t('Cancel')),
-          h('button', { className: 'bt-soft bt-send', type: 'submit', disabled: Boolean(busy)
+          h('button', { className: 'bt-soft bt-send', type: 'submit', disabled: Boolean(busy) || !resources
             || Boolean(pending[actionKey('browser-create', { environmentId })]) || !label.trim() || !environmentId },
           busy ? t('Saving…') : t('Create browser resource')))) : null),
     page === 'list' && selected ? h(Card, { title: t('Browser work access') },

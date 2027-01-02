@@ -74,7 +74,9 @@ function BudgetEditor({ rule, busy, save, cancel, conflict }) {
   }
   const form = useSettingsForm({ submit, busy, valid })
   return h('form', { ...form, onKeyDown: event => {
-    if (event.key === 'Escape' && !busy) { event.preventDefault(); cancel() }
+    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+    event.preventDefault(); event.stopPropagation()
+    if (!busy) cancel()
   } },
   select(t('Budget scope'), level, levels, next => { setLevel(next); setTargetId(next === 'purpose' ? 'classification' : '') }),
   level === 'purpose' ? select(t('Purpose'), targetId, purposes, setTargetId)
@@ -121,6 +123,13 @@ export function BackgroundCheckpoints({ data, onViewWork }) {
   }))
 }
 
+const exhausted = rule => Object.values(rule.remaining).includes(0)
+
+function budgetPriority(rule) {
+  if (exhausted(rule)) return 2
+  return rule.priceUnknown || rule.unreconciledCalls || rule.lastPriceFailureAt !== undefined ? 1 : 0
+}
+
 function BudgetRow({ rule, busy, edit, save, readOnly, works, onViewWork }) {
   const [confirm, setConfirm] = useState(false)
   const editable = rule.level !== 'purpose' || Object.hasOwn(purposes, rule.targetId)
@@ -129,6 +138,7 @@ function BudgetRow({ rule, busy, edit, save, readOnly, works, onViewWork }) {
     save('usage-budget-delete', { id: rule.id, expectedRevision: rule.revision })
   }
   return h(SectionCard, { title: budgetTitle(rule) },
+    exhausted(rule) && h(StatusChip, { tone: 'warn' }, t('Budget exhausted')),
     rule.priceUnknown ? h(InlineNotice, { tone: 'warn' }, t('Unknown cost. Some calls lack a price in the selected currency.')) : null,
     rule.lastPriceFailureAt !== undefined ? h(InlineNotice, { tone: 'warn' }, t('Call blocked by unknown price · {time}', {
       time: new Date(rule.lastPriceFailureAt).toLocaleString(dateLocale()),
@@ -164,6 +174,15 @@ function Budgets({ instanceId, call, readOnly, works, onViewWork, onNavigate }) 
   const [revision, setRevision] = useState(0)
   const command = useRef(null)
   const conflict = error?.code === 'CONFIG_REVISION_CONFLICT'
+  const launcher = useRef(null)
+  const add = useRef(null)
+  const edit = (event, rule) => { launcher.current = event.currentTarget; setEditor(rule) }
+  useEffect(() => {
+    if (editor || !data || !launcher.current) return
+    const target = launcher.current.isConnected ? launcher.current : add.current
+    target?.focus()
+    launcher.current = null
+  }, [editor, data])
   useEffect(() => {
     let active = true
     setData(null)
@@ -201,15 +220,17 @@ function Budgets({ instanceId, call, readOnly, works, onViewWork, onNavigate }) 
         !editor && h('div', { className: 'bt-product-operations-actions' },
           onNavigate && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('usage-overview') }, t('Usage')),
           error ? null : refresh,
-          !readOnly && h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', onClick: () => setEditor(blank), disabled: busy }, t('Add budget')))),
+          !readOnly && h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', ref: add,
+            onClick: event => edit(event, blank), disabled: busy }, t('Add budget')))),
       editor && !readOnly ? h(BudgetEditor, { rule: editor, busy, save, conflict, cancel: () => {
         if (conflict) reload()
         else { setEditor(null); setError(null) }
       } }) : null,
       !editor && !data.budgets.length ? h(EmptyState, { title: t('No usage budgets configured.') }) : null),
     h(BackgroundCheckpoints, { data, onViewWork }),
-    data.budgets.map(rule => h(BudgetRow, { key: `${rule.id}:${rule.revision}`, rule, busy: busy || !!editor || conflict,
-      save, edit: () => setEditor(rule), readOnly, works, onViewWork })))
+    [...data.budgets].sort((left, right) => budgetPriority(right) - budgetPriority(left)).map(rule => h(BudgetRow, {
+      key: `${rule.id}:${rule.revision}`, rule, busy: busy || !!editor || conflict,
+      save, edit: event => edit(event, rule), readOnly, works, onViewWork })))
 }
 
 export function UsageBudgetSettings({ binding, call, readOnly, works = [], onViewWork, onNavigate }) {

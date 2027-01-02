@@ -10,11 +10,12 @@ import { MenuSelect } from './menu-select.js'
 import { EmptyState, FieldRow, InlineNotice } from './product-settings-components.js'
 import { ChannelAccess, ConnectorPage, SensitiveField, settingsConflict, takeSecret } from './connector-settings-access.js'
 
-const names = {
+export const imPlatformNames = {
   feishu: 'Feishu / Lark', dingtalk: 'DingTalk', wecom: 'WeCom', qq: 'QQ',
   wechat: 'WeChat', discord: 'Discord', slack: 'Slack', telegram: 'Telegram',
 }
-const statuses = {
+const names = imPlatformNames
+export const imAccountStates = {
   paused: 'Disabled', disconnected: 'Disconnected', connecting: 'Connecting…', connected: 'Connected', retrying: 'Reconnecting…',
   'login-expired': 'Sign-in expired', attention: 'Check credentials', 'remove-pending': 'Removal needs attention',
 }
@@ -167,12 +168,12 @@ function ImPage({ accounts, platforms, busy, clock, open }) {
 }
 
 const normalizePlatform = platform => platform === 'weixin' ? 'wechat' : platform
-const stateText = account => t(statuses[account.state] ?? 'Unavailable')
+const stateText = account => t(imAccountStates[account.state] ?? 'Unavailable')
 const stateOf = account => ({ connected: 'ready', paused: 'off', disconnected: 'off', connecting: 'connecting', retrying: 'retrying' })[account.state] ?? 'error'
 const accountKey = account => JSON.stringify([account.id, account.revision, account.configured, account.paired, account.state,
   account.pairing?.proposalId, account.pairing?.expiresAt, account.pairs?.map(pair => pair.pairId), account.qrState, account.qrExpiresAt])
 
-function accountRows(result, readOnly) {
+export function accountRows(result, readOnly) {
   const counts = new Map()
   const seen = new Set()
   const rows = []
@@ -195,9 +196,9 @@ function accountRows(result, readOnly) {
   return rows
 }
 
-function ImSettings({ instanceId, call, readOnly, onOpenReceipts, platform: initialPlatform }) {
+function ImSettings({ instanceId, call, readOnly, onOpenReceipts, platform: initialPlatform, initialAccount, onBack }) {
   const [accounts, setAccounts] = useState(null)
-  const [selection, setSelection] = useState(() => initialPlatform && { platform: normalizePlatform(initialPlatform) })
+  const [selection, setSelection] = useState(() => initialPlatform && { platform: normalizePlatform(initialPlatform), id: initialAccount })
   const root = useRef(null)
   const launcher = useRef(null)
   const previous = useRef(null)
@@ -222,6 +223,7 @@ function ImSettings({ instanceId, call, readOnly, onOpenReceipts, platform: init
   }
   const back = () => {
     if (working.current) return
+    if (onBack) return onBack()
     setSelection(null)
     setError(null)
   }

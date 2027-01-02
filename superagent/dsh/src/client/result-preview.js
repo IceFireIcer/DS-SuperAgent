@@ -163,7 +163,7 @@ function PreviewBody({ snapshot, session }) {
       h('div', null, h(Contents, { side: selected })), comparison ? h('div', null, h(Contents, { side: comparison })) : null))
 }
 
-function PreviewDialog({ detail, selection, close, handlers }) {
+function PreviewDialog({ detail, selection, close, handlers, reading, onVersion }) {
   const title = useId()
   const dialog = useRef(null)
   const exit = useRef(null)
@@ -171,34 +171,60 @@ function PreviewDialog({ detail, selection, close, handlers }) {
   const { criterionId } = selection
   const criterion = detail.resultReview.criteria?.find(row => row.id === criterionId)
   const [session] = useState(() => previewSession({ conversationId: detail.conversationId, mainId: detail.mainId,
-    ...(criterionId && { criterionId }) }, selection, handlers))
+    ...(criterionId && { criterionId }) }, selection, handlers, reading, onVersion))
   const snapshot = useSyncExternalStore(session.state.subscribe, session.state.getSnapshot, session.state.getSnapshot)
+  const modal = !reading || full
   useLayoutEffect(() => {
+    if (!modal) return
     const node = dialog.current
     if (node.showModal) node.showModal()
     else node.open = true
     exit.current.focus()
     return () => node.close?.()
-  }, [])
+  }, [modal])
   useLayoutEffect(session.mount, [session])
+  const body = useRef(null)
+  useLayoutEffect(() => {
+    if (!reading || !snapshot.data) return
+    const node = body.current
+    const columns = [...node.querySelectorAll('.bt-preview-scroll')]
+    node.scrollTop = reading.top ?? 0
+    columns.forEach((column, index) => {
+      column.scrollTop = reading.columns?.[index]?.top ?? 0
+      column.scrollLeft = reading.columns?.[index]?.left ?? 0
+    })
+    return () => {
+      reading.top = node.scrollTop
+      reading.columns = columns.map(column => ({ top: column.scrollTop, left: column.scrollLeft }))
+    }
+  }, [reading, modal, snapshot.data])
   function escape(event) {
     if (event.type === 'keydown' && (event.key !== 'Escape' || event.nativeEvent.isComposing)) return
     event.preventDefault()
     event.stopPropagation()
-    close()
+    if (reading && full) setFull(false)
+    else close()
   }
-  return h('dialog', { ref: dialog, className: 'bt-result-preview', 'aria-labelledby': title, 'data-full': full,
+  return h(modal ? 'dialog' : 'section', { ref: dialog, className: 'bt-result-preview', 'aria-labelledby': title, 'data-full': full,
     onKeyDown: escape, onCancel: escape },
   h('header', null, h('h3', { id: title }, t('Read-only result preview')),
     button(full ? 'Restore preview size' : 'Full details', () => setFull(!full), { 'aria-pressed': full }),
     button('Close preview', close, { ref: exit })),
-  h('div', { className: 'bt-preview-body', 'aria-busy': !!(snapshot.busy || snapshot.loading) },
+  h('div', { ref: body, className: 'bt-preview-body', 'aria-busy': !!(snapshot.busy || snapshot.loading) },
     criterion && !snapshot.error ? h('strong', null, criterion.text) : null,
     snapshot.loading ? h('p', { role: 'status' }, t('Loading…')) : null,
     snapshot.error ? h('p', { role: 'alert' }, t(snapshot.error)) : null,
     snapshot.error && !snapshot.revoked ? button('Reload preview', () => session.load()) : null,
     snapshot.data ? h(PreviewBody, { snapshot, session, key: JSON.stringify([snapshot.data.selected.selection,
       snapshot.data.comparison?.selection, snapshot.offsets.at(-1), snapshot.compareOffsets.at(-1)]) }) : null))
+}
+
+export function ResultPreviewTab({ details, selection }) {
+  const { detail, result, evidence, reading } = selection
+  const handlers = useRef(null)
+  handlers.current = { call: details.call, onRevoked: details.revoked }
+  return h(PreviewDialog, { detail, selection: { ...result, criterionId: evidence?.criterionId }, reading, onVersion: details.openPreview,
+    handlers, close: () => details.closeTab(selection.id) })
 }
 
 function ReviewEntry({ detail, children, ...access }) {

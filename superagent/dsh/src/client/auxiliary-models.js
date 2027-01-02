@@ -226,6 +226,8 @@ function ModelSettings({ instanceId, call, leaveRequest }) {
     const item = open ? active : view.saved[id]
     const disabled = !!busy || !item.supported || open && conflict
     const [tone, status] = statusOf(item, view.main, open && dirty)
+    const route = item.source === 'main' ? view.main : item
+    const source = item.source === 'main' ? t('Follow Main') : t('Custom model')
     const heading = `${prefix}-${id}`
     const panel = `${heading}-panel`
     const close = () => move(null, document.getElementById(heading))
@@ -240,7 +242,8 @@ function ModelSettings({ instanceId, call, leaveRequest }) {
       h('button', { type: 'button', id: heading, className: 'bt-set-row', 'aria-label': t(title), 'aria-expanded': open,
         'aria-describedby': `${heading}-state`, 'aria-controls': open ? panel : undefined,
         onClick: event => open ? close() : move(id, event.currentTarget) },
-      h('span', { className: 'bt-set-copy bt-ps-label' }, t(title)),
+      h('span', { className: 'bt-set-copy bt-ps-label' }, t(title),
+        item.supported && h('span', { className: 'bt-set-hint' }, [source, modelRef(route)].filter(Boolean).join(' · '))),
       h('span', { id: `${heading}-state` }, h(StatusChip, { tone }, t(status))), h(ChevronDownIcon, { className: 'bt-model-caret' })),
       h('span', { className: 'bt-ps-control' }, h('button', {
         type: 'button', role: 'switch', className: 'bt-switch', 'aria-checked': item.enabled,

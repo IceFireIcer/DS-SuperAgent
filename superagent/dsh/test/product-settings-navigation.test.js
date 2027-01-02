@@ -111,12 +111,14 @@ test('settings search reaches the saved folder, role model and tool approval in 
     return pane
   }
   const general = await openResult('默认工作文件夹', 'general')
+  assert.ok(general.textContent.includes(folders[0].root))
   const picker = general.querySelector('.bt-folder-trigger')
   assert.equal(picker.getAttribute('aria-label'), `Default work folder: ${folders[0].root}`)
   assert.equal(picker.title, folders[0].root)
   await click(picker)
   await click(document.getElementById(picker.getAttribute('aria-controls')).querySelector('[title="/fixture/two"]'))
   assert.equal(picker.title, folders[1].root)
+  assert.ok(general.textContent.includes(folders[1].root))
   const change = requests.find(request => request.endpoint === 'directory-default-save').payload
   assert.equal(change.environmentId, folders[1].id)
   assert.equal(change.expectedRevision, 4)

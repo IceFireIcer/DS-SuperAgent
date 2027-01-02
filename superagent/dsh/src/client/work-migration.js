@@ -226,7 +226,7 @@ function MigrationPanel(props) {
   const savedTarget = copy?.current && locationKey(copy.source) === locationKey(current) && locationKey(copy.target)
   const [choice, setChoice] = useState(() => {
     const previous = attempt && targets.find(item => item.id === attempt.targetId && item.expectedMigration === attempt.expectedMigration)
-    return locationKey(previous) ?? savedTarget ?? null
+    return locationKey(previous) ?? props.reading?.handoffTarget ?? savedTarget ?? null
   })
   const active = ['requested', 'flushing', 'switching'].includes(phase)
   const pending = active || phase === 'switched' || phase === 'unconfirmed'
@@ -250,7 +250,11 @@ function MigrationPanel(props) {
     !writable ? h('p', null, t('Read-only connection')) : null,
     selectable && targets.length ? h('label', null, t('Handoff target'),
       h(MenuSelect, { className: 'bt-select', label: t('Handoff target'), value: target?.id ?? '', disabled: !!busy,
-        onChange: id => setChoice(locationKey(targets.find(item => item.id === id)) ?? ''),
+        onChange: id => {
+          const key = locationKey(targets.find(item => item.id === id)) ?? ''
+          if (props.reading) props.reading.handoffTarget = key
+          setChoice(key)
+        },
         options: [{ value: '', label: t('Choose a handoff target') },
           ...targets.map(item => ({ value: item.id, label: placeName(item) }))] })) : null,
     selectable && !targets.length ? h('p', null, t('No other Environment is available for handoff.')) : null,

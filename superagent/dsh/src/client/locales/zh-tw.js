@@ -507,6 +507,7 @@ export default {
   "Browser work item": "工作項",
   "Budget exhausted": "預算用盡",
   "Built-in plugins": "內置外掛",
+  "Extensions": "擴充功能",
   "Business state and DSH Sessions are backed up separately. Restores refuse changed authority or unresolved external effects.": "業務狀態與 DSH Sessions 分開備份；授權事實變化或外部副作用未對賬時拒絕恢復。",
   "Called {tool}.": "呼叫了 {tool}。",
   "Cancel browser import": "取消瀏覽器導入",

@@ -10,6 +10,7 @@ import { ABOUT_SETTINGS_SECTION } from './settings-about.js'
 import { FeedbackSettings } from './settings-feedback.js'
 import { SourceClassificationSettings } from './source-classification.js'
 import { UsageBudgetSettings } from './usage-budgets.js'
+import { FollowUpSummary, FOLLOW_UP_CSS } from './follow-up-summary.js'
 
 const pages = {
   calendar: ProductScheduleSettings,
@@ -34,6 +35,8 @@ const revokedCodes = new Set(['CLIENT_REVOKED', 'CLIENT_UNAUTHORIZED', 'INSTANCE
 
 function AutomationPage({ id, call, onRevoked, binding, readOnly, remote, navigate, app, openHealth, ...props }) {
   const [revoked, setRevoked] = useState(false)
+  const [followUps, setFollowUps] = useState(false)
+  const [followRevision, setFollowRevision] = useState(0)
   const session = useRef(null)
   const revoke = useRef(onRevoked)
   useLayoutEffect(() => { revoke.current = onRevoked }, [onRevoked])
@@ -67,10 +70,15 @@ function AutomationPage({ id, call, onRevoked, binding, readOnly, remote, naviga
   if (revoked) return h(InlineNotice, { tone: 'warn', action: h('button', { type: 'button', className: 'bt-soft',
     onClick: () => setRevoked(false) }, t('Retry')) }, t('Access changed. Reload to check your permissions.'))
   return h('div', { className: 'bt-automation-settings', 'data-settings-page': id },
+    ['calendar', 'scheduled-tasks', 'preparations', 'supervision'].includes(id) && !remote && h('div', null,
+      h('button', { type: 'button', className: 'bt-soft', 'aria-expanded': followUps,
+        onClick: () => setFollowUps(value => !value) }, t('Follow-up summary')),
+      followUps && h(FollowUpSummary, { instanceId: binding.instanceId, call: request, readOnly, navigate,
+        onViewWork: props.onViewWork, onChanged: () => setFollowRevision(value => value + 1) })),
     h(pages[id], { ...props, binding, call: request, readOnly, remote, navigate: remote ? undefined : navigate,
       onNavigate: remote ? undefined : navigate, showBudgetImpact: id === 'usage-overview',
       app: remote ? null : app, openHealth: remote ? undefined : openHealth,
-      taskMode: id === 'scheduled-tasks', section: id === 'usage-overview' ? 'usage' : 'status' }))
+      followRevision, taskMode: id === 'scheduled-tasks', section: id === 'usage-overview' ? 'usage' : 'status' }))
 }
 
 export function createAutomationSections({ scope, remote = false, readOnly = false, ...props }) {
@@ -88,6 +96,7 @@ export function createAutomationSections({ scope, remote = false, readOnly = fal
 }
 
 export const AUTOMATION_SETTINGS_CSS = `
+${FOLLOW_UP_CSS}
 .bt-automation-settings{container:automation / inline-size;width:100%;max-width:960px;min-width:0;overflow-wrap:anywhere}
 .bt-automation-settings :is(.bt-ps-content,.bt-set-card,.bt-set-row,.bt-set-copy,.bt-ps-actions,details,fieldset){min-width:0;max-width:100%}
 .bt-automation-settings :is(input,select,textarea,button,pre){box-sizing:border-box;max-width:100%;min-width:0}

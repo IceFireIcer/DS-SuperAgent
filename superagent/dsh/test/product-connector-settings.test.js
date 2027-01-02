@@ -395,6 +395,28 @@ test('IM direct links clear the previous input, and a failed submission keeps on
   })
 })
 
+test('an interrupted phone pairing withdraws the image and requires an online relay to pair again', async () => {
+  await withDom(async ({ document, root }) => {
+    const connected = { on: true, server: 'wss://relay.invalid', status: 'online', phones: [],
+      pairing: { qrImage: 'data:,fixture', expiresAt: Date.now() + 60_000 } }
+    let state = connected
+    const call = async endpoint => {
+      assert.equal(endpoint, 'phone-status')
+      return state
+    }
+    await act(async () => root.render(h(ProductPhoneConnectorSettings, { binding: { instanceId: 'local' }, call })))
+    assert.ok(document.querySelector('.bt-phone img'))
+    state = { ...connected, status: 'offline' }
+    await click(document, 'Refresh')
+    assert.equal(document.querySelector('.bt-phone img'), null)
+    assert.match(document.body.textContent, /Relay not connected/u)
+    assert.ok([...document.querySelectorAll('button')].find(button => button.textContent === 'Show').disabled)
+    state = { ...connected, pairing: null }
+    await click(document, 'Refresh')
+    assert.equal([...document.querySelectorAll('button')].find(button => button.textContent === 'Show').disabled, false)
+  })
+})
+
 test('Host-only sections withhold their data from remote and read-only clients', async () => {
   await withDom(async ({ document, root }) => {
     const calls = []
@@ -435,6 +457,24 @@ test('local chat settings survive parent updates and recheck the exact request a
     assert.deepEqual(calls[4].payload.scope, scope)
     assert.equal(calls[4].payload.expectedRevision, 3)
     assert.match(document.body.textContent, /No pending credential requests/u)
+  })
+})
+
+test('a failed chat credential list has a retry state and clears stale approval controls', async () => {
+  await withDom(async ({ document, root }) => {
+    let fail = true
+    const call = async endpoint => {
+      assert.equal(endpoint, 'resource-request-list')
+      if (fail) throw new Error('private diagnostic')
+      return { items: [] }
+    }
+    await act(async () => root.render(h(ProductChatSecretSettings, { binding: { instanceId: 'local' }, call })))
+    assert.doesNotMatch(document.body.textContent, /private diagnostic|No pending credential requests/u)
+    assert.match(document.body.textContent, /Could not load this setting/u)
+    fail = false
+    await click(document, 'Retry')
+    assert.match(document.body.textContent, /No pending credential requests/u)
+    assert.equal(document.querySelector('[role=alert]'), null)
   })
 })
 

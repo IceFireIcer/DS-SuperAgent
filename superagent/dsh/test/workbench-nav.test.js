@@ -277,6 +277,46 @@ test('the selected extension retains one target and caption buttons keep their o
   assert.equal(document.activeElement, page('view:outline'))
 })
 
+test('the Work seat previews pending objects in place and rechecks their exact version before navigation', async context => {
+  const calls = []
+  let items = [
+    { key: 'question:1', kind: 'question', title: 'Build', source: 'Desktop', description: 'Which folder?' },
+    { key: 'review:2:v1', kind: 'result', title: 'Build', source: 'Lab', description: 'Report A' },
+  ]
+  const workInbox = { identity: 'one', position: 1, read: async () => items, open: item => calls.push(item.key) }
+  const { document, focus, page, key, move, click, render, entries } = await mount(context,
+    { current: 'main', actions: baseActions(calls), workInbox })
+  const work = page('work')
+  const trigger = () => document.querySelector('[data-pending-work]')
+  const rows = () => [...document.querySelectorAll('[data-work-inbox] button')]
+  assert.deepEqual(entries(), ['main', 'work', 'health'])
+  assert.equal(trigger().textContent, '2')
+  await move(document.body, work)
+  assert.match(rows()[0].textContent, /Desktop.*Which folder/u)
+  await focus(work)
+  await key(work, 'ArrowDown')
+  assert.equal(document.activeElement, rows()[0])
+  await key(rows()[0], 'Escape')
+  assert.equal(document.activeElement, work)
+  assert.equal(rows().length, 0)
+  await key(work, 'ArrowRight')
+  assert.equal(document.activeElement, page('health'))
+  await key(page('health'), 'ArrowLeft')
+  assert.equal(document.activeElement, work)
+  await click(trigger())
+  items = [{ ...items[1], key: 'review:2:v2', description: 'Report B' }]
+  await click(rows()[1])
+  assert.deepEqual(calls, [])
+  assert.equal(trigger().textContent, '1')
+  assert.match(rows()[0].textContent, /Report B/u)
+  await click(rows()[0])
+  await click(work)
+  assert.deepEqual(calls, ['review:2:v2', 'work'])
+  await render({ workInbox: { ...workInbox, identity: 'two', read: async () => [] } })
+  assert.equal(trigger(), null)
+  assert.equal(rows().length, 0)
+})
+
 test('Work shows the decision count in place, then returns to a general alert or clears', async context => {
   const { document, focus, page, render } = await mount(context, { actions: baseActions([]), current: 'work' })
   const work = page('work')

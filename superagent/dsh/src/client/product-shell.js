@@ -159,7 +159,7 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
     return h(WorkbenchNav, { current, notices, healthLabel: state.healthLabel, modalOpen: state.modalOpen,
       actions: { ...actions, createConversation: state.createConversation }, conversationCreating: state.conversationCreating,
       unread: Boolean(state.unread || state.conversationUnread), workPending: state.workPending || pending,
-      decisionCount, pending,
+      decisionCount, pending, workInbox: state.workInbox,
       conversation: state.conversation, views: state.views, ...props })
   }
   const Overlays = ({ renderSlot }) => {

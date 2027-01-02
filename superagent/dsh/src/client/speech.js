@@ -1,4 +1,4 @@
-// The recognizer of DSH's Voice Input plugin (local SenseVoice). Its `speech` Remote
+// The recognizer of DSH's Voice Input plugin (local or cloud). Its `speech` Remote
 // exists only while that plugin is on; the browser's own speech service stays the
 // fallback. The plugin takes one complete 16 kHz mono PCM16 WAV per request.
 export const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
@@ -72,31 +72,92 @@ export function base64Of(bytes) {
 
 const captureError = (kind, cause) => Object.assign(new Error(kind), { kind, cause })
 
-// One microphone recording. level() reads the live loudness (0–1); finish() returns
-// the WAV, or null when nothing was recorded; cancel() drops it.
-export async function openCapture(signal) {
+// Browsers that only support start() silently ignore the track argument. Refuse a
+// selected microphone there instead of opening the system default by mistake.
+export async function recognitionInput(signal, deviceId, onInterrupted) {
+  const agent = navigator.userAgent ?? ''
+  const chromium = Number(/Chrome\/(\d+)/u.exec(agent)?.[1])
+  const firefox = Number(/Firefox\/(\d+)/u.exec(agent)?.[1])
+  if (/Android|Mobile/u.test(agent) || !(chromium >= 135 || firefox >= 160)) throw captureError('default-only')
+  const stream = await openMicrophone(signal, deviceId)
+  const track = stream.getAudioTracks()[0]
+  const close = () => {
+    track?.removeEventListener('ended', onInterrupted)
+    stream.getTracks().forEach(item => item.stop())
+  }
+  if (!track || track.readyState === 'ended' || signal.aborted) { close(); throw captureError('missing') }
+  track.addEventListener('ended', onInterrupted)
+  return { track, close }
+}
+
+export function monitorAudioDevices(interrupt) {
+  const media = navigator.mediaDevices
+  let permission
+  let disposed = false
+  const change = () => { if (!disposed) interrupt('changed') }
+  const revoke = () => { if (!disposed && permission?.state !== 'granted') interrupt('blocked') }
+  media?.addEventListener?.('devicechange', change)
+  if (navigator.permissions?.query) {
+    void navigator.permissions.query({ name: 'microphone' }).then(status => {
+      if (disposed) return
+      permission = status
+      status.addEventListener?.('change', revoke)
+      if (status.state === 'denied') revoke()
+    }).catch(() => {})
+  }
+  return () => {
+    disposed = true
+    media?.removeEventListener?.('devicechange', change)
+    permission?.removeEventListener?.('change', revoke)
+  }
+}
+
+async function openMicrophone(signal, deviceId) {
+  signal?.throwIfAborted()
   const devices = navigator.mediaDevices
-  if (!devices?.getUserMedia || typeof MediaRecorder === 'undefined') throw captureError('unavailable')
+  if (!devices?.getUserMedia) throw captureError('unavailable')
+  const audio = { echoCancellation: true, noiseSuppression: true }
+  if (deviceId) audio.deviceId = { exact: deviceId }
   let stream
   try {
-    stream = await devices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false })
+    stream = await devices.getUserMedia({ audio, video: false })
   } catch (error) {
-    throw captureError(error?.name === 'NotAllowedError' ? 'blocked' : 'failed', error)
+    const reasons = { NotAllowedError: 'blocked', SecurityError: 'blocked', NotFoundError: 'missing',
+      OverconstrainedError: 'missing', NotReadableError: 'busy', AbortError: 'busy' }
+    throw captureError(reasons[error?.name] ?? 'failed', error)
   }
+  if (signal?.aborted) {
+    stream.getTracks().forEach(track => track.stop())
+    signal.throwIfAborted()
+  }
+  const track = stream.getAudioTracks?.()[0]
+  const actual = track?.getSettings?.().deviceId
+  if (track?.readyState === 'ended' || deviceId && actual && actual !== deviceId) {
+    stream.getTracks().forEach(item => item.stop())
+    throw captureError('missing')
+  }
+  return stream
+}
+
+// One microphone recording. Only transcription converts the local sample to PCM.
+export async function openCapture(signal, { deviceId, onInterrupted } = {}) {
+  const platform = globalThis.window ?? globalThis
+  if (!platform.MediaRecorder || !platform.AudioContext) throw captureError('unavailable')
+  const stream = await openMicrophone(signal, deviceId)
   let audio
   let recorder
   try {
     signal?.throwIfAborted()
-    audio = new AudioContext()
+    audio = new platform.AudioContext()
     const analyser = audio.createAnalyser()
     analyser.fftSize = 512
     audio.createMediaStreamSource(stream).connect(analyser)
     const frame = new Float32Array(analyser.fftSize)
-    recorder = new MediaRecorder(stream)
+    recorder = new platform.MediaRecorder(stream)
     const chunks = []
     recorder.ondataavailable = (event) => { if (event.data.size > 0) chunks.push(event.data) }
     recorder.start()
-    return captureHandle(stream, audio, analyser, frame, recorder, chunks)
+    return captureHandle(stream, audio, analyser, frame, recorder, chunks, onInterrupted)
   } catch (error) {
     // The microphone is already open: a failed recorder leaves its track live
     // until the page goes away, and nothing else holds the stream to stop it.
@@ -107,14 +168,29 @@ export async function openCapture(signal) {
   }
 }
 
-function captureHandle(stream, audio, analyser, frame, recorder, chunks) {
+function captureHandle(stream, audio, analyser, frame, recorder, chunks, onInterrupted) {
   let closed = false
+  const interrupted = () => { if (!closed) onInterrupted?.() }
+  for (const track of stream.getTracks()) track.addEventListener?.('ended', interrupted)
+  recorder.onerror = interrupted
   const close = () => {
     if (closed) return
     closed = true
     try { if (recorder.state !== 'inactive') recorder.stop() } catch {}
-    stream.getTracks().forEach(track => track.stop())
+    for (const track of stream.getTracks()) {
+      track.removeEventListener?.('ended', interrupted)
+      track.stop()
+    }
     void audio.close().catch(() => {})
+  }
+  async function sample() {
+    if (closed || recorder.state === 'inactive') return null
+    await new Promise(resolve => { recorder.onstop = resolve; recorder.stop() })
+    if (closed) return null
+    stream.getTracks().forEach(track => track.stop())
+    const blob = new (globalThis.window ?? globalThis).Blob(chunks, { type: recorder.mimeType })
+    chunks.length = 0
+    return blob.size ? blob : null
   }
   return {
     level() {
@@ -125,16 +201,16 @@ function captureHandle(stream, audio, analyser, frame, recorder, chunks) {
       return Math.min(1, Math.sqrt(sum / frame.length) * 4)
     },
     cancel: close,
+    async finishSample() {
+      try { return await sample() } finally { close() }
+    },
     async finish(maxSeconds) {
-      if (closed || recorder.state === 'inactive') { close(); return null }
       try {
-        await new Promise((resolve) => { recorder.onstop = resolve; recorder.stop() })
-        stream.getTracks().forEach(track => track.stop())
-        const blob = new Blob(chunks, { type: recorder.mimeType })
-        if (blob.size === 0) return null
+        const blob = await sample()
+        if (!blob) return null
         const decoded = await audio.decodeAudioData(await blob.arrayBuffer())
         const length = Math.max(1, Math.floor(Math.min(decoded.duration, maxSeconds) * 16000))
-        const offline = new OfflineAudioContext(1, length, 16000)
+        const offline = new (globalThis.window ?? globalThis).OfflineAudioContext(1, length, 16000)
         const source = offline.createBufferSource()
         source.buffer = decoded
         source.connect(offline.destination)
