@@ -79,6 +79,19 @@ async function main() {
   if (desktop && !desktopGate) throw new Error('The profile did not start the desktop Session gate.')
   process.on('message', message => {
     if (desktop && resolveConversationDirectory(message, product, send)) return
+    if (desktop && message?.type === 'ds-superagent:rollback-sessions' && typeof message.id === 'string'
+      && /^[\da-f-]{36}$/u.test(message.id)) {
+      if (stopping || !desktopGate?.hasDesktopOwner()) {
+        void send({ type: 'ds-superagent:rollback-sessions-result', id: message.id, code: 'BACKUP_OWNER_REQUIRED' }).catch(() => {})
+        return
+      }
+      void sessionInventory(ctx.get('sessionPersistence'), join(process.env.DSH_HOME, 'sessions'))
+        .then(inventory => send({ type: 'ds-superagent:rollback-sessions-result', id: message.id, inventory }))
+        .catch(error => send({ type: 'ds-superagent:rollback-sessions-result', id: message.id,
+          code: error?.code === 'BACKUP_SESSION_STORE_MISMATCH' ? 'BACKUP_SESSION_STORE_MISMATCH' : 'BACKUP_SESSIONS_UNREADABLE' }))
+        .catch(() => {})
+      return
+    }
     if (message?.type === 'ds-superagent:classic-bind') {
       const { id, cookie, proof } = message
       if (typeof id !== 'string' || typeof cookie !== 'string' || typeof proof !== 'string' || !/^[\da-f-]{36}$/u.test(proof)) return

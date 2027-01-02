@@ -742,6 +742,8 @@ const ZH = {
   'Rollback waiting for installation': '等待手动安装旧版本', 'Rollback installed': '已完成版本回退',
   'Rollback version mismatch': '重启后的版本与目标不符', 'Rollback data needs review': '回退后需核对数据',
   'Rollback Host failed': '回退后 Host 启动失败', 'Rollback installation failed': '旧版安装失败',
+  'Version change interrupted': '版本切换中断', 'Safety copy before restore: {id}': '恢复前的安全副本：{id}',
+  'To try again, choose the package and check compatibility again.': '重试时请选择安装包，再次检查兼容性。',
   'Rollback status': '版本回退状态', 'Target {version} · Running {actual}': '目标版本 {version} · 正在运行 {actual}',
   'Recovery point: {id}': '恢复点：{id}', 'Open the verified release page to install this package, then reopen the app.': '请从已核验的发布页安装对应软件包，然后重新启动应用。',
   'The package or backup failed verification.': '安装包或备份未通过核验。', 'The installation directory is not writable.': '没有安装目录的写入权限。',

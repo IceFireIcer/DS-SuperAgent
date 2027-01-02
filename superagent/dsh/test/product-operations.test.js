@@ -78,8 +78,11 @@ test('the existing operations page installs, backs up and restores without sendi
       return { id: 'choice-1', version, sourceVersion: '0.2.5', state: compatible ? 'compatible' : 'unknown',
         storage: 'jsonl', sessionVersion: 4, schema: 2, dshVersion: '0.3.0-rc.1', backups: [backup] }
     }
+    const preparing = Promise.withResolvers()
+    app.updates.cancelRollback = () => preparing.resolve()
     app.updates.prepareRollback = async request => {
       backupCalls.push('prepare:' + request.version)
+      await preparing.promise
       return { ...request, state: 'prepared', backup: { id: 'snapshot-a' } }
     }
     app.updates.history = async () => {
@@ -104,6 +107,12 @@ test('the existing operations page installs, backs up and restores without sendi
     compatible = true
     await React.act(async () => button('Check compatibility again').click())
     await React.act(async () => button('Create pre-rollback backup').click())
+    assert.equal(button('Refresh versions').disabled, true)
+    assert.equal(dom.window.document.querySelector('button[aria-label^="Target version"]').disabled, true)
+    await React.act(async () => button('Refresh versions').click())
+    assert.equal(historyRequests, 2)
+    await React.act(async () => button('Cancel version change').click())
+    assert.equal(button('Refresh versions').disabled, false)
     assert.deepEqual(backupCalls, ['install', 'create', 'restore:backup-1', 'prepare:0.2.4'])
     assert.match(dom.window.document.body.textContent, /snapshot-a/u)
     await React.act(async () => button('Refresh versions').click())

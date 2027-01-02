@@ -21,7 +21,7 @@ const profileEntries = new Set([
   'cordis.patch.yml', '.env', '.credentials.yaml', '.providers.yaml', '.models.yaml',
 ])
 const desktopStorage = new Set([
-  'bot-views.json', 'tray-close-acknowledged', 'locations.json.tmp',
+  'bot-views.json', 'tray-close-acknowledged', 'locations.json.tmp', 'desktop-rollback.json',
   'Preferences', 'Secure Preferences', 'Local State', 'Network', 'Network Persistent State',
   'Local Storage', 'Session Storage', 'IndexedDB', 'WebStorage', 'Service Worker', 'File System',
   'Cookies', 'Cookies-journal', 'Trust Tokens', 'Trust Tokens-journal', 'TransportSecurity',

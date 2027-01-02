@@ -3,14 +3,15 @@
 // origin as the address the browser comes back to, and accepts only a loopback one.
 import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, Tray } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { release } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { backupBeforeProfileChange, completeProductRestore, createProductBackup, listProductBackups, pendingProductRestore, recordProfileVersion,
-  recoverInterruptedProductRestore, restoreProductBackup } from './product-backups.mjs'
+import { backupBeforeProfileChange, checkRollbackProfile, completeProductRestore, createProductBackup, inspectRollbackData, listProductBackups,
+  pendingProductRestore, recordProfileVersion, recoverInterruptedProductRestore, restoreProductBackup, verifyRollbackBackup } from './product-backups.mjs'
 import { createOperationsLog } from './operations-log.mjs'
 import { createComputerCursor } from './computer-cursor.mjs'
 import electronUpdater from 'electron-updater'
@@ -35,7 +36,7 @@ import { HostProcess } from './host-process.mjs'
 import { copyData, moveProblem } from './move-data.mjs'
 import { createNativeNotifications } from './native-notifications.mjs'
 import { pickDirectory, readImportFile } from './native-place.mjs'
-import { ARTIFACT_PREFIX, PRODUCT_NAME, configureIdentity, formerDataFolders } from './product.mjs'
+import { ARTIFACT_PREFIX, PRODUCT_NAME, REPOSITORY, configureIdentity, formerDataFolders } from './product.mjs'
 import { finishProductReset, inspectProductReset, queueProductReset } from './product-reset.mjs'
 import { SUPERAGENT_PROFILE, assertLocalBackupProfile, profileHome } from './profile.mjs'
 import { RemoteProductClient } from './remote-product-client.mjs'
@@ -44,6 +45,11 @@ import { createShell, SHELL_TEXT } from './shell.mjs'
 import { handoffMain, measureBrandAnchor, waitForMainView } from './startup-handoff.mjs'
 import { createComputerIndicator, createStartupScreen, startupColors, startupText, statusPage } from './status-window.mjs'
 import { UPDATE_TEXT, isNewer, watchReleases, watchUpdates } from './updates.mjs'
+import { distribution, listDesktopVersions, readDesktopTarget } from './desktop-versions.mjs'
+import { installedDataCompatibility } from './desktop-compatibility.mjs'
+import { createDesktopRollback } from './desktop-rollback.mjs'
+import { downloadRollbackPackage, installRollback, launchRollbackPackage, reconcileRollback,
+  restoreRollbackSnapshot, rollbackJournal, rollbackStart, verifyRollbackProgram } from './rollback-install.mjs'
 import { createDeferredPrompt } from './update-prompt.mjs'
 import { CAPTION_HEIGHT, cssColor, micaAvailable, nativeThemeSource } from './window-frame.mjs'
 
@@ -66,6 +72,10 @@ const IPC = {
   appUpdateState: 'ds-superagent:app-update-state', appUpdateCheck: 'ds-superagent:app-update-check',
   appUpdateInstall: 'ds-superagent:app-update-install', appUpdateOpen: 'ds-superagent:app-update-open',
   appUpdateChanged: 'ds-superagent:app-update-changed',
+  appUpdatePreflight: 'ds-superagent:app-update-preflight', appUpdatePrepareRollback: 'ds-superagent:app-update-prepare-rollback',
+  appRollbackState: 'ds-superagent:app-rollback-state', appRollbackCancel: 'ds-superagent:app-rollback-cancel',
+  appRollbackOpen: 'ds-superagent:app-rollback-open',
+  appUpdateHistory: 'ds-superagent:app-update-history',
   backupList: 'ds-superagent:backup-list', backupCreate: 'ds-superagent:backup-create',
   backupRestore: 'ds-superagent:backup-restore', diagnosticsRead: 'ds-superagent:diagnostics-read',
   resetApp: 'ds-superagent:reset-app',
@@ -124,6 +134,8 @@ let origin
 let hostStop
 let updates
 let maintenance
+let rollbackDownload
+let rollbackOperation
 let resetting = false
 let startup
 let quietStartup = false
@@ -181,6 +193,7 @@ const remoteProduct = new RemoteProductClient()
 const classicAgent = createDesktopClassicAgent({ window: () => mainWindow, remote: () => remoteProduct.status().connected })
 const operationsLog = createOperationsLog(join(app.getPath('userData'), 'logs', 'operations.jsonl'))
 const productBackupRoot = join(app.getPath('userData'), 'backups')
+const rollbackLog = rollbackJournal(app.getPath('userData'))
 const note = (area, code, version) => void operationsLog.record(area, code, version).catch(() => {})
 const managed = () => Boolean(process.env.DS_SUPERAGENT_POSTGRES?.trim())
 const language = () => app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en'
@@ -258,6 +271,7 @@ const startupScreen = createStartupScreen({ WebContentsView, ipcMain, nativeThem
 })
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
 app.once('will-quit', () => {
+  rollbackDownload?.abort()
   opening?.abort()
   startupScreen.close()
   clearComputer(true)
@@ -588,6 +602,25 @@ function readWorkspace({ forReset = false } = {}) {
   })
 }
 
+function readRollbackSessions() {
+  const instance = host
+  const id = randomUUID()
+  return new Promise((resolve, reject) => {
+    const finish = message => {
+      clearTimeout(timer)
+      unlisten()
+      if (instance === host && message?.inventory) resolve(message.inventory)
+      else reject(Object.assign(new Error('The Host could not verify local Sessions.'), { code: message?.code ?? 'BACKUP_SESSIONS_UNREADABLE' }))
+    }
+    const timer = setTimeout(() => finish(null), 30_000)
+    const unlisten = instance.onMessage(message => {
+      if (message?.type === 'ds-superagent:rollback-sessions-result' && message.id === id) finish(message)
+    })
+    try { instance.send({ type: 'ds-superagent:rollback-sessions', id }) }
+    catch { finish(null) }
+  })
+}
+
 async function pickWorkspace(event) {
   assertLocalWindow(event)
   if (!windowShown() || directoryDialog || busyWithData()) return null
@@ -640,13 +673,26 @@ function launchHost(instance) {
   })
 }
 
-function startProductHost(home, { rollback = false } = {}) {
+function startProductHost(home, { rollback = false, recoveryId } = {}) {
   startup = (async () => {
     lockProductData()
+    let verified = false
     try {
       if (rollback) assertLocalBackupProfile(home)
       const recovered = await recoverInterruptedProductRestore({ home, rollback })
       if (recovered.status === 'rolled-back') note('backup', 'RESTORE_ROLLED_BACK')
+      const plan = rollbackStart(rollbackOperation, app.getVersion())
+      if (plan === 'wrong-version') throw new Error('The running application does not match the selected desktop package.')
+      if (plan === 'verify') {
+        if (managed()) throw new Error('The local product profile is required for rollback recovery.')
+        assertBackupLocation()
+        assertLocalBackupProfile(home)
+        verifyRollbackProgram(rollbackOperation, { version: app.getVersion(), arch: process.arch,
+          format: distribution(process.platform, process.arch, Boolean(process.env.APPIMAGE))?.format,
+          contract: await installedDataCompatibility() })
+        if (recoveryId && recovered.status !== 'installed') await recoverRollbackData(home, recoveryId)
+        verified = await checkRollbackProfile({ home, backupRoot: productBackupRoot, operation: rollbackOperation })
+      }
       if (!managed()) {
         const saved = await backupBeforeProfileChange({ home, backupRoot: productBackupRoot, version: profileVersion(), assertProfile: () => {
           assertBackupLocation()
@@ -656,19 +702,26 @@ function startProductHost(home, { rollback = false } = {}) {
       }
     } catch (error) {
       unlockProductData()
+      await finishRollback(false, verified)
       note('backup', error?.code === 'UNSUPPORTED_SCHEMA' ? 'BACKUP_SCHEMA_UNSUPPORTED' : 'PROFILE_PREPARATION_FAILED', app.getVersion())
       throw error
     }
     if (shell.isQuitting() && !maintenance) { unlockProductData(); return undefined }
-    const answer = await launchHost(hostFactory())
-    if (answer?.url !== undefined && !failed && !shell.isQuitting()) {
-      await finishProfileStart(home)
-      if (failed || shell.isQuitting()) return
-      hostState = HOST_STATE.running
-      shell.refresh()
-      note('host', 'HOST_READY', app.getVersion())
+    try {
+      const answer = await launchHost(hostFactory())
+      if (answer?.url !== undefined && !failed && !shell.isQuitting()) {
+        await finishProfileStart(home)
+        if (failed || shell.isQuitting()) return
+        hostState = HOST_STATE.running
+        await finishRollback(true, verified)
+        shell.refresh()
+        note('host', 'HOST_READY', app.getVersion())
+      }
+      return answer
+    } catch (error) {
+      await finishRollback(false, verified)
+      throw error
     }
-    return answer
   })().finally(() => { startup = undefined })
   return startup
 }
@@ -743,6 +796,7 @@ async function start() {
   // After a failed or interrupted Host the shell starts another one on the same profile and
   // port, rather than sending the user back through the first run.
   await checkLastInstall().catch(() => {})
+  rollbackOperation = await rollbackLog.read().catch(() => { note('update', 'ROLLBACK_JOURNAL_INVALID') })
   if (failed || shell.isQuitting()) return
   updates = startUpdates()
   updates?.subscribe((state) => {
@@ -890,6 +944,88 @@ async function start() {
   ipcMain.handle(IPC.appUpdateCheck, (event) => {
     assertLocalWindow(event)
     updates?.check()
+  })
+  ipcMain.handle(IPC.appUpdateHistory, async event => {
+    assertLocalWindow(event)
+    const revision = productConnectionRevision
+    const current = app.getVersion()
+    if (!app.isPackaged) return { current, unsupported: true, versions: [] }
+    const result = await listDesktopVersions({ current, platform: process.platform, arch: process.arch,
+      appImage: Boolean(process.env.APPIMAGE) })
+    assertLocalWindow(event)
+    if (revision !== productConnectionRevision) throw new Error('The desktop connection changed.')
+    return result
+  })
+  let rollbackHost
+  let rollbackGeneration = 0
+  const rollback = createDesktopRollback({
+    current: async event => {
+      assertLocalWindow(event)
+      if (!app.isPackaged || !windowShown() || failed || busyWithData() || connecting || suspended || shell.isQuitting()
+        || hostState !== HOST_STATE.running || !host?.isRunning()) throw new Error('Local product data is unavailable for version selection.')
+      if (host !== rollbackHost) { rollbackHost = host; rollbackGeneration++ }
+      return { version: app.getVersion(), contract: await installedDataCompatibility(), revision: productConnectionRevision, generation: rollbackGeneration }
+    },
+    readTarget: version => readDesktopTarget({ current: app.getVersion(), platform: process.platform,
+      arch: process.arch, appImage: Boolean(process.env.APPIMAGE), version }),
+    readData: async () => {
+      if (managed()) return { storage: 'external', sessionsReadable: false }
+      assertBackupLocation()
+      const home = profileHome(places.dataDir)
+      assertLocalBackupProfile(home)
+      const expectedSessions = await readRollbackSessions()
+      const data = await inspectRollbackData({ home, expectedSessions })
+      return { ...data, backups: await listProductBackups(productBackupRoot) }
+    },
+    confirm: async report => {
+      const t = text()
+      const { response } = await dialog.showMessageBox(mainWindow, { type: 'warning', title: PRODUCT_NAME,
+        message: language() === 'zh' ? `为 ${report.version} 创建回退前备份？` : `Create a recovery point for ${report.version}?`,
+        detail: language() === 'zh' ? '自动安装平台会先下载选定的安装包。本机工作随后暂停并备份，安装旧版需要再次确认。'
+          : 'Automatic installations download the selected package first. Local work then pauses for a backup. Installation requires a separate confirmation.',
+        buttons: [t.cancel, language() === 'zh' ? '创建恢复点' : 'Create recovery point'], defaultId: 0, cancelId: 0, noLink: true })
+      return response === 1
+    },
+    prepare: prepareDesktopRollback,
+  })
+  ipcMain.handle(IPC.appUpdatePreflight, (event, version) => {
+    assertLocalWindow(event)
+    return rollback.check(version, event).catch(rollbackFailure)
+  })
+  ipcMain.handle(IPC.appUpdatePrepareRollback, (event, request) => {
+    assertLocalWindow(event)
+    return rollback.prepare(request).catch(rollbackFailure)
+  })
+  ipcMain.handle(IPC.appRollbackState, event => {
+    assertLocalWindow(event)
+    if (!rollbackOperation) return null
+    const { state, version, sourceVersion, backupId, format, safetyBackupId, id } = rollbackOperation
+    return { state, version, sourceVersion, backupId, format, safetyBackupId, id, actualVersion: app.getVersion() }
+  })
+  ipcMain.handle(IPC.appRollbackCancel, event => {
+    assertLocalWindow(event)
+    rollbackDownload?.abort()
+  })
+  ipcMain.handle(IPC.appRollbackOpen, async (event, id) => {
+    assertLocalWindow(event)
+    const pending = rollbackOperation
+    if (pending?.state !== 'awaiting-installation' || pending.sourceVersion !== app.getVersion() || id !== pending.id
+      || managed() || busyWithData() || !windowShown()) return false
+    const revision = productConnectionRevision
+    const home = profileHome(places.dataDir)
+    assertBackupLocation()
+    assertLocalBackupProfile(home)
+    const target = await readDesktopTarget({ current: app.getVersion(), platform: process.platform,
+      arch: process.arch, appImage: Boolean(process.env.APPIMAGE), version: pending.version })
+    await verifyRollbackBackup({ home, backupRoot: productBackupRoot, operationId: id, id: pending.backupId,
+      sourceVersion: pending.sourceVersion, targetVersion: pending.version, baseline: pending.baseline })
+    const data = await inspectRollbackData({ home, expectedSessions: await readRollbackSessions() })
+    assertLocalWindow(event)
+    if (!target.manual || target.sha256 !== pending.sha256 || pending !== rollbackOperation || data.baseline !== pending.baseline
+      || revision !== productConnectionRevision || busyWithData() || !windowShown()
+      || !isDeepStrictEqual(target.dataCompatibility, pending.dataCompatibility)) return false
+    await electronShell.openExternal(target.page)
+    return true
   })
   ipcMain.handle(IPC.appUpdateInstall, async (event) => {
     assertLocalWindow(event)
@@ -1235,6 +1371,154 @@ async function confirmReset(event) {
   }
 }
 
+function rollbackFailure(error) {
+  const failures = {
+    ROLLBACK_VERIFICATION: 'The package or backup failed verification.',
+    EACCES: 'The installation directory is not writable.',
+    EPERM: 'The installation directory is not writable.',
+    EROFS: 'The installation directory is not writable.',
+    ENOSPC: 'Free space for the recovery point and try again.',
+    BACKUP_BASELINE_CHANGED: 'The version or product state changed. Check compatibility again.',
+    BACKUP_SESSION_STORE_MISMATCH: 'Select a local JSONL Session store to continue.',
+    BACKUP_SESSIONS_UNREADABLE: 'The Session format could not be verified.',
+    BACKUP_UNRESOLVED_WORK: 'Current work needs to settle before a restorable snapshot can be created.',
+    BACKUP_NO_SPACE: 'Free space for the recovery point and try again.',
+    UNSUPPORTED_SCHEMA: 'The target cannot read the current data format.',
+    UNSUPPORTED_SESSION_FORMAT: 'The target cannot read the current data format.',
+  }
+  return { state: 'blocked', reason: failures[error?.code] ?? 'Compatibility check unavailable. Try again.' }
+}
+
+async function recordRollback(operation) {
+  await rollbackLog.write(operation)
+  rollbackOperation = operation
+  note('update', `ROLLBACK_${operation.state.toUpperCase().replaceAll('-', '_')}`, operation.version)
+}
+
+async function finishRollback(healthy, compatible) {
+  if (!rollbackOperation) return
+  const result = reconcileRollback(rollbackOperation, { version: app.getVersion(), healthy, compatible })
+  if (result !== rollbackOperation) await recordRollback(result)
+}
+
+async function recoverRollbackData(home, requestedId) {
+  const operation = rollbackOperation
+  const owner = mainWindow
+  const revision = productConnectionRevision
+  const options = { home, backupRoot: productBackupRoot, operationId: operation.id }
+  const current = async () => {
+    const disk = await rollbackLog.read()
+    const lock = readHostLock(hostLock)
+    if (owner !== mainWindow || !owner || owner.isDestroyed() || host || suspended || connecting || shell.isQuitting()
+      || remoteProduct.status().connected || revision !== productConnectionRevision || lock?.pid !== process.pid
+      || lock.port !== hostPortNumber || !isDeepStrictEqual(disk, rollbackOperation) || disk?.id !== requestedId) {
+      throw Object.assign(new Error('The recovery request changed.'), { code: 'ROLLBACK_VERIFICATION' })
+    }
+    assertBackupLocation()
+    assertLocalBackupProfile(home)
+  }
+  const restored = await restoreRollbackSnapshot({ operation, requestedId,
+    inspect: async () => {
+      await current()
+      return verifyRollbackBackup({ ...options, id: operation.backupId, baseline: operation.baseline,
+        sourceVersion: operation.sourceVersion, targetVersion: operation.version })
+    },
+    confirm: async snapshot => {
+      const zh = language() === 'zh'
+      const detail = [`${snapshot.id} · ${new Date(snapshot.createdAt).toLocaleString()}`,
+        `${snapshot.sourceVersion} → ${app.getVersion()}`,
+        zh ? '恢复业务和 Session 会替换此时间之后的对话与会话变更。项目文件和程序版本将保留。'
+          : 'Restoring business data and Sessions replaces later conversation and Session changes. Project files and the installed version are kept.',
+        zh ? '应用会先备份当前数据，并核对权限、任务与外部操作。'
+          : 'The app will save the current data first and verify permissions, work and external actions.'].join('\n')
+      const { response } = await dialog.showMessageBox(owner, { type: 'warning', title: PRODUCT_NAME,
+        message: zh ? '恢复回退前的数据？' : 'Restore the pre-rollback data?', detail,
+        buttons: [text().cancel, zh ? '确认恢复数据' : 'Confirm data restore'], defaultId: 0, cancelId: 0, noLink: true })
+      return response === 1
+    },
+    preserve: async () => {
+      await current()
+      return createProductBackup({ ...options, requireRestorable: true, purpose: 'before-restore', sourceVersion: app.getVersion() })
+    },
+    record: recordRollback,
+    restore: async backupId => {
+      await current()
+      await restoreProductBackup({ ...options, backupId, safetyBackupId: rollbackOperation.safetyBackupId })
+      note('backup', 'ROLLBACK_SNAPSHOT_RESTORED', app.getVersion())
+    },
+  })
+  if (!restored) throw Object.assign(new Error('Recovery canceled.'), { code: 'ROLLBACK_CANCELED' })
+}
+
+async function confirmRollbackInstall(operation, target) {
+  const zh = language() === 'zh'
+  const instructions = target.format === 'ZIP'
+    ? (zh ? '下载相应 ZIP，退出应用，在“应用程序”中替换后重新打开。' : 'Download the matching ZIP, quit, replace the app in Applications and reopen it.')
+    : (zh ? '下载相应 deb，退出应用，使用系统软件安装程序安装后重新打开。' : 'Download the matching deb, quit, install it with the system package manager and reopen the app.')
+  const action = target.manual ? (zh ? '打开发布页' : 'Open release page') : (zh ? '安装并重启' : 'Install and restart')
+  const detail = [`${target.filename} · ${process.arch}`,
+    `${zh ? '恢复点' : 'Recovery point'} ${operation.backupId}`,
+    target.manual ? instructions : zh ? '当前应用将退出并安装选定的版本。' : 'The current app will quit to install the selected version.',
+    zh ? '保留当前数据，重启后核实安装结果。' : 'Keep current data and verify the result on restart.'].join('\n')
+  const { response } = await dialog.showMessageBox(mainWindow, { type: 'warning', title: PRODUCT_NAME,
+    message: `${operation.sourceVersion} → ${operation.version}`, detail, buttons: [text().cancel, action],
+    defaultId: 0, cancelId: 0, noLink: true })
+  return response === 1
+}
+
+async function prepareDesktopRollback({ baseline, sourceVersion, targetVersion, target, owner, current }) {
+  if (rollbackDownload || updates?.state().phase === 'installing') return { state: 'busy' }
+  const controller = new AbortController()
+  const id = randomUUID()
+  rollbackDownload = controller
+  let staged
+  let launched = false
+  try {
+    staged = await downloadRollbackPackage({ id, target, userData: app.getPath('userData'), executable: app.getPath('exe'),
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15 * 60_000)]) })
+    if (controller.signal.aborted || !await current()) return { state: 'canceled' }
+    const result = await maintainProduct('rollback', async options => {
+      const backup = await createProductBackup({ ...options, operationId: id, baseline, sourceVersion, targetVersion, requireRestorable: true })
+      const verifyOwner = () => {
+        const lock = readHostLock(hostLock)
+        if (controller.signal.aborted || !windowShown() || connecting || remoteProduct.status().connected || suspended
+          || shell.isQuitting() || productConnectionRevision !== owner.revision || lock?.pid !== process.pid
+          || lock.port !== hostPortNumber || updates?.state().phase === 'installing') {
+          throw Object.assign(new Error('The local desktop session changed.'), { code: 'BACKUP_BASELINE_CHANGED' })
+        }
+      }
+      verifyOwner()
+      const operation = await installRollback({ id, baseline, target, backup,
+        confirm: value => confirmRollbackInstall(value, target), record: recordRollback,
+        verify: async () => {
+          verifyOwner()
+          const artifact = await readDesktopTarget({ current: app.getVersion(), platform: process.platform,
+            arch: process.arch, appImage: Boolean(process.env.APPIMAGE), version: targetVersion })
+          if (!isDeepStrictEqual(artifact, target)) throw Object.assign(new Error('Package changed.'), { code: 'ROLLBACK_VERIFICATION' })
+          await verifyRollbackBackup({ ...options, operationId: id, id: backup.id, baseline, sourceVersion, targetVersion })
+          if ((await inspectRollbackData(options)).baseline !== baseline) throw Object.assign(new Error('Data changed.'), { code: 'BACKUP_BASELINE_CHANGED' })
+          verifyOwner()
+        },
+        launch: async operation => {
+          verifyOwner()
+          await launchRollbackPackage({ target, staged, operation, verifyOwner, relaunch: program => app.relaunch({ execPath: program, args: [] }) })
+          launched = true
+        },
+        open: page => { verifyOwner(); return electronShell.openExternal(page) },
+      })
+      return { state: operation.state, backup }
+    })
+    if (launched) { shell.beginQuit(); app.quit() }
+    return result
+  } catch (error) {
+    if (controller.signal.aborted) return { state: 'canceled' }
+    throw error
+  } finally {
+    rollbackDownload = undefined
+    if (!launched && staged) await rm(staged.path, { force: true }).catch(() => {})
+  }
+}
+
 function maintainProduct(purpose, operation) {
   if (managed()) throw new Error('Use your PostgreSQL deployment backup procedure for this Host.')
   const running = hostState === HOST_STATE.running
@@ -1257,16 +1541,19 @@ function maintainProduct(purpose, operation) {
         if (restore.status === 'installed') throw Object.assign(new Error('Complete or roll back the pending restore before installing an update.'), { code: 'RESTORE_PENDING' })
       }
       const result = await operation({ home, backupRoot: productBackupRoot, expectedSessions, purpose })
-      done = true
+      done = purpose === 'upgrade' || purpose === 'rollback' && result?.state === 'installing'
       note('backup', `${code}_SAVED`)
       return result
     } catch (error) {
       const code = error?.code ?? ''
+      if (code === 'ENOSPC' || code === 'SQLITE_FULL' || error?.errcode === 13) {
+        throw Object.assign(new Error('Insufficient space for the recovery point.'), { code: 'BACKUP_NO_SPACE' })
+      }
       note('backup', /^[A-Z][A-Z0-9_]{0,79}$/u.test(code) ? code : `${purpose.toUpperCase()}_FAILED`)
-      if (/^(BACKUP_|RESTORE_|UNSUPPORTED_)/u.test(code)) throw error
+      if (/^(BACKUP_|RESTORE_|UNSUPPORTED_|ROLLBACK_)/u.test(code)) throw error
       throw new Error('Product maintenance failed. Check the diagnostics log.')
     } finally {
-      if (!done || purpose !== 'upgrade') {
+      if (!done) {
         if (running) await restartAfterMaintenance()
         else resetStoppedHost()
       }
@@ -1651,7 +1938,7 @@ async function resumeHost() {
 // Another Host on the same profile and port: after a failure or an interrupted sleep, without
 // sending the user back through the first run. The old Host goes first, so a replaced Host can
 // never overlap the new one; the old launch URL goes with it.
-async function relaunchHost(cause, { rollback = false } = {}) {
+async function relaunchHost(cause, { rollback = false, recoveryId } = {}) {
   if (stopping || shell.isQuitting() || hostFactory === undefined) return
   if (cause !== undefined) console.warn(`${PRODUCT_NAME}: replacing the Host: ${cause instanceof Error ? cause.message : String(cause)}`)
   opening?.abort()
@@ -1679,7 +1966,7 @@ async function relaunchHost(cause, { rollback = false } = {}) {
   shell.refresh()
   hostReady = false
   tokenSpent = false
-  await openProduct(profileHome(places.dataDir), { rollback })
+  await openProduct(profileHome(places.dataDir), { rollback, recoveryId })
 }
 
 // A directory or an account can be fixed without starting the whole app again.
@@ -1697,12 +1984,36 @@ async function askStartupAction(error, owner) {
   actions.push({ action: 'quit', label: t.quit })
   const updateText = localeText(UPDATE_TEXT)
   if (canRollback) actions.push({ action: 'rollback', label: t.rollback ?? updateText.rollbackRestore })
+  const operation = rollbackOperation
+  const recovery = operation && ['wrong-version', 'host-failed', 'data-unverified'].includes(operation.state)
+  let recoveryDetail
+  if (recovery) {
+    const zh = language() === 'zh'
+    const state = {
+      'wrong-version': zh ? '版本不符，数据待核验。' : 'Unexpected version. Data verification is pending.',
+      'host-failed': zh ? '回退前快照与数据核验通过，Host 启动失败。' : 'The snapshot and data were verified. Host startup failed.',
+      'data-unverified': zh ? '应用或数据未通过核验。' : 'The installed program or data could not be verified.',
+    }[operation.state]
+    recoveryDetail = [state, zh ? `目标 ${operation.version} · 运行中 ${app.getVersion()}`
+      : `Target ${operation.version} · Running ${app.getVersion()}`,
+      `${zh ? '恢复点' : 'Recovery point'} ${operation.backupId}`,
+      operation.safetyBackupId && `${zh ? '恢复前副本' : 'Safety copy'} ${operation.safetyBackupId}`,
+      zh ? `可退出并从官方发布页重新安装 ${operation.sourceVersion}（${operation.format} · ${operation.arch}），再重新打开应用。`
+        : `Quit and reinstall ${operation.sourceVersion} (${operation.format} · ${operation.arch}) from the official release page, then reopen the app.`,
+      operation.format === 'AppImage' && (zh ? `原 AppImage 保存在原文件旁，后缀为 .before-${operation.id}。`
+        : `The previous AppImage is beside the program with suffix .before-${operation.id}.`),
+    ].filter(Boolean).join('\n')
+    if (!managed() && !canRollback && !operation.safetyBackupId && rollbackStart(operation, app.getVersion()) === 'verify') {
+      actions.push({ action: 'review-snapshot', label: zh ? '检查恢复点' : 'Review recovery point' })
+    }
+    actions.push({ action: 'original-release', label: zh ? '打开原版本发布页并退出' : 'Open original release and quit' })
+  }
   // A network update check may still be running. Recovery must not wait for it.
   const update = updates?.state()
   const found = update?.version && ['available', 'downloading', 'downloaded'].includes(update.phase)
-  const page = found && !process.env.DS_SUPERAGENT_HOME && update.page
+  const page = found && !recovery && !process.env.DS_SUPERAGENT_HOME && update.page
   const hint = found && (page ? updateText.onFailurePage(update.version) : updateText.onFailure(update.version))
-  const detail = [String(error?.message ?? error), hint, diagnostics.join('\n')].filter(Boolean).join('\n\n')
+  const detail = [recoveryDetail ?? String(error?.message ?? error), hint, diagnostics.join('\n')].filter(Boolean).join('\n\n')
   let action
   if (owner) {
     if (process.platform === 'win32') owner.setTitleBarOverlay(startupColors(nativeTheme.shouldUseDarkColors))
@@ -1716,6 +2027,12 @@ async function askStartupAction(error, owner) {
     action = actions[response]?.action ?? 'quit'
   }
   if (page && current()) void electronShell.openExternal(page).catch(() => {})
+  if (action === 'original-release' && current() && recovery && operation === rollbackOperation) {
+    await electronShell.openExternal(`https://github.com/${REPOSITORY}/releases/tag/v${operation.sourceVersion}`)
+      .catch(() => note('update', 'ROLLBACK_RELEASE_PAGE_FAILED'))
+    return 'quit'
+  }
+  if (action === 'review-snapshot' && current() && operation === rollbackOperation) return { recoveryId: operation.id }
   return action
 }
 
@@ -1729,8 +2046,9 @@ async function fail(error) {
   loadedWindows.delete(owner)
   hostState = HOST_STATE.failed
   shell.refresh()
+  if (rollbackOperation && startup) await startup.catch(() => {})
   const action = await askStartupAction(error, owner)
   if (!action || shell.isQuitting() || owner !== mainWindow || owner?.isDestroyed()) return
   if (action === 'quit') app.quit()
-  else await relaunchHost(undefined, { rollback: action === 'rollback' })
+  else await relaunchHost(undefined, { rollback: action === 'rollback', recoveryId: action.recoveryId })
 }

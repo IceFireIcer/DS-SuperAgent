@@ -7741,6 +7741,9 @@ var ZH = {
   "Rollback data needs review": "回退后需核对数据",
   "Rollback Host failed": "回退后 Host 启动失败",
   "Rollback installation failed": "旧版安装失败",
+  "Version change interrupted": "版本切换中断",
+  "Safety copy before restore: {id}": "恢复前的安全副本：{id}",
+  "To try again, choose the package and check compatibility again.": "重试时请选择安装包，再次检查兼容性。",
   "Rollback status": "版本回退状态",
   "Target {version} · Running {actual}": "目标版本 {version} · 正在运行 {actual}",
   "Recovery point: {id}": "恢复点：{id}",
@@ -48177,10 +48180,9 @@ var checkTitles = {
   canceled: "Canceled",
   stale: "Check compatibility again"
 };
-function CompatibilityCheck({ updates, candidate, busy, onResult }) {
+function CompatibilityCheck({ updates, candidate, busy, onResult, setPreparing }) {
   const [report, setReport] = (0, import_react100.useState)(null);
   const [pending, setPending] = (0, import_react100.useState)(false);
-  const [preparing, setPreparing] = (0, import_react100.useState)(false);
   const check = async (prepare) => {
     setPending(true);
     setPreparing(prepare);
@@ -48211,13 +48213,6 @@ function CompatibilityCheck({ updates, candidate, busy, onResult }) {
       }, report ? t("Check compatibility again") : t("Check compatibility")) : null
     ),
     !report ? (0, import_react100.createElement)("p", { className: "bt-product-operations-note" }, t("Data compatibility unknown. Selection only previews the package.")) : null,
-    preparing && updates.cancelRollback ? (0, import_react100.createElement)("button", {
-      type: "button",
-      className: "bt-soft",
-      onClick: () => {
-        void updates.cancelRollback();
-      }
-    }, t("Cancel version change")) : null,
     report ? (0, import_react100.createElement)(
       InlineNotice,
       {
@@ -48256,6 +48251,7 @@ function DesktopVersions({ updates, busy }) {
   const [pageError, setPageError] = (0, import_react100.useState)(false);
   const [loading, setLoading] = (0, import_react100.useState)(false);
   const [failed, setFailed] = (0, import_react100.useState)(false);
+  const [preparing, setPreparing] = (0, import_react100.useState)(false);
   (0, import_react100.useEffect)(() => {
     let active2 = true;
     setRollback(null);
@@ -48283,7 +48279,7 @@ function DesktopVersions({ updates, busy }) {
   const reopen = async () => {
     setPageError(false);
     try {
-      setPageError(!await updates.openRollback());
+      setPageError(!await updates.openRollback(rollback.id));
     } catch {
       setPageError(true);
     }
@@ -48300,7 +48296,7 @@ function DesktopVersions({ updates, busy }) {
       {
         type: "button",
         className: "bt-soft",
-        disabled: busy || loading,
+        disabled: busy || loading || preparing,
         "aria-busy": loading,
         onClick: load
       },
@@ -48314,12 +48310,19 @@ function DesktopVersions({ updates, busy }) {
       (0, import_react100.createElement)(MenuSelect, {
         value: version2,
         placeholder: t("Choose a version"),
-        disabled: busy,
+        disabled: busy || preparing,
         onChange: setVersion,
         options: history.versions.map((item) => ({ value: item.version, label: item.version }))
       })
     ) : (0, import_react100.createElement)(InlineNotice, { tone: "neutral" }, t("No earlier packages match this channel and device."))),
-    rollback ? (0, import_react100.createElement)(
+    preparing && updates.cancelRollback ? (0, import_react100.createElement)("button", {
+      type: "button",
+      className: "bt-soft",
+      onClick: () => {
+        void updates.cancelRollback();
+      }
+    }, t("Cancel version change")) : null,
+    rollback && rollback.state !== "superseded" ? (0, import_react100.createElement)(
       InlineNotice,
       {
         tone: ["installed", "installing", "awaiting-installation"].includes(rollback.state) ? "accent" : "warn",
@@ -48328,6 +48331,7 @@ function DesktopVersions({ updates, busy }) {
           prepared: "Recovery point saved",
           "awaiting-installation": "Rollback waiting for installation",
           installed: "Rollback installed",
+          interrupted: "Version change interrupted",
           "wrong-version": "Rollback version mismatch",
           "data-unverified": "Rollback data needs review",
           "host-failed": "Rollback Host failed",
@@ -48336,6 +48340,12 @@ function DesktopVersions({ updates, busy }) {
       },
       (0, import_react100.createElement)("p", null, t("Target {version} · Running {actual}", { version: rollback.version, actual: rollback.actualVersion })),
       (0, import_react100.createElement)("p", null, t("Recovery point: {id}", { id: rollback.backupId })),
+      rollback.safetyBackupId && (0, import_react100.createElement)("p", null, t("Safety copy before restore: {id}", { id: rollback.safetyBackupId })),
+      ["prepared", "interrupted", "install-failed"].includes(rollback.state) && (0, import_react100.createElement)(
+        "p",
+        null,
+        t("To try again, choose the package and check compatibility again.")
+      ),
       rollback.state === "awaiting-installation" ? (0, import_react100.createElement)(
         import_react100.Fragment,
         null,
@@ -48343,13 +48353,13 @@ function DesktopVersions({ updates, busy }) {
         updates.openRollback ? (0, import_react100.createElement)("button", {
           type: "button",
           className: "bt-soft",
-          disabled: busy,
+          disabled: busy || preparing,
           onClick: reopen
         }, t("Open verified release page")) : null,
         pageError && (0, import_react100.createElement)("p", { role: "alert" }, t("Could not load earlier versions. Check your connection and retry."))
       ) : null
     ) : null,
-    candidate ? (0, import_react100.createElement)(CompatibilityCheck, { key: candidate.version, updates, candidate, busy, onResult: setRollback }) : null
+    candidate ? (0, import_react100.createElement)(CompatibilityCheck, { key: candidate.version, updates, candidate, busy, onResult: setRollback, setPreparing }) : null
   );
 }
 

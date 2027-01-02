@@ -9,7 +9,7 @@ import { Context } from '@deepseek-ai/cordis'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import * as JsonlSessions from '@deepseek-ai/dsh-session-persistence-jsonl'
-import { backupBeforeProfileChange, completeProductRestore, createProductBackup, listProductBackups,
+import { backupBeforeProfileChange, checkRollbackProfile, completeProductRestore, createProductBackup, inspectRollbackData, listProductBackups,
   recoverInterruptedProductRestore, restoreProductBackup, sessionInventory } from '../src/product-backups.mjs'
 
 async function sessionStore(home, operation) {
@@ -143,6 +143,36 @@ test('a profile upgrade refuses an unsupported SQLite version without publishing
   { using db = new DatabaseSync(database); db.exec('PRAGMA user_version=99') }
   await assert.rejects(backupBeforeProfileChange({ home, backupRoot, version: '2' }), { code: 'UNSUPPORTED_SCHEMA' })
   assert.deepEqual(await listProductBackups(backupRoot), [])
+})
+
+test('rollback snapshots bind the confirmed data, source and stored Sessions, preserving older recovery points', async t => {
+  const { home, backupRoot, database, put } = await fixture(t)
+  const expectedSessions = await sessionStore(home, sessionInventory)
+  const original = await createProductBackup({ home, backupRoot, expectedSessions })
+  const data = await inspectRollbackData({ home, expectedSessions })
+  const options = { home, backupRoot, expectedSessions, purpose: 'rollback', requireRestorable: true,
+    sourceVersion: '1.8.2', targetVersion: '1.8.1', baseline: data.baseline, operationId: randomUUID() }
+  const saved = await createProductBackup(options)
+  const operation = { id: options.operationId, backupId: saved.id, baseline: data.baseline,
+    version: options.targetVersion, sourceVersion: options.sourceVersion }
+  assert.equal(await checkRollbackProfile({ home, backupRoot, operation }), true)
+  await assert.rejects(checkRollbackProfile({ home, backupRoot, operation: { ...operation, id: randomUUID() } }), { code: 'BACKUP_INVALID' })
+  assert.equal(saved.sourceVersion, '1.8.2')
+  assert.equal(saved.targetVersion, '1.8.1')
+  assert.equal(saved.restorable, true)
+  await assert.rejects(createProductBackup({ ...options, expectedSessions: { ...expectedSessions, digest: '1'.repeat(64) } }),
+    { code: 'BACKUP_SESSION_STORE_MISMATCH' })
+  put('main-command', 'completed', { status: 'completed' })
+  await assert.rejects(checkRollbackProfile({ home, backupRoot, operation }), { code: 'BACKUP_INVALID' })
+  await assert.rejects(createProductBackup(options), { code: 'BACKUP_BASELINE_CHANGED' })
+  await assert.rejects(restoreProductBackup({ home, backupRoot, backupId: saved.id }), { code: 'RESTORE_SIDE_EFFECT_RISK' })
+  await writeFile(join(backupRoot, saved.id, 'business.sqlite'), 'corrupt')
+  await assert.rejects(restoreProductBackup({ home, backupRoot, backupId: saved.id }), { code: 'BACKUP_INVALID' })
+  assert.ok((await listProductBackups(backupRoot)).some(item => item.id === original.id))
+  { using db = new DatabaseSync(database); db.exec('PRAGMA user_version=1') }
+  assert.equal((await inspectRollbackData({ home, expectedSessions })).schema, 1)
+  { using db = new DatabaseSync(database); db.exec('PRAGMA user_version=99') }
+  await assert.rejects(inspectRollbackData({ home, expectedSessions }), { code: 'UNSUPPORTED_SCHEMA' })
 })
 
 test('a profile upgrade records an unrecoverable snapshot when unresolved work prevents restoration', async t => {

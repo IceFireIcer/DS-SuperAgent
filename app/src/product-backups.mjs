@@ -9,6 +9,7 @@ import SessionStore from '@deepseek-ai/dsh-session-store'
 import * as JsonlSessions from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { parseSessionFormatLogFilename } from '@deepseek-ai/dsh-session-format'
 import { real, within } from './copy-tree.mjs'
+import { businessSchemas } from './desktop-compatibility.mjs'
 
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
 const backupId = new RegExp(`^\\d{13}-${uuid}$`, 'u')
@@ -79,7 +80,7 @@ function openBusiness(path) {
   try {
     const schema = Number(db.prepare('PRAGMA user_version').get().user_version)
     const fields = db.prepare('PRAGMA table_info(records)').all().map(column => [column.name, column.pk])
-    if (![1, 2].includes(schema) || JSON.stringify(fields) !== JSON.stringify([['instance_id', 1], ['kind', 2], ['id', 3], ['body', 0]])) {
+    if (!businessSchemas.includes(schema) || JSON.stringify(fields) !== JSON.stringify([['instance_id', 1], ['kind', 2], ['id', 3], ['body', 0]])) {
       throw fault('UNSUPPORTED_SCHEMA', 'This product business schema is unsupported.')
     }
     if (db.prepare('PRAGMA integrity_check(1)').get().integrity_check !== 'ok') throw invalid()
@@ -93,12 +94,17 @@ function businessFacts(path) {
     let records = 0
     const unresolved = new Map()
     const external = createHash('sha256')
+    const commands = createHash('sha256')
     const authority = createHash('sha256')
     const identity = createHash('sha256')
+    const content = createHash('sha256')
     for (const row of db.prepare('SELECT instance_id, kind, id, body FROM records ORDER BY instance_id, kind, id').iterate()) {
       records++
+      // A clean shutdown releases the Host lease. User records must still match the review.
+      if (!['host-lease', 'watchdog-state'].includes(row.kind)) content.update(`${JSON.stringify(row)}\n`)
       if (externalFacts.has(row.kind)) external.update(`${JSON.stringify(row)}\n`)
       else if (!history.has(row.kind)) authority.update(`${JSON.stringify(row)}\n`)
+      if (row.kind === 'main-command' || row.kind === 'main-message-command') commands.update(`${JSON.stringify(row)}\n`)
       const value = JSON.parse(row.body)
       if (row.kind === 'main-state') identity.update(`${JSON.stringify([row.instance_id, value.mainId ?? row.id])}\n`)
       if (row.kind === 'effect' && value.state !== 'failed'
@@ -113,7 +119,8 @@ function businessFacts(path) {
         unresolved.set(row.kind, (unresolved.get(row.kind) ?? 0) + 1)
       }
     }
-    return { schema, records, unresolved: [...unresolved.values()].reduce((total, count) => total + count, 0),
+    return { schema, records, content: content.digest('hex'), commands: commands.digest('hex'),
+      unresolved: [...unresolved.values()].reduce((total, count) => total + count, 0),
       blockers: Object.fromEntries(unresolved), external: external.digest('hex'), authority: authority.digest('hex'), identity: identity.digest('hex') }
   } finally { db.close() }
 }
@@ -210,7 +217,11 @@ async function sessionTree(source, destination) {
 
 function publicBackup(manifest) {
   const { id, createdAt, purpose, business, sessions } = manifest
-  return { id, createdAt, purpose, business: { schemaVersion: business.schema, recordCount: business.records, sizeBytes: business.bytes },
+  const versions = {}
+  for (const field of ['sourceVersion', 'targetVersion']) {
+    if (typeof manifest[field] === 'string' && /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/u.test(manifest[field])) versions[field] = manifest[field]
+  }
+  return { id, createdAt, purpose, ...versions, business: { schemaVersion: business.schema, recordCount: business.records, sizeBytes: business.bytes },
     sessions: { sessionCount: sessions.count, fileCount: sessions.fileCount, eventCount: sessions.events, totalBytes: sessions.bytes },
     restorable: business.unresolved === 0, blockers: business.blockers }
 }
@@ -230,6 +241,55 @@ export async function listProductBackups(backupRoot) {
   const ids = entries.filter(entry => entry.isDirectory() && backupId.test(entry.name)).map(entry => entry.name).sort().reverse().slice(0, 20)
   const found = await Promise.all(ids.map(id => readBackup(backupRoot, id).then(value => publicBackup(value.manifest), () => null)))
   return found.filter(Boolean)
+}
+
+function rollbackBaseline(business, sessions) {
+  return createHash('sha256').update(JSON.stringify([business.schema, business.content, sessions.digest])).digest('hex')
+}
+
+export async function verifyRollbackBackup({ home, backupRoot, id, baseline, sourceVersion, targetVersion, operationId }) {
+  const rootsChecked = roots({ home, backupRoot })
+  const { folder, manifest } = await readBackup(rootsChecked.backupRoot, id)
+  if (manifest.purpose !== 'rollback' || manifest.sourceVersion !== sourceVersion || manifest.targetVersion !== targetVersion
+    || !restoreId.test(operationId) || manifest.operationId !== operationId) throw invalid()
+  const file = join(folder, 'business.sqlite')
+  await sqliteFile(file)
+  if (await hashFile(file) !== manifest.business.digest) throw invalid()
+  const business = businessFacts(file)
+  const sessions = join(folder, 'sessions')
+  const tree = await sessionTree(sessions)
+  if (tree.digest !== manifest.sessions.tree) throw invalid()
+  const inventory = await verifySessions(sessions, tree)
+  if (inventory.digest !== manifest.sessions.digest || business.unresolved || rollbackBaseline(business, inventory) !== baseline) throw invalid()
+  return publicBackup(manifest)
+}
+
+export async function checkRollbackProfile({ home, backupRoot, operation }) {
+  await verifyRollbackBackup({ home, backupRoot, id: operation.backupId, baseline: operation.baseline, operationId: operation.id,
+    sourceVersion: operation.sourceVersion, targetVersion: operation.version })
+  const { folder, manifest } = await readBackup(roots({ home, backupRoot }).backupRoot, operation.backupId)
+  const source = join(folder, 'business.sqlite')
+  const current = join(home, 'core', 'state.sqlite')
+  await sqliteFile(current)
+  const saved = businessFacts(source)
+  const live = businessFacts(current)
+  const tree = await sessionTree(join(home, 'sessions'))
+  if (tree.digest !== manifest.sessions.tree || live.unresolved || live.schema !== saved.schema
+    || live.identity !== saved.identity || live.authority !== saved.authority || live.external !== saved.external
+    || live.commands !== saved.commands) throw invalid()
+  return true
+}
+
+export async function inspectRollbackData(options) {
+  const { home } = roots(options)
+  if (!sha256.test(options.expectedSessions?.digest)) throw fault('BACKUP_SESSIONS_UNREADABLE', 'Sessions could not be verified.')
+  if (await readRestore(home)) throw fault('RESTORE_PENDING', 'Complete the pending restore before changing versions.')
+  const path = join(home, 'core', 'state.sqlite')
+  await sqliteFile(path)
+  const business = businessFacts(path)
+  return { schema: business.schema, records: business.records, unresolved: business.unresolved,
+    storage: 'jsonl', sessionsReadable: true, count: options.expectedSessions.count,
+    baseline: rollbackBaseline(business, options.expectedSessions) }
 }
 
 /** Call only after the desktop Host has stopped, under its data lock. */
@@ -254,7 +314,16 @@ export async function createProductBackup(options) {
     if (options.expectedSessions && inventory.digest !== options.expectedSessions.digest) {
       throw fault('BACKUP_SESSION_STORE_MISMATCH', 'The running profile uses a different Session store. Use that store’s backup procedure.')
     }
+    if (options.purpose === 'rollback') {
+      if (options.baseline !== rollbackBaseline(business, inventory)
+        || options.baseline !== (await inspectRollbackData(options)).baseline
+        || (await sessionTree(join(home, 'sessions'))).digest !== tree.digest) {
+        throw fault('BACKUP_BASELINE_CHANGED', 'Product data changed. Check compatibility again.')
+      }
+    }
     const manifest = { version: 1, id, createdAt: Date.now(), purpose: options.purpose ?? 'manual', business,
+      operationId: options.operationId,
+      sourceVersion: options.sourceVersion, targetVersion: options.targetVersion,
       sessions: { ...inventory, fileCount: tree.fileCount, bytes: tree.bytes, tree: tree.digest } }
     await writeJsonAtomic(join(staging, 'manifest.json'), manifest)
     await rename(staging, join(backupRoot, id))
@@ -325,6 +394,7 @@ export async function restoreProductBackup(options) {
   const { home, backupRoot } = roots(options)
   if (await readRestore(home)) throw fault('RESTORE_PENDING', 'Finish the previous restore before starting another.')
   const { folder, manifest } = await readBackup(backupRoot, options.backupId)
+  if (options.operationId && (manifest.operationId !== options.operationId || manifest.purpose !== 'rollback')) throw invalid()
   const sourceBusiness = join(folder, 'business.sqlite')
   await sqliteFile(sourceBusiness)
   if (await hashFile(sourceBusiness) !== manifest.business.digest) throw invalid()
@@ -333,7 +403,7 @@ export async function restoreProductBackup(options) {
   const paths = restorePaths(home, journal.id)
   await sqliteFile(paths.business)
   const live = businessFacts(paths.business)
-  if (saved.unresolved || live.unresolved || saved.external !== live.external) throw sideEffectRisk()
+  if (saved.unresolved || live.unresolved || saved.external !== live.external || saved.commands !== live.commands) throw sideEffectRisk()
   if (saved.authority !== live.authority || saved.identity !== live.identity) {
     throw fault('RESTORE_AUTHORITY_CONFLICT', 'Work, stop or authorization records changed after this backup.')
   }
@@ -349,6 +419,15 @@ export async function restoreProductBackup(options) {
     if (tree.digest !== manifest.sessions.tree || (await verifySessions(paths.stagedSessions, tree)).digest !== manifest.sessions.digest) throw invalid()
     if (options.expectedSessions && (await verifySessions(paths.sessions, await sessionTree(paths.sessions))).digest !== options.expectedSessions.digest) {
       throw fault('BACKUP_SESSION_STORE_MISMATCH', 'The running profile uses a different Session store.')
+    }
+    if (options.operationId) {
+      const safety = await readBackup(backupRoot, options.safetyBackupId)
+      const copy = join(safety.folder, 'business.sqlite')
+      await sqliteFile(copy)
+      const tree = await sessionTree(join(safety.folder, 'sessions'))
+      if (safety.manifest.operationId !== options.operationId || safety.manifest.purpose !== 'before-restore'
+        || await hashFile(copy) !== safety.manifest.business.digest || businessFacts(copy).content !== businessFacts(paths.business).content
+        || tree.digest !== safety.manifest.sessions.tree || tree.digest !== (await sessionTree(paths.sessions)).digest) throw invalid()
     }
     await settleBusinessJournal(paths.business)
     await writeJsonAtomic(paths.journal, journal)
@@ -388,7 +467,7 @@ export async function recoverInterruptedProductRestore(options) {
     await sqliteFile(paths.business)
     await sqliteFile(paths.priorBusiness)
     const current = businessFacts(paths.business), prior = businessFacts(paths.priorBusiness)
-    if (current.unresolved || prior.unresolved || current.external !== prior.external) throw sideEffectRisk()
+    if (current.unresolved || prior.unresolved || current.external !== prior.external || current.commands !== prior.commands) throw sideEffectRisk()
     if (current.authority !== prior.authority || current.identity !== prior.identity) {
       throw fault('RESTORE_AUTHORITY_CONFLICT', 'Work or authorization changed after restoring. The previous files were kept.')
     }
@@ -429,7 +508,8 @@ export async function backupBeforeProfileChange({ home, backupRoot, version, ass
   const previous = await readJson(join(core, 'profile-version.json'), 4096)
   if (previous?.version === version || !await inspectPath(join(core, 'state.sqlite'))) return undefined
   await assertProfile?.()
-  return createProductBackup({ home, backupRoot, purpose: 'upgrade' })
+  return createProductBackup({ home, backupRoot, purpose: 'upgrade', sourceVersion: previous?.version?.split?.('/')[0],
+    targetVersion: version.split('/')[0] })
 }
 
 export function recordProfileVersion(home, version) {

@@ -172,6 +172,12 @@ function updatesBridge() {
   })
   return {
     state: () => ipcRenderer.invoke('ds-superagent:app-update-state'),
+    history: () => ipcRenderer.invoke('ds-superagent:app-update-history'),
+    preflight: version => ipcRenderer.invoke('ds-superagent:app-update-preflight', version),
+    prepareRollback: request => ipcRenderer.invoke('ds-superagent:app-update-prepare-rollback', request),
+    rollbackState: () => ipcRenderer.invoke('ds-superagent:app-rollback-state'),
+    cancelRollback: () => ipcRenderer.invoke('ds-superagent:app-rollback-cancel'),
+    openRollback: id => ipcRenderer.invoke('ds-superagent:app-rollback-open', id),
     check: () => ipcRenderer.invoke('ds-superagent:app-update-check'),
     install: () => ipcRenderer.invoke('ds-superagent:app-update-install'),
     open: () => ipcRenderer.invoke('ds-superagent:app-update-open'),
