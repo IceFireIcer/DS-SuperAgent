@@ -5,6 +5,47 @@ import { SETTINGS_SECTIONS } from '../../superagent/dsh/src/client/settings-navi
 import { packedPage } from './check-packed-p0.mjs'
 import { openRoleInstructions, showSettingsLauncher } from './packed-settings.mjs'
 
+async function checkCapability(trigger, endpoint) {
+  const response = trigger.page().waitForResponse(item => item.url().endsWith('/api/product')
+    && item.request().method() === 'POST' && item.request().postDataJSON()?.endpoint === endpoint)
+  await trigger.press('Enter')
+  const receipt = await (await response).json()
+  assert.equal(receipt.ok, true, endpoint + ' returned ' + (receipt.error?.code ?? 'no status'))
+  return receipt.value
+}
+
+async function inspectRoleCapabilities(part, capture) {
+  const control = name => part.locator('[data-settings-target=' + name + ']')
+  const engines = await checkCapability(control('engine-claude-code'), 'worker-engine-status')
+  assert.equal(engines.assessment.launches, 0)
+  const external = []
+  for (const engine of ['claude-code', 'codex']) {
+    if (engine === 'codex') await control('engine-codex').press('Enter')
+    const detail = part.locator('[data-engine-detail=' + engine + ']')
+    await detail.waitFor()
+    const row = engines.engines.find(item => item.engine === engine)
+    const delegation = row.delegation.blockers.map(item => item.code)
+    const worker = row.worker.blockers.map(item => item.code)
+    assert.equal(row.delegation.status, 'blocked')
+    assert.equal(row.worker.status, 'blocked')
+    assert.ok(['TOOL_SCOPE_UNAVAILABLE', 'PATH_SCOPE_UNAVAILABLE', 'USAGE_UNAVAILABLE'].every(code => delegation.includes(code)))
+    assert.ok(worker.includes('WORKER_RESUME_UNAVAILABLE'))
+    assert.equal(await detail.locator('button').last().isDisabled(), true)
+    external.push({ engine, version: row.version, registered: row.registered, delegation, worker })
+    await capture(engine)
+  }
+  const code = await checkCapability(control('code-mode'), 'code-mode-status')
+  assert.equal(code.assessment.launches, 0)
+  const mode = part.locator('.bt-code-mode-status')
+  await mode.waitFor()
+  assert.equal(await mode.locator('tbody tr').count(), code.roles.length)
+  assert.ok(code.roles.length >= 3 && code.roles.every(item => item.status === 'blocked'
+    && item.blockers.some(reason => reason.code === 'CODE_MODE_TASK_ISOLATION_UNAVAILABLE')))
+  await capture('code-mode')
+  await control('code-mode').press('Enter')
+  return { apiVersion: engines.apiVersion, external, runtime: code.runtime, roles: code.roles.map(({ role, status }) => ({ role, status })) }
+}
+
 async function checkGrid(container) {
   const grid = container.locator('.bt-us-heat-grid')
   await grid.waitFor()
@@ -20,6 +61,7 @@ async function inspectSections(dialog, capture) {
   const groups = dialog.locator('.bt-settings-nav button[data-group]')
   await groups.last().waitFor()
   const sections = []
+  let capabilities
   for (const group of await groups.all()) {
     await group.press('Enter')
     const groupId = await group.getAttribute('data-group')
@@ -51,15 +93,7 @@ async function inspectSections(dialog, capture) {
       if (target === 'about') await part.locator('[data-release-notes]').waitFor()
       if (target === 'roles') {
         for (const role of ['main', 'router', 'worker']) await part.locator('.bt-role-editor[data-role=' + role + ']').waitFor()
-        for (const engine of ['claude-code', 'codex']) {
-          await part.locator('[data-settings-target=engine-' + engine + ']').press('Enter')
-          await part.locator('[data-engine-detail=' + engine + ']').waitFor()
-          await capture(engine)
-        }
-        await part.locator('[data-settings-target=code-mode]').press('Enter')
-        await part.locator('.bt-code-mode-status').waitFor()
-        await capture('code-mode')
-        await part.locator('[data-settings-target=code-mode]').press('Enter')
+        capabilities = await inspectRoleCapabilities(part, capture)
       }
       if (target === 'providers') await part.locator('.bt-provider-settings').waitFor()
       if (target === 'auxiliary-models') await part.locator('.bt-auxiliary-model-settings').waitFor()
@@ -91,7 +125,7 @@ async function inspectSections(dialog, capture) {
   await trySearch.and(dialog.page().locator(':focus')).waitFor()
   await dialog.locator('[data-settings-target=release-usage] button').press('Enter')
   await dialog.locator('[data-settings-target=usage-grid]:focus').waitFor()
-  return { sections, hidden }
+  return { sections, hidden, capabilities }
 }
 
 async function checkDraftAndPreferences(page, dialog, capture, theme, devtools) {
@@ -259,7 +293,11 @@ export async function checkPackedWorkbench(port, windowState, directory) {
         assert.equal(await composer.inputValue(), draft)
         const devices = page.getByRole('button', { name: /^(Check voice devices|检查语音设备|檢查語音裝置)$/u })
         await devices.click()
-        await page.locator('.bt-voice-readiness button').first().press('Enter')
+        const voice = await checkCapability(page.locator('.bt-voice-readiness button').first(), 'voice-capabilities')
+        assert.equal(voice.assessment.calls, 0)
+        assert.equal(voice.ready, false)
+        const blockers = voice.blockers.map(item => item.code)
+        assert.ok(blockers.includes('DUPLEX_CONTRACT_MISSING') && blockers.includes('CALL_METERING_MISSING'))
         await page.locator('.bt-voice-readiness [role=status]').waitFor()
         await capture('voice-devices')
         await page.keyboard.press('Escape')
@@ -273,7 +311,8 @@ export async function checkPackedWorkbench(port, windowState, directory) {
         await page.keyboard.press('Escape')
         await health.and(page.locator(':focus')).waitFor()
         await checkWork(page, openSettings, capture)
-        await writeFile(join(output, 'result.json'), JSON.stringify({ width, height, theme, passed: true }))
+        await writeFile(join(output, 'result.json'), JSON.stringify({ width, height, theme, passed: true,
+          voice: { versions: voice.versions, contract: voice.contract, blockers, calls: voice.assessment.calls } }))
       } catch (error) {
         await capture('failure').catch(() => {})
         throw error

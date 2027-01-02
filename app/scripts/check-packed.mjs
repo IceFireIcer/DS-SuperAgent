@@ -597,8 +597,9 @@ async function productFacts(cdp, prepare = false) {
       window.dsSuperagentApp.diagnostics(), window.dsSuperagentApp.backups.list(),
     ]);
     const roles = ${rollback} ? (await call('settings', { instanceId, limit: 1 })).roles : undefined;
-    const works = history.works?.map(({ control, status, receipt }) => ({ status, ticket: receipt?.ticketId,
-      session: control?.assignment?.sessionId, generation: control?.assignment?.generation, report: control?.reportId }));
+    const works = history.works?.map(({ control, status, receipt, outcome, update, progress }) => ({ status, ticket: receipt?.ticketId,
+      session: control?.assignment?.sessionId, generation: control?.assignment?.generation, report: outcome?.reportId,
+      update: update?.id, deliveries: progress?.deliveries }));
     return { binding, roles, works, messages: history.messages.map(({ id, role, status, text }) => ({ id, role, status, text })), enabled: source.enabled,
       mainTokens: usage.roles.main.totalTokens, version: diagnostics.appVersion,
       upgradeBackups: backups.filter(backup => backup.purpose === 'upgrade'), events: diagnostics.events.map(event => event.code) };
@@ -739,6 +740,19 @@ async function checkWorkControls(cdp) {
   assert.equal(resumed.control.ticketId, betaId)
   assert.notEqual(resumed.control.assignment.generation, firstBeta.generation)
   assert.equal(resumed.control.assignment.sessionId, firstBeta.sessionId)
+  if (rollback) {
+    // A Worker can finish before Main has committed its last Router notification.
+    await wait(async () => {
+      const history = await read()
+      return [answered, resumed].every(work => {
+        const current = history.works.find(item => item.receipt?.ticketId === work.control.ticketId)
+        if (current?.update?.status !== 'success' || !current.outcome?.reportId) return false
+        const replies = history.messages.filter(message => message.workUpdate?.updateId === current.update.id)
+        return replies.length === 1 && replies[0].status === 'completed'
+          && replies[0].workUpdate.workItemId === current.brief.workItemId
+      })
+    }, 'one completed Main reply for each current work result before taking the rollback baseline')
+  }
   console.log(`check-packed: ${JSON.stringify({ controls: 'passed', alphaTicketId: answered.control.ticketId, betaTicketId: betaId,
     alphaSessionId: firstAlpha.sessionId, betaSessionId: firstBeta.sessionId })}`)
 }
