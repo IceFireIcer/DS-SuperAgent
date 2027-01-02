@@ -211,7 +211,7 @@ function ModelSettings({ instanceId, call, leaveRequest }) {
       return false
     } finally { setBusy('') }
   }
-  useSettingsEdit({ dirty, saving: () => Boolean(busy), save: () => run('save'), discard: () => setDraft(null) })
+  useSettingsEdit({ dirty, saving: () => busy === 'save' || busy === 'check', save: () => run('save'), discard: () => setDraft(null) })
 
   const problem = error && h(InlineNotice, { tone: 'danger', action: conflict && h('button', { type: 'button', className: 'bt-soft',
     disabled: !!busy, onClick: () => {

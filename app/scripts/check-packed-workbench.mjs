@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { SETTINGS_SECTIONS } from '../../superagent/dsh/src/client/settings-navigation.js'
 import { packedPage } from './check-packed-p0.mjs'
-import { openRoleInstructions } from './packed-settings.mjs'
+import { openRoleInstructions, showSettingsLauncher } from './packed-settings.mjs'
 
 async function checkGrid(container) {
   const grid = container.locator('.bt-us-heat-grid')
@@ -22,12 +22,13 @@ async function inspectSections(dialog, capture) {
   const sections = []
   for (const group of await groups.all()) {
     await group.press('Enter')
-    assert.equal(await group.getAttribute('aria-current'), 'page')
     const groupId = await group.getAttribute('data-group')
+    await group.and(dialog.page().locator('[aria-current=page]')).waitFor()
     const anchors = await dialog.locator('.bt-settings-anchors .bt-anchor').all()
     for (const anchor of anchors.length ? anchors : [null]) {
       if (anchor) await anchor.press('Enter')
       const part = dialog.locator('section.bt-set-part')
+      if (anchor) await anchor.and(dialog.page().locator('[aria-current=location]')).waitFor()
       const target = await part.getAttribute('data-part')
       if (anchor) assert.equal(target, await anchor.getAttribute('data-target'))
       console.log('Installed settings', groupId, target)
@@ -61,6 +62,7 @@ async function inspectSections(dialog, capture) {
         await part.locator('[data-settings-target=code-mode]').press('Enter')
       }
       if (target === 'providers') await part.locator('.bt-provider-settings').waitFor()
+      if (target === 'auxiliary-models') await part.locator('.bt-auxiliary-model-settings').waitFor()
       await part.evaluate(async node => {
         await Promise.all(node.getAnimations().map(animation => animation.finished.catch(() => {})))
         await document.fonts.ready
@@ -201,9 +203,7 @@ export async function checkPackedWorkbench(port, windowState, directory) {
     assert.ok(native.title)
     const dialog = page.locator('.bt-superagent-settings')
     const openSettings = async () => {
-      const trigger = page.locator('[data-superagent-settings-trigger]:not([inert] *):visible').first()
-      const bounds = await trigger.boundingBox({ timeout: 1500 }).catch(() => null)
-      if (!bounds || bounds.x < 0) await page.locator('button[data-sidebar-toggle]:visible, [data-slot="shell.leading"] button:visible').first().click()
+      const trigger = await showSettingsLauncher(page)
       await trigger.press('Enter')
       await dialog.waitFor()
     }

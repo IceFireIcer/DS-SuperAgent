@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
-import { openRoleInstructions } from './packed-settings.mjs'
+import { openRoleInstructions, showSettingsLauncher } from './packed-settings.mjs'
 
 const pixelRoundingTolerance = 2
 
@@ -152,7 +152,7 @@ export async function checkPackedP0(port, windowState, output) {
         sample.viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
           documentWidth: document.documentElement.scrollWidth }))
         assert.ok(sample.viewport.width >= 1000, 'every packed UI case stays in the supported width range')
-        if (!await launcher.isVisible()) await page.locator('[data-slot="shell.leading"] button').first().click(interaction)
+        await showSettingsLauncher(page)
         await launcher.press('Enter', interaction)
         await dialog.waitFor(interaction)
         assert.equal(await chooser.isVisible(), false)
@@ -194,6 +194,7 @@ export async function checkPackedP0(port, windowState, output) {
       }
     }
     await windowState(`(win.setSize(${original.size.join(', ')}), win.webContents.setZoomFactor(${original.zoom}))`)
+    await showSettingsLauncher(page)
     await launcher.press('Enter')
     await dialog.waitFor(interaction)
     await dialog.locator('button[data-group="roles"]').press('Enter', interaction)

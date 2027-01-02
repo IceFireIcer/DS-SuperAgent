@@ -31,6 +31,17 @@ async function openAuxiliarySettings(context, responses) {
 
 const choose = (act, field, value) => chooseMenu(field, value, node => act(async () => { node.focus(); node.click() }))
 
+test('a pending auxiliary read lets the user move to Roles without stealing focus on completion', async context => {
+  const load = Promise.withResolvers()
+  const { document, click, act } = await openAuxiliarySettings(context, { 'auxiliary-models': () => load.promise })
+  const roles = document.querySelector('button[data-group=roles]')
+  await click(roles)
+  assert.ok(document.querySelector('[data-part=roles]'))
+  await act(async () => load.resolve({ items: purposes.map(defaultItem), providers, main }))
+  assert.equal(document.activeElement, roles)
+  assert.equal(document.querySelector('[data-part=auxiliary-models]'), null)
+})
+
 test('auxiliary settings expose no editing controls in read-only mode', () => {
   const markup = renderToStaticMarkup(h(AuxiliaryModelSettings, {
     binding: { instanceId: 'fixture' }, call: () => {}, readOnly: true,

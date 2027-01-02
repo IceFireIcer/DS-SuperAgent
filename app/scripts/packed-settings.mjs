@@ -6,6 +6,15 @@ export function mainModelTrigger(page) {
   return page.getByRole('button', { name: /^(Main model|Main 模型)(?:[:：]|$)/u })
 }
 
+export async function showSettingsLauncher(page) {
+  const launcher = page.locator('[data-superagent-settings-trigger]:not([inert] *):visible').first()
+  const toggle = page.locator('button[data-sidebar-toggle]:visible, [data-slot="shell.leading"] button:visible').first()
+  await launcher.or(toggle).first().waitFor()
+  if (!await launcher.isVisible()) await toggle.press('Enter')
+  await launcher.waitFor()
+  return launcher
+}
+
 export async function openRoleInstructions(settings, role) {
   const card = settings.locator(`[data-part=roles] [role=group][data-role="${role}"]`)
   const label = role[0].toUpperCase() + role.slice(1)

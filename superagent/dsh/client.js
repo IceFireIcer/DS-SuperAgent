@@ -52334,7 +52334,7 @@ function ModelSettings({ instanceId, call: call2, leaveRequest }) {
       setBusy("");
     }
   };
-  useSettingsEdit({ dirty, saving: () => Boolean(busy), save: () => run2("save"), discard: () => setDraft(null) });
+  useSettingsEdit({ dirty, saving: () => busy === "save" || busy === "check", save: () => run2("save"), discard: () => setDraft(null) });
   const problem = error && (0, import_react113.createElement)(InlineNotice, { tone: "danger", action: conflict && (0, import_react113.createElement)("button", {
     type: "button",
     className: "bt-soft",
