@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   ARTIFACT_ACCEPTANCE,
+  buildRecordFromFiles,
   createBuildRecord,
   RECORD_TYPE,
   SUPPORT_STATUS,
@@ -37,6 +38,19 @@ async function fixture(context, { omit, extra } = {}) {
 }
 
 const identity = { commitSha: COMMIT_SHA, version: VERSION }
+
+test('desktop data declarations stay with their verified artifact and legacy records stay unspecified', () => {
+  const files = [...FILES.keys()].map(filename => ({ filename, sizeBytes: 20, sha256: '9'.repeat(64) }))
+  const declared = { version: 1, runtimeSha256: '1'.repeat(64), dshVersion: '0.3.0-rc.1', storage: 'jsonl',
+    sessionVersion: 4, businessSchemas: [1, 2] }
+  files[0].dataCompatibility = declared
+  const record = buildRecordFromFiles({ ...identity, files })
+  assert.deepEqual(record.artifacts[0].dataCompatibility, declared)
+  assert.equal('dataCompatibility' in record.artifacts[1], false)
+  assert.equal(record.supportStatus, 'not_declared')
+  files[0].dataCompatibility = { ...declared, runtimeSha256: 'mismatch' }
+  assert.throws(() => buildRecordFromFiles({ ...identity, files }), /compatibility/u)
+})
 
 test('the complete matrix binds every package to one commit and does not declare support', async context => {
   const { artifacts, output } = await fixture(context)

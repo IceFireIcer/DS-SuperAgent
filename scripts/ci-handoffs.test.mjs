@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -215,6 +215,9 @@ test('promotion downloads each group once, stages every tested file and verifies
   const directory = await mkdtemp(join(tmpdir(), 'ci-public-assets-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const record = manifest()
+  const declaration = { version: 1, runtimeSha256: 'b'.repeat(64), dshVersion: '0.3.0-rc.1', storage: 'jsonl',
+    sessionVersion: 4, businessSchemas: [1, 2] }
+  record.files.find(item => item.filename.endsWith('.exe')).dataCompatibility = declaration
   const downloads = []
   const files = await stageCandidate({ candidate, validationRunId: 60, record }, directory, async (repo, run, name, folder) => {
     assert.equal(repo, repository)
@@ -230,6 +233,10 @@ test('promotion downloads each group once, stages every tested file and verifies
   assert.equal(downloads.length, 4)
   assert.equal(new Set(downloads).size, 4)
   assert.equal(files.length, 10)
+  const build = files.find(item => item.filename.endsWith('-build-record.json'))
+  const { artifacts } = JSON.parse(await readFile(join(directory, 'release-assets', build.filename), 'utf8'))
+  assert.deepEqual(artifacts.find(item => item.filename.endsWith('.exe')).dataCompatibility, declaration)
+  assert.equal(artifacts.find(item => item.filename.endsWith('.deb')).dataCompatibility, undefined)
   const release = { assets: files.map(file => ({ name: file.filename, size: file.sizeBytes, digest: `sha256:${file.sha256}` })) }
   checkReleaseAssets(release, files)
   release.assets.find(asset => asset.name === 'latest.yml').digest = 'sha256:replaced'

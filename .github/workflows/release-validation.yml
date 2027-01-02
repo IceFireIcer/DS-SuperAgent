@@ -133,10 +133,15 @@ jobs:
           import { basename } from 'node:path'
           const group = process.env.PACKAGE_GROUP
           const files = []
+          const compatibility = './app/src/desktop-compatibility.mjs'
+          const { existsSync } = await import('node:fs')
+          const dataCompatibility = group !== 'npm-package' && existsSync(compatibility)
+            ? await (await import(compatibility)).installedDataCompatibility() : undefined
           for (const path of globSync(process.env.PACKAGE_FILES.trim().split(/\r?\n/u))) {
             const hash = createHash('sha256')
             for await (const chunk of createReadStream(path)) hash.update(chunk)
-            files.push({ group, filename: basename(path), sha256: hash.digest('hex'), sizeBytes: statSync(path).size })
+            files.push({ group, filename: basename(path), sha256: hash.digest('hex'), sizeBytes: statSync(path).size,
+              ...(/\.(?:exe|zip|AppImage|deb)$/u.test(path) && dataCompatibility ? { dataCompatibility } : {}) })
           }
           appendFileSync(process.env.GITHUB_OUTPUT, `${group}=${JSON.stringify(files)}\n`)
           JS

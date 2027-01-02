@@ -83,6 +83,10 @@ async function artifacts(t) {
 
 async function producers(directory) {
   const files = await collectFiles(directory, candidate.version)
+  return producerOutputs(files)
+}
+
+function producerOutputs(files) {
   const needs = Object.fromEntries(validationJobs.map(name => [name, { result: 'success', outputs: {} }]))
   needs.changes.outputs.shards = '[{"id":"win1"},{"id":"win2"}]'
   needs['superagent-tests'].outputs = { win1: 'passed', win2: 'passed' }
@@ -102,6 +106,23 @@ test('validation hashes every named release file and rejects replaced update met
   await verifyValidationRecord(record, { candidate, directory, runId: 60 })
   await writeFile(join(directory, 'win-x64', 'latest.yml'), 'replaced update feed')
   await assert.rejects(verifyValidationRecord(record, { candidate, directory, runId: 60 }), /latest.yml/u)
+})
+
+test('desktop compatibility declarations cover the whole platform matrix or stay absent', () => {
+  const files = Object.entries(releaseFiles(candidate.version)).flatMap(([group, names]) => names.map(filename => ({
+    group, filename, sha256: 'c'.repeat(64), sizeBytes: 100,
+  })))
+  const declaration = { version: 1, runtimeSha256: 'a'.repeat(64), dshVersion: '0.3.0-rc.1',
+    sessionVersion: 4, storage: 'jsonl', businessSchemas: [1, 2] }
+  const validate = () => createValidationRecord(producerOutputs(files))
+  assert.equal(validate().files.length, 8)
+  const desktop = files.filter(file => /\.(?:exe|zip|AppImage|deb)$/u.test(file.filename))
+  for (const file of desktop) file.dataCompatibility = declaration
+  assert.equal(validate().files.filter(file => file.dataCompatibility).length, 4)
+  delete desktop[1].dataCompatibility
+  assert.throws(validate, /Incomplete desktop data compatibility/u)
+  desktop[1].dataCompatibility = { ...declaration, sessionVersion: 5 }
+  assert.throws(validate, /differs/u)
 })
 
 test('job failure, missing shard receipts or missing platform outputs prevent a validation record', async t => {

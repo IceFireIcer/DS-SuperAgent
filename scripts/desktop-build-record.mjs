@@ -4,6 +4,7 @@ import { mkdir, readdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { validDataCompatibility } from '../app/src/desktop-compatibility.mjs'
 
 export const RECORD_TYPE = 'desktop-release-candidate-build'
 export const SUPPORT_STATUS = 'not_declared'
@@ -116,6 +117,9 @@ export function buildRecordFromFiles({ commitSha, version, files }) {
     const filename = spec.filename(version)
     const file = files.find(item => item.filename === filename)
     if (!file) throw new Error(`Missing desktop package ${filename}`)
+    if (file.dataCompatibility !== undefined && !validDataCompatibility(file.dataCompatibility)) {
+      throw new Error(`Invalid desktop data compatibility for ${filename}`)
+    }
     return {
       commitSha,
       version,
@@ -125,6 +129,7 @@ export function buildRecordFromFiles({ commitSha, version, files }) {
       filename,
       sha256: file.sha256,
       sizeBytes: file.sizeBytes,
+      ...(file.dataCompatibility ? { dataCompatibility: file.dataCompatibility } : {}),
       supportStatus: SUPPORT_STATUS,
       artifactAcceptance: ARTIFACT_ACCEPTANCE,
     }

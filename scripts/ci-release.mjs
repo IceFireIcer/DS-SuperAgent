@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { requireServerReceipts } from './superagent-ci-tests.mjs'
+import { validDataCompatibility } from '../app/src/desktop-compatibility.mjs'
 
 const sha = /^[a-f0-9]{40}$/u
 const versionPattern = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/u
@@ -91,6 +92,18 @@ function checkManifest(files, version) {
     `${file.group}/${file.filename}` === path && /^[a-f0-9]{64}$/u.test(file.sha256) && file.sizeBytes > 0)), 'Incomplete file manifest')
 }
 
+function checkDataCompatibility(files) {
+  const desktop = files.filter(file => /-win-x64\.exe$|-mac-arm64\.zip$|-linux-x86_64\.AppImage$|-linux-amd64\.deb$/u.test(file.filename))
+  const declarations = desktop.map(file => file.dataCompatibility)
+  if (declarations.every(value => value === undefined)) return
+  requireValue(desktop.length === 4 && declarations.every(validDataCompatibility), 'Incomplete desktop data compatibility matrix')
+  // The engine bundle can differ by OS. Compare each installation with its own artifact digest.
+  const metadata = ({ version, dshVersion, sessionVersion, storage, businessSchemas }) =>
+    JSON.stringify([version, dshVersion, sessionVersion, storage, businessSchemas])
+  requireValue(declarations.every(value => metadata(value) === metadata(declarations[0])),
+    'Desktop platform data compatibility differs')
+}
+
 function checkRecordIdentity(record, candidate, runId) {
   requireValue(record.validated === true && record.commitSha === candidate.commitSha && record.runId === Number(runId), 'Validation source identity mismatch')
   requireValue(Array.isArray(record.jobs) && record.jobs.length > 0 && record.jobs.every(job => job.conclusion === 'success'), 'Validation has incomplete required jobs')
@@ -131,6 +144,7 @@ export function createValidationRecord({ candidate, runId, runAttempt, needs, ar
   const artifactGroups = selectArtifactGroups(candidate, artifacts, runAttempt)
   const files = Object.keys(artifactGroups).flatMap(group => JSON.parse(outputs[group] || '[]'))
   checkManifest(files, candidate.version)
+  checkDataCompatibility(files)
   return { ...candidate, schemaVersion: 2, validated: true, runId: Number(runId), runAttempt: Number(runAttempt),
     runUrl: `https://github.com/${candidate.repository}/actions/runs/${runId}`,
     jobs: validationJobs.map(name => ({ name, conclusion: needs[name].result })), artifactGroups, files,

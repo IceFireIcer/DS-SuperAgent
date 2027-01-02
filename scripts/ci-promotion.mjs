@@ -90,7 +90,11 @@ export async function stageCandidate(selection, directory, download = downloadAr
   const { files } = await verifyValidationRecord(record, { candidate, directory: bundle, runId: validationRunId })
   await mkdir(assets, { recursive: true })
   for (const file of files) await rename(join(bundle, file.group, file.filename), join(assets, file.filename))
-  const buildRecord = buildRecordFromFiles({ ...candidate, files })
+  const buildRecord = buildRecordFromFiles({ ...candidate, files: files.map(file => {
+    const evidence = record.schemaVersion === 2 && record.files.find(item => item.group === file.group
+      && item.filename === file.filename && item.sha256 === file.sha256 && item.sizeBytes === file.sizeBytes)
+    return evidence?.dataCompatibility ? { ...file, dataCompatibility: evidence.dataCompatibility } : file
+  }) })
   const recordName = `DS-SuperAgent-${candidate.version}-${candidate.commitSha}-build-record.json`
   await save(join(assets, recordName), buildRecord)
   const npm = files.find(file => file.group === 'npm-package')
