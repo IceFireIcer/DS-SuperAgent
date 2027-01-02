@@ -47,6 +47,7 @@ const executable = given || packedExecutable()
 const appImage = process.platform === 'linux' && executable.endsWith('.AppImage')
 const mainPrompt = 'packaged app check'
 const mainReply = `收到：${mainPrompt}`
+const rollbackPrompt = 'Check the desktop after both deliveries'
 const writableMainInput = '.bt-main-composer[data-main-input-ready] #main-message:enabled:not([readonly])'
 const candidateSha = process.env.RELEASE_CANDIDATE_SHA || process.env.GITHUB_SHA
 
@@ -752,6 +753,14 @@ async function checkWorkControls(cdp) {
           && replies[0].workUpdate.workItemId === current.brief.workItemId
       })
     }, 'one completed Main reply for each current work result before taking the rollback baseline')
+    // Leave a normal user turn at the end of the native transcript, after the folded Router notices.
+    await send(rollbackPrompt)
+    await wait(async () => {
+      const { messages, activeTurn } = await read()
+      const input = messages.find(item => item.role === 'user' && item.text === rollbackPrompt)
+      return !activeTurn && input?.status === 'completed' && messages.some(message => message.id === 'reply:' + input.id
+        && message.status === 'completed' && message.text.includes('收到：' + rollbackPrompt))
+    }, 'the final user turn to finish after the two delivery replies')
   }
   console.log(`check-packed: ${JSON.stringify({ controls: 'passed', alphaTicketId: answered.control.ticketId, betaTicketId: betaId,
     alphaSessionId: firstAlpha.sessionId, betaSessionId: firstBeta.sessionId })}`)
@@ -1326,8 +1335,9 @@ async function checkColdUpgrade(before, env) {
 }
 
 async function checkRestoredMain(cdp) {
+  const expected = rollback ? '收到：' + rollbackPrompt : mainReply
   const expression = `Boolean(document.querySelector(${JSON.stringify(writableMainInput)}) &&
-    document.body.innerText.includes(${JSON.stringify(mainReply)}))`
+    document.body.innerText.includes(${JSON.stringify(expected)}))`
   const deadline = Date.now() + integrationBudget(60_000)
   while (Date.now() < deadline) {
     const result = await cdp.call('Runtime.evaluate', { expression, returnByValue: true })
@@ -1337,7 +1347,13 @@ async function checkRestoredMain(cdp) {
     }
     await sleep(250)
   }
-  throw new Error('the upgraded window did not show the original Main reply and a ready composer')
+  const result = await cdp.call('Runtime.evaluate', { expression: `(() => {
+    const scroll = document.querySelector('[data-conversation-scroll]')
+    return { ready: Boolean(document.querySelector(${JSON.stringify(writableMainInput)})),
+      reply: document.body.innerText.includes(${JSON.stringify(expected)}),
+      top: scroll?.scrollTop, height: scroll?.scrollHeight, turns: document.querySelectorAll('[data-chat-turn]').length }
+  })()`, returnByValue: true })
+  throw new Error('The original Main reply and composer were not visible: ' + JSON.stringify(result.result.value))
 }
 
 function windowsInstallation(version) {
