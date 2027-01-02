@@ -1,0 +1,91 @@
+name: Installed workbench acceptance
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/installed-workbench.yml
+      - app/scripts/check-packed-workbench.mjs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Workbench · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    env:
+      RELEASE_CANDIDATE_SHA: ${{ github.sha }}
+    defaults:
+      run:
+        working-directory: app
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - run: node ../superagent/dsh/scripts/build-client.mjs --check
+      - run: npm run build --prefix ../superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
+      - run: npm run dist
+        id: package
+        env:
+          CSC_FOR_PULL_REQUEST: 'true'
+      - name: Check packaged startup, zoom and draft recovery
+        if: runner.os == 'Windows'
+        env:
+          DESKTOP_P0_EVIDENCE_DIR: ${{ runner.temp }}/installed-workbench/zoom
+        run: |
+          node scripts/check-packed-startup.mjs 'dist-pack/win-unpacked/DS SuperAgent.exe' "$RUNNER_TEMP/installed-workbench/startup" --reduce-motion
+          node scripts/check-packed.mjs 'dist-pack/win-unpacked/DS SuperAgent.exe'
+      - name: Check the installed Windows workbench, upgrade and restart
+        if: runner.os == 'Windows' && !cancelled() && steps.package.outcome == 'success'
+        uses: ./.github/actions/windows-installed
+        env:
+          DESKTOP_WORKBENCH_DIR: ${{ runner.temp }}/installed-workbench
+      - name: Check the isolated DSH profile and plugin manager
+        if: runner.os == 'Windows' && !cancelled() && steps.package.outcome == 'success'
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+          SUPERAGENT_UI_EVIDENCE_DIR: ${{ runner.temp }}/installed-workbench/profile
+        run: node scripts/check-superagent-profile.mjs --check-ui
+      - name: Verify and install the Mac archive
+        if: runner.os == 'macOS'
+        run: |
+          ditto -x -k dist-pack/DS-SuperAgent-*-mac-arm64.zip /Applications
+          codesign --verify --deep --strict '/Applications/DS SuperAgent.app'
+          node scripts/check-packed.mjs '/Applications/DS SuperAgent.app/Contents/MacOS/DS SuperAgent'
+          node scripts/check-update.mjs '/Applications/DS SuperAgent.app/Contents/MacOS/DS SuperAgent' 99.0.0
+      - name: Start AppImage and installed deb on a virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libfuse2t64 xvfb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          xvfb-run -a node scripts/check-packed.mjs dist-pack/DS-SuperAgent-*-linux-x86_64.AppImage
+          sudo apt-get install -y ./dist-pack/DS-SuperAgent-*-linux-amd64.deb
+          xvfb-run -a node scripts/check-packed.mjs /opt/DS\ SuperAgent/ds-superagent
+          xvfb-run -a node scripts/check-update.mjs /opt/DS\ SuperAgent/ds-superagent 99.0.0
+      - name: Keep the installed application evidence
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-workbench-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installed-workbench
+          if-no-files-found: error

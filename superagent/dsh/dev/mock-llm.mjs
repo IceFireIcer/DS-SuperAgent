@@ -66,7 +66,10 @@ const server = createServer(async (request, response) => {
     return
   }
   const user = latestUserText(body)
-  const reply = user.startsWith('收到：') ? user : `收到：${user}`
+  const proposal = process.env.DESKTOP_WORKBENCH_DIR && user.startsWith('Propose only requested display changes.')
+    && user.includes('Use quiet motion and dark mode')
+  const reply = proposal ? JSON.stringify({ suggestions: [{ key: 'motion', value: 'quiet' }, { key: 'colorMode', value: 'dark' }], issues: [] })
+    : user.startsWith('收到：') ? user : `收到：${user}`
   const id = `mock-${Date.now()}-${Math.random().toString(16).slice(2)}`
   const block = (controls ? t55ControlsReply(body, user, id)
     : previewAcceptance ? await previewAcceptanceReply(body, user, id) : undefined) ?? { type: 'text', text: reply }

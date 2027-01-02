@@ -141,8 +141,11 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
         const tabSelector = `${dialog} .bt-settings-anchors .bt-anchor`
         await evaluate(`document.querySelectorAll(${JSON.stringify(tabSelector)})[${tabIndex}]?.click()`)
         if (tabs[tabIndex].target === 'built-in-plugins') {
-          await wait(`!document.querySelector('${dialog}') && /Experimental plugins|实验性插件|實驗性外掛/u.test(document.body.innerText)`, tabs[tabIndex].label)
+          await wait(`Boolean(document.querySelector('${dialog} [data-plugin-name]'))`, 'the in-dialog plugin inventory')
           await captureNext('settings', page.label, tabs[tabIndex].label)
+          await evaluate(`document.querySelector('${dialog} [data-plugin-manager]').click()`)
+          await wait(`!document.querySelector('${dialog}') && /Experimental plugins|实验性插件|實驗性外掛/u.test(document.body.innerText)`, tabs[tabIndex].label)
+          await captureNext('settings', page.label, 'DSH plugin manager')
           await evaluate(`document.querySelector('.bt-sidebar-roles [data-role-card=main]').click()`)
           await openSettingsPart(evaluate, 'capabilities')
           continue

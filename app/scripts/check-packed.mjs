@@ -23,6 +23,7 @@ import {
 import { t55Question, t55Request, t55SlowReply } from '../../superagent/dsh/dev/t55-controls-model.mjs'
 import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 import { checkPackedP0, checkPackedModelSetup } from './check-packed-p0.mjs'
+import { checkPackedWorkbench } from './check-packed-workbench.mjs'
 import { captureApplicationScreenshots, captureInitialMainScreenshot, checkPackedVisuals } from './check-packed-visuals.mjs'
 import { launchPacked } from './packed-debug.mjs'
 import { openSettingsPart } from './packed-settings.mjs'
@@ -33,7 +34,8 @@ const [given, option, nextExecutable, nextPayload] = process.argv.slice(2)
 const installUpgrade = option === '--upgrade-with'
 const updateFeed = option === '--update-feed'
 const upgrade = option === '--upgrade-to' || installUpgrade || updateFeed
-const controls = option === '--controls'
+const workbench = !option && process.env.DESKTOP_WORKBENCH_DIR
+const controls = option === '--controls' || Boolean(workbench)
 const classic = option === '--classic'
 const coexistence = option === '--coexistence'
 const firstModel = option === '--first-model'
@@ -209,6 +211,7 @@ async function checkSharp(app, launched) {
       const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
       console.log('check-packed: ' + JSON.stringify({ package: {
         version: appRequire('./package.json').version, platform: process.platform, arch: process.arch,
+        dshVersion: appRequire('@deepseek-ai/dsh/package.json').version, pluginVersion: appRequire('ds-superagent/package.json').version,
         clientSha256: sha256(readFileSync(appRequire.resolve('ds-superagent/client'))),
       }}))
       console.log('check-packed: sharp image processing passed (libvips ' + sharp.versions.vips + ')')
@@ -1428,6 +1431,7 @@ try {
   if (screenshotDir) await captureApplicationScreenshots(cdp, screenshotDir, initialCapture)
   if (process.env.DESKTOP_VISUAL_DIR) await checkPackedVisuals(cdp, process.env.DESKTOP_VISUAL_DIR)
   if (controls) await checkWorkControls(cdp)
+  if (workbench) await checkPackedWorkbench(port, windowState, workbench)
   if (classic) await checkClassicRoundTrip(cdp)
   const before = upgrade ? await productFacts(cdp, true) : undefined
   if (before) {

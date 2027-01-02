@@ -6,7 +6,7 @@ import { openRoleInstructions } from './packed-settings.mjs'
 
 const pixelRoundingTolerance = 2
 
-async function packedPage(port) {
+export async function packedPage(port) {
   const { chromium } = await import('playwright')
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`)
   const context = browser.contexts()[0]

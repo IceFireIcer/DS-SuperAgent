@@ -312,6 +312,29 @@ async function checkPluginCatalog(page, ctx, settings) {
   const openFromSettings = async currentSettings => {
     await currentSettings.locator('button[data-group=tools]').click()
     await currentSettings.locator('[data-target="built-in-plugins"]').press('Enter')
+    const inventory = await ctx.typertGateway.invoke({ namespace: 'pluginInventory', method: 'list', args: {},
+      peer: ctx.connection.browserPeer })
+    const builtIn = entry => entry.moduleName === 'ds-superagent' || /^@deepseek-ai\/[\w.-]+$/u.test(entry.moduleName)
+    const hostEntries = inventory.entries.filter(entry => entry.entryId && builtIn(entry))
+    assert.ok(hostEntries.length > 0, 'The Host must report its built-in plugins')
+    const pane = currentSettings.locator('[data-part="built-in-plugins"]')
+    const rows = pane.locator('[data-plugin-name]')
+    await rows.first().waitFor()
+    const actual = await rows.evaluateAll(nodes => nodes.map(({ dataset }) =>
+      [dataset.pluginScope, dataset.pluginId, dataset.pluginName, dataset.pluginEnabled]))
+    const presetEntries = (inventory.agentPresets ?? []).flatMap(preset => preset.rows.filter(builtIn).map(entry => {
+      const scope = (entry.scope ?? 'Agent preset · ' + preset.id).replace(/ [(]conditional[)]$/u, '')
+      return [scope, preset.id + '/' + (entry.entryId ?? entry.moduleName), entry.moduleName, String(entry.enabled)]
+    }))
+    const expectedRows = [...hostEntries.map(entry => [(entry.scope ?? 'Host').replace(/ [(]conditional[)]$/u, ''),
+      entry.entryId, entry.moduleName, String(entry.enabled)]), ...presetEntries]
+    assert.deepEqual(actual, [...new Map(expectedRows.map(row => [JSON.stringify(row.slice(0, 2)), row])).values()])
+    const search = pane.locator('[data-plugin-search]')
+    await search.fill(hostEntries[0].moduleName)
+    await rows.first().press('Enter')
+    await pane.locator('[data-plugin-name][aria-pressed="true"]').waitFor()
+    assert.ok(await currentSettings.isVisible())
+    await pane.locator('[data-plugin-manager]').press('Enter')
     await currentSettings.waitFor({ state: 'hidden' })
     return readCatalog()
   }
@@ -935,7 +958,7 @@ export async function checkProductUi(ctx) {
       await group.click()
       assert.equal(await group.getAttribute('aria-current'), 'page')
       await settings.locator('.bt-settings-scroll > :is(.bt-set-part, .bt-ov-page)').first().waitFor()
-      for (const anchor of await settings.locator('.bt-settings-anchors .bt-anchor:not([data-target="built-in-plugins"])').all()) {
+      for (const anchor of await settings.locator('.bt-settings-anchors .bt-anchor').all()) {
         await anchor.click()
         assert.equal(await anchor.getAttribute('aria-current'), 'location')
       }
